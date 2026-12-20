@@ -164,21 +164,16 @@ fn longest_flagged_suffix(app: &App, chars: &[(char, bool)], budget: u32) -> Vec
     chars.get(chars.len() - lo..).unwrap_or_default().to_vec()
 }
 
-/// The display width of one line, measured the way the terminal measures it.
+/// The display width measure, as the terminal measures it.
 ///
 /// Labels are single-line and keep the buffer's default tab width.
-fn measure(app: &App, text: &str) -> Option<u32> {
-    app.session().context().measure_edit_text(text, app.width_method(), 0).ok()
-}
-
-/// The char count, used only when native measurement is unavailable.
-fn char_width(text: &str) -> u32 {
-    u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+fn measure(app: &App) -> impl Fn(&str) -> u32 + '_ {
+    crate::text::measure_with(|text| app.session().context().measure_edit_text(text, app.width_method(), 0).ok())
 }
 
 /// The display width of one line, for callers outside label rendering.
 pub(crate) fn width_of(app: &App, text: &str) -> u32 {
-    measure(app, text).unwrap_or_else(|| char_width(text))
+    measure(app)(text)
 }
 
 /// Truncate one line to a cell width, keeping the ellipsis position.
@@ -186,8 +181,9 @@ fn truncate(app: &App, text: &str, width: usize, position: TruncatePosition) -> 
     if width == 0 {
         return String::new();
     }
+    let measure = measure(app);
     let width = u32::try_from(width).unwrap_or(u32::MAX);
-    if width_of(app, text) <= width {
+    if measure(text) <= width {
         return text.to_owned();
     }
     let budget = width.saturating_sub(1);
@@ -195,53 +191,19 @@ fn truncate(app: &App, text: &str, width: usize, position: TruncatePosition) -> 
         return "…".to_owned();
     }
     match position {
-        TruncatePosition::Right => format!("{}…", longest_prefix(app, text, budget)),
-        TruncatePosition::Left => format!("…{}", longest_suffix(app, text, budget)),
+        TruncatePosition::Right => format!("{}…", crate::text::prefix_within(text, budget, &measure)),
+        TruncatePosition::Left => format!("…{}", crate::text::suffix_within(text, budget, &measure)),
         TruncatePosition::Middle => {
             let head_budget = budget.div_ceil(2);
             let tail_budget = budget / 2;
-            let head = longest_prefix(app, text, head_budget);
-            let tail = longest_suffix(app, text, tail_budget);
+            let head = crate::text::prefix_within(text, head_budget, &measure);
+            let tail = crate::text::suffix_within(text, tail_budget, &measure);
             // The head and tail must not overlap in the source text.
             let overlap = (head.chars().count() + tail.chars().count()).saturating_sub(text.chars().count());
             let tail: String = tail.chars().skip(overlap).collect();
             format!("{head}…{tail}")
         }
     }
-}
-
-/// The longest prefix whose display width fits the budget.
-fn longest_prefix(app: &App, text: &str, budget: u32) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 0;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let candidate: String = chars.iter().take(mid).collect();
-        if width_of(app, &candidate) <= budget {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars.iter().take(lo).collect()
-}
-
-/// The longest suffix whose display width fits the budget.
-fn longest_suffix(app: &App, text: &str, budget: u32) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 0;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let candidate: String = chars.iter().skip(chars.len() - mid).collect();
-        if width_of(app, &candidate) <= budget {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars.iter().skip(chars.len() - lo).collect()
 }
 
 #[cfg(test)]

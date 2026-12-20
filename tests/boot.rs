@@ -33,7 +33,11 @@ fn shell_with_broken_terminal(app: &TestApp, tree: &TempTree) -> tfm::shell::She
         warnings: Vec::new(),
     };
     support::no_open();
-    tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()))
+    tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    )
 }
 
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
@@ -43,7 +47,11 @@ fn shell_with_places(
     places: tfm::places::PlacesEnvironment,
 ) -> tfm::shell::ShellHandle {
     support::no_open();
-    tfm::shell::build_with_places(app, target, places)
+    tfm::shell::build(
+        app,
+        target,
+        tfm::shell::ShellOptions { places: Some(places), root_label: Some("Root".to_owned()), ..Default::default() },
+    )
 }
 
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
@@ -54,7 +62,7 @@ fn shell_with_loaded(
     places: Option<tfm::places::PlacesEnvironment>,
 ) -> tfm::shell::ShellHandle {
     support::no_open();
-    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+    tfm::shell::build(app, target, tfm::shell::ShellOptions { loaded: Some(loaded), places, ..Default::default() })
 }
 
 /// An injected empty directory, so tests never browse the machine's real paths.

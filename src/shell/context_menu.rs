@@ -35,12 +35,22 @@
     reason = "the menu builder table is one cohesive structure"
 )]
 
+mod build;
+mod rows;
+
+pub use build::Build;
+// The builder's return type is reached by inference at its call sites; the
+// re-export keeps it nameable for tests and future callers.
+#[allow(unused_imports, reason = "the built menu type is part of the builder API")]
+pub use build::BuiltMenu;
+pub use rows::{Activation, MenuArea, MenuRow, Move};
+use rows::{action_for, move_cursor, refilter_list, touches_the_target};
+
 use crate::config::context_menu::{
     BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommandId, MenuCommand, MenuEntry, MenuSurface,
     SubmenuId,
 };
 use crate::fs::location::Location;
-use crate::keys::action::Action;
 use std::path::PathBuf;
 
 /// The universal menu width, matching the old 36-cell panel.
@@ -90,100 +100,6 @@ impl MenuTargets {
     pub fn is_empty(&self) -> bool {
         self.items().is_empty()
     }
-}
-
-/// One built row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MenuRow {
-    /// A runnable command.
-    Command {
-        /// The command.
-        command: MenuCommand,
-        /// The visible label.
-        label: String,
-        /// The icon role.
-        icon: String,
-        /// The shortcut hint, from the live binding table.
-        shortcut: Option<String>,
-        /// Whether the command is destructive.
-        danger: bool,
-        /// Whether it applies now.
-        enabled: bool,
-        /// Why it cannot run right now.
-        reason: Option<String>,
-    },
-    /// A submenu, with its optional primary action.
-    Submenu {
-        /// The submenu.
-        id: SubmenuId,
-        /// The visible label.
-        label: String,
-        /// The icon role.
-        icon: String,
-        /// The primary action a left click or Enter runs.
-        action: Option<MenuCommand>,
-        /// Whether it applies now.
-        enabled: bool,
-        /// Why it cannot run right now.
-        reason: Option<String>,
-    },
-    /// A divider.
-    Divider,
-    /// A blank row.
-    Blank,
-}
-
-impl MenuRow {
-    /// Whether an arrow may stop here or activation may run it.
-    #[must_use]
-    pub const fn actionable(&self) -> bool {
-        matches!(self, Self::Command { enabled: true, .. } | Self::Submenu { enabled: true, .. })
-    }
-
-    /// The visible label.
-    #[must_use]
-    pub fn label(&self) -> &str {
-        match self {
-            Self::Command { label, .. } | Self::Submenu { label, .. } => label,
-            Self::Divider => "Divider",
-            Self::Blank => "",
-        }
-    }
-}
-
-/// What activation produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Activation {
-    /// Run one built-in command.
-    Builtin(BuiltinCommand, MenuTargets),
-    /// Run one custom command.
-    Custom(CustomCommandId, MenuTargets),
-    /// Open a submenu.
-    Submenu(SubmenuId),
-    /// Open the Settings editor at this surface.
-    Customize(MenuSurface),
-}
-
-/// Which panel a hover or click came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuArea {
-    /// The root panel.
-    Main,
-    /// The open submenu panel.
-    Submenu,
-}
-
-/// One direction over the row list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Move {
-    /// Up one actionable row.
-    Up,
-    /// Down one actionable row.
-    Down,
-    /// The first actionable row.
-    First,
-    /// The last actionable row.
-    Last,
 }
 
 /// The built menu.
@@ -831,205 +747,10 @@ impl ContextMenu {
     }
 }
 
-/// The builder inputs.
-pub struct Build<'a> {
-    /// The config document.
-    pub document: &'a ContextMenuSettings,
-    /// The key bindings for shortcut hints.
-    pub bindings: &'a crate::keys::config::KeyConfig,
-    /// The surface.
-    pub surface: MenuSurface,
-    /// The frozen targets.
-    pub targets: MenuTargets,
-    /// The clicked item.
-    pub clicked: Option<PathBuf>,
-    /// Whether the clicked item is a directory.
-    pub clicked_dir: bool,
-    /// The target header.
-    pub title: String,
-    /// The pointer anchor.
-    pub anchor: (u16, u16),
-    /// The viewport.
-    pub viewport: (u16, u16),
-    /// The clipboard item count.
-    pub clipboard_len: usize,
-    /// Whether the target is read-only, as an archive member is.
-    pub read_only: bool,
-}
-
-/// The built menu plus its unfiltered rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltMenu {
-    /// The menu.
-    pub menu: ContextMenu,
-    /// Every built row before filtering.
-    pub all_rows: Vec<MenuRow>,
-}
-
-impl ContextMenu {
-    /// Builds one menu from the frozen inputs.
-    #[must_use]
-    pub fn build(input: Build<'_>) -> BuiltMenu {
-        let mut menu = ContextMenu {
-            document: input.document.clone(),
-            bindings: input.bindings.clone(),
-            surface: input.surface,
-            targets: input.targets,
-            clicked: input.clicked,
-            clicked_dir: input.clicked_dir,
-            title: input.title.clone(),
-            anchor: input.anchor,
-            viewport: input.viewport,
-            clipboard_len: input.clipboard_len,
-            read_only: input.read_only,
-            rows: Vec::new(),
-            all_rows: None,
-            selected: None,
-            submenu: None,
-            filter: String::new(),
-        };
-        let entries = input.document.layout().surface(input.surface);
-        let mut rows = menu.entry_rows(entries);
-        if input.document.show_header() && !input.title.is_empty() {
-            // The view paints the target header itself, above these rows.
-        }
-        // The header text is painted by the view; rows start with the blank below it.
-        if rows.iter().all(|row| !row.actionable()) {
-            rows.retain(|row| !matches!(row, MenuRow::Divider | MenuRow::Blank));
-            rows.push(MenuRow::Command {
-                command: MenuCommand::Builtin(BuiltinCommand::NoActions),
-                label: "No Actions".to_owned(),
-                icon: String::new(),
-                shortcut: None,
-                danger: false,
-                enabled: false,
-                reason: None,
-            });
-        }
-        if let Some(last) = rows.last()
-            && matches!(last, MenuRow::Divider)
-        {
-            let _ = rows.pop();
-        }
-        if input.document.show_customize_row() {
-            if !rows.is_empty() {
-                rows.push(MenuRow::Divider);
-            }
-            rows.push(menu.command_row(BuiltinCommand::Customize));
-        }
-        menu.all_rows = Some(rows.clone());
-        menu.rows = rows;
-        BuiltMenu { all_rows: menu.all_rows.clone().unwrap_or_default(), menu }
-    }
-}
+impl ContextMenu {}
 
 fn actionable(rows: &[MenuRow]) -> Vec<usize> {
     rows.iter().enumerate().filter(|(_, row)| row.actionable()).map(|(index, _)| index).collect()
-}
-
-fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direction: Move) {
-    let Some(first) = indices.first().copied() else {
-        *selected = None;
-        return;
-    };
-    let Some(last) = indices.last().copied() else {
-        *selected = None;
-        return;
-    };
-    *selected = match direction {
-        Move::First => Some(first),
-        Move::Last => Some(last),
-        Move::Up => match selected.and_then(|current| indices.iter().rev().find(|index| **index < current)) {
-            Some(index) => Some(*index),
-            None => *selected,
-        },
-        Move::Down => match selected.and_then(|current| indices.iter().find(|index| **index > current)) {
-            Some(index) => Some(*index),
-            None => *selected,
-        },
-    };
-}
-
-fn collapse_dividers(rows: &mut Vec<MenuRow>) {
-    let mut last = false;
-    rows.retain(|row| {
-        let divider = matches!(row, MenuRow::Divider);
-        let keep = !divider || !last;
-        last = divider;
-        keep
-    });
-    if matches!(rows.last(), Some(MenuRow::Divider)) {
-        let _ = rows.pop();
-    }
-}
-
-fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filter: &str) {
-    let filter = filter.to_lowercase();
-    if filter.is_empty() {
-        rows.clear();
-        rows.extend_from_slice(all_rows);
-        return;
-    }
-    rows.clear();
-    rows.extend(
-        all_rows
-            .iter()
-            .filter(|row| {
-                matches!(row, MenuRow::Divider | MenuRow::Blank) || row.label().to_lowercase().contains(&filter)
-            })
-            .cloned(),
-    );
-    collapse_dividers(rows);
-}
-
-/// Whether one command mutates or dereferences the clicked target.
-///
-/// An archive member path is a synthetic URI, so both the mutating rows and
-/// the rows that would open it as a real path are omitted.
-fn touches_the_target(command: BuiltinCommand) -> bool {
-    matches!(
-        command,
-        BuiltinCommand::Copy
-            | BuiltinCommand::Cut
-            | BuiltinCommand::Paste
-            | BuiltinCommand::Duplicate
-            | BuiltinCommand::Rename
-            | BuiltinCommand::Trash
-            | BuiltinCommand::Restore
-            | BuiltinCommand::DeleteForever
-            | BuiltinCommand::NewFile
-            | BuiltinCommand::NewFolder
-            | BuiltinCommand::EmptyTrash
-            | BuiltinCommand::OpenWithDefault
-            | BuiltinCommand::OpenWithOther
-            | BuiltinCommand::Preview
-            | BuiltinCommand::OpenInTerminal
-            | BuiltinCommand::RunInTerminal
-    )
-}
-
-fn action_for(command: BuiltinCommand) -> Option<Action> {
-    match command {
-        BuiltinCommand::Open => Some(Action::Open),
-        BuiltinCommand::Preview => Some(Action::TogglePreview),
-        BuiltinCommand::OpenWithOther => Some(Action::OpenWith),
-        BuiltinCommand::Properties => Some(Action::Properties),
-        BuiltinCommand::Copy => Some(Action::Copy),
-        BuiltinCommand::Cut => Some(Action::Cut),
-        BuiltinCommand::Paste => Some(Action::Paste),
-        BuiltinCommand::Duplicate => Some(Action::Duplicate),
-        BuiltinCommand::Rename => Some(Action::Rename),
-        BuiltinCommand::Trash => Some(Action::Trash),
-        BuiltinCommand::Restore => Some(Action::Restore),
-        BuiltinCommand::EmptyTrash => Some(Action::EmptyTrash),
-        BuiltinCommand::NewFile => Some(Action::NewFile),
-        BuiltinCommand::NewFolder => Some(Action::NewFolder),
-        BuiltinCommand::SelectAll => Some(Action::SelectAll),
-        BuiltinCommand::RunInTerminal => Some(Action::RunInTerminal),
-        BuiltinCommand::Extract => Some(Action::ExtractHere),
-        BuiltinCommand::Compress => Some(Action::CompressTo),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

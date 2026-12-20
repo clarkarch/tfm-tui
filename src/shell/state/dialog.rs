@@ -16,8 +16,12 @@ impl ShellState {
     }
     pub(super) fn open_dialog(&mut self, dialog: crate::shell::dialog::Dialog) -> Vec<ShellEffect> {
         let return_to = self.capture_suspend_return();
+        let mut effects: Vec<ShellEffect> =
+            self.superseded_effect(super::workspace::Layer::Dialog).into_iter().collect();
         self.mode = ShellMode::Dialog { return_to, dialog };
-        vec![ShellEffect::DialogChanged, ShellEffect::Focus(FocusTarget::Dialog)]
+        effects.push(ShellEffect::DialogChanged);
+        effects.push(ShellEffect::Focus(FocusTarget::Dialog));
+        effects
     }
 
     pub(super) fn close_dialog(&mut self) -> Vec<ShellEffect> {
@@ -33,7 +37,8 @@ impl ShellState {
         let ShellMode::Dialog { dialog, .. } = &mut self.mode else {
             return Vec::new();
         };
+        let before = dialog.clone();
         action(dialog);
-        vec![ShellEffect::DialogChanged]
+        if *dialog == before { Vec::new() } else { vec![ShellEffect::DialogChanged] }
     }
 }

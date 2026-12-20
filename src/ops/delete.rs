@@ -14,6 +14,7 @@ use super::{DeleteForeverJob, DeleteJob, Fault, OpControls, OpEvent, ProgressUni
 use crate::sys::{dir, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
+use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -21,6 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Visited entries between progress events.
 const PROGRESS_EVERY: u64 = 32;
+
+/// Entries one directory page carries.
+const PAGE: usize = 256;
 
 pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJob) -> Result<(), Fault> {
     let (parent_path, name) = split(&job.path)?;
@@ -68,8 +72,18 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
             return Ok(());
         };
         let info_parent = info.parent().map_or_else(|| parent_path.clone(), Path::to_path_buf);
-        if let Ok(info_dir) = dir::open_dir(&info_parent) {
-            let _ = dir::remove_file_at(&info_dir, Path::new(info_name));
+        let info_dir = match dir::open_dir(&info_parent) {
+            Ok(info_dir) => info_dir,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(error) => {
+                return Err(Fault::Partial(format!("Deleted, but the Trash info stayed: {error}")));
+            }
+        };
+        match dir::remove_file_at(&info_dir, Path::new(info_name)) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(error) => {
+                return Err(Fault::Partial(format!("Deleted, but the Trash info stayed: {error}")));
+            }
         }
     }
     Ok(())
@@ -82,22 +96,32 @@ pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> 
         return dir::remove_file_at(dirfd, name).map_err(Fault::from);
     }
     let child = dir::open_dir_at(dirfd, name)?;
-    let mut buffer = Vec::new();
-    let mut names = Vec::new();
-    dir::read_names(&child, &mut buffer, &mut names)?;
-    for entry in &names {
-        let entry_name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-        let is_dir = match entry.file_type() {
-            FileType::Directory => true,
-            FileType::Unknown => stat::stat_at(&child, entry_name).is_ok_and(|metadata| stat::is_dir(&metadata)),
-            _ => false,
-        };
-        if is_dir {
-            remove_tree_at(&child, entry_name)?;
-        } else {
-            dir::remove_file_at(&child, entry_name)?;
+    let mut stream =
+        dir::DirectoryStream::from_fd(child.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+    let mut page = Vec::new();
+    loop {
+        page.clear();
+        let exhausted = stream.next_page(PAGE, &mut page)?;
+        for entry in &page {
+            let entry_name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            let is_dir = match entry.file_type() {
+                FileType::Directory => true,
+                FileType::Unknown => {
+                    stat::stat_at(stream.as_fd(), entry_name).is_ok_and(|metadata| stat::is_dir(&metadata))
+                }
+                _ => false,
+            };
+            if is_dir {
+                remove_tree_at(stream.as_fd(), entry_name)?;
+            } else {
+                dir::remove_file_at(stream.as_fd(), entry_name)?;
+            }
+        }
+        if exhausted {
+            break;
         }
     }
+    drop(stream);
     drop(child);
     dir::unlink_dir_at(dirfd, name).map_err(Fault::from)
 }
@@ -109,28 +133,35 @@ fn delete_dir(
     id: super::OpId,
     done: &AtomicU64,
 ) -> Result<(), Fault> {
-    let mut buffer = Vec::new();
-    let mut names = Vec::new();
-    dir::read_names(dirfd, &mut buffer, &mut names)?;
-    for entry in &names {
-        controls.checkpoint()?;
-        let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-        let is_dir = match entry.file_type() {
-            FileType::Directory => true,
-            FileType::Unknown => stat::stat_at(dirfd, name).is_ok_and(|metadata| stat::is_dir(&metadata)),
-            _ => false,
-        };
-        if is_dir {
-            let child = dir::open_dir_at(dirfd, name)?;
-            delete_dir(&child, controls, sink, id, done)?;
-            drop(child);
-            dir::unlink_dir_at(dirfd, name)?;
-        } else {
-            dir::remove_file_at(dirfd, name)?;
+    let mut stream =
+        dir::DirectoryStream::from_fd(dirfd.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+    let mut page = Vec::new();
+    loop {
+        page.clear();
+        let exhausted = stream.next_page(PAGE, &mut page)?;
+        for entry in &page {
+            controls.checkpoint()?;
+            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            let is_dir = match entry.file_type() {
+                FileType::Directory => true,
+                FileType::Unknown => stat::stat_at(stream.as_fd(), name).is_ok_and(|metadata| stat::is_dir(&metadata)),
+                _ => false,
+            };
+            if is_dir {
+                let child = dir::open_dir_at(stream.as_fd(), name)?;
+                delete_dir(&child, controls, sink, id, done)?;
+                drop(child);
+                dir::unlink_dir_at(stream.as_fd(), name)?;
+            } else {
+                dir::remove_file_at(stream.as_fd(), name)?;
+            }
+            let count = done.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+            if count.is_multiple_of(PROGRESS_EVERY) {
+                progress(sink, id, count);
+            }
         }
-        let count = done.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-        if count.is_multiple_of(PROGRESS_EVERY) {
-            progress(sink, id, count);
+        if exhausted {
+            break;
         }
     }
     Ok(())

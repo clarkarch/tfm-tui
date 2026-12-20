@@ -63,546 +63,22 @@ mod archive;
 pub mod geometry;
 pub mod history;
 mod listing;
+mod model;
 mod search;
+mod sort;
+
+pub use model::*;
+pub use sort::rank_filtered;
+pub(crate) use sort::{compare_entries, compare_search_hits, sort_entries};
 
 use crate::browser::geometry::display_name;
 use crate::browser::listing::Rollback;
-use crate::fs::listing::{Entry, EntryKind, ListingError, SymlinkKind};
+use crate::fs::listing::{Entry, EntryKind, SymlinkKind};
 use crate::fs::location::Location;
-use crate::fs::search::{SearchError, SearchHit, SearchOutcome, match_name};
-use std::cmp::Ordering;
+use crate::fs::search::{SearchHit, SearchOutcome, match_name};
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-
-/// The file presentation shown in the browser area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord, Hash)]
-pub enum ViewMode {
-    /// Icon tiles with centered labels.
-    #[default]
-    Grid,
-    /// Compact rows with name, size, and modified time.
-    List,
-}
-
-impl ViewMode {
-    /// Parse a view mode name.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "grid" => Some(Self::Grid),
-            "list" => Some(Self::List),
-            _ => None,
-        }
-    }
-
-    /// The config name of this mode.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Grid => "grid",
-            Self::List => "list",
-        }
-    }
-
-    /// The other mode.
-    #[must_use]
-    pub const fn toggled(self) -> Self {
-        match self {
-            Self::Grid => Self::List,
-            Self::List => Self::Grid,
-        }
-    }
-}
-
-/// The current listing phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Phase {
-    /// A directory read is in flight.
-    Loading {
-        /// The focus to restore when the listing arrives.
-        focus: FocusRequest,
-        /// How the file area paints while the read is in flight.
-        stage: LoadingStage,
-    },
-    /// Pages of a directory read have arrived and more may follow.
-    Streaming {
-        /// The focus request the first page applied.
-        focus: FocusRequest,
-        /// The stage the read started with; the first page has arrived.
-        stage: LoadingStage,
-        /// The sorted pages received so far, hidden ones included.
-        entries: std::sync::Arc<[Entry]>,
-    },
-    /// The listing is ready to display.
-    Ready {
-        /// The sorted entries, hidden ones included. Shared so a filter rank
-        /// can take the snapshot without copying it.
-        entries: std::sync::Arc<[Entry]>,
-    },
-    /// The directory read failed.
-    Failed {
-        /// The listing error.
-        error: ListingError,
-    },
-}
-
-/// What the file area shows during a load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadingStage {
-    /// The previous tiles stay on screen until the delay expires.
-    Quiet,
-    /// The centered animated placeholder replaces the tiles.
-    Placeholder,
-}
-
-/// Which entry to focus after a load.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FocusRequest {
-    /// Focus the first visible entry.
-    First,
-    /// Focus nothing, leaving the listing without a focus highlight.
-    Skip,
-    /// Keep the current focused path when it is still visible.
-    Preserve,
-    /// Focus this path when it is visible.
-    Path(PathBuf),
-    /// Focus and select this path when it is visible.
-    PathAndSelect(PathBuf),
-}
-
-/// The focused entry and the anchor used for range selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Focus {
-    /// No entry is focused.
-    None,
-    /// An entry is focused.
-    Entry {
-        /// The focused path.
-        path: PathBuf,
-        /// The origin of a range selection.
-        anchor: Option<PathBuf>,
-    },
-}
-
-/// A change to the focused entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusMove {
-    /// Move one entry toward the start.
-    Previous,
-    /// Move one entry toward the end.
-    Next,
-    /// Focus the first entry.
-    First,
-    /// Focus the last entry.
-    Last,
-    /// Move by a page count supplied by the view.
-    ByCount {
-        /// The number of entries to move.
-        count: usize,
-        /// Whether to move backward.
-        backwards: bool,
-    },
-}
-
-/// A sort mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortMode {
-    /// Sort by name.
-    #[default]
-    Name,
-    /// Sort by size.
-    Size,
-    /// Sort by modification time.
-    Modified,
-    /// Sort by file type.
-    Type,
-}
-
-impl SortMode {
-    /// Parse a sort mode name.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "name" => Some(Self::Name),
-            "size" => Some(Self::Size),
-            "modified" => Some(Self::Modified),
-            "type" => Some(Self::Type),
-            _ => None,
-        }
-    }
-
-    /// The config name of this mode.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Size => "size",
-            Self::Modified => "modified",
-            Self::Type => "type",
-        }
-    }
-}
-
-/// A sort direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortDirection {
-    /// Use the mode's natural direction.
-    #[default]
-    Ascending,
-    /// Reverse the mode's natural direction.
-    Descending,
-}
-
-impl SortDirection {
-    /// Parse a sort direction name.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "ascending" => Some(Self::Ascending),
-            "descending" => Some(Self::Descending),
-            _ => None,
-        }
-    }
-
-    /// The config name of this direction.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ascending => "ascending",
-            Self::Descending => "descending",
-        }
-    }
-}
-
-/// Plain browsing preferences.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Preferences {
-    /// Whether dotfiles are visible.
-    pub show_hidden: bool,
-    /// The active sort mode.
-    pub sort: SortMode,
-    /// The active sort direction.
-    pub direction: SortDirection,
-    /// The grid zoom level.
-    pub zoom: i8,
-    /// The active file view.
-    pub view: ViewMode,
-}
-
-/// The search state. One owner holds the query and everything derived from it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Search {
-    /// No search box is open.
-    #[default]
-    Closed,
-    /// The search box is open with one query.
-    Open {
-        /// The current query.
-        query: String,
-        /// Where the query applies.
-        scope: SearchScope,
-    },
-}
-
-/// Where an open query applies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SearchScope {
-    /// Filter and rank the open folder only.
-    Filter(FilterPhase),
-    /// Walk the subtree for this query.
-    Recursive(SearchPhase),
-}
-
-/// The debounce phase of a filtered rebuild.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterPhase {
-    /// The debounce has not fired yet; the previous results stay visible.
-    Pending,
-    /// A worker is ranking the listing; the previous results stay visible.
-    Ranking {
-        /// The listing generation the job ranked.
-        listing_generation: u64,
-    },
-    /// The filtered cache matches the query.
-    Ready,
-}
-
-/// The async phase of a recursive search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SearchPhase {
-    /// The debounce has not fired yet.
-    Pending,
-    /// A worker is walking the subtree, with the hits that have arrived.
-    Walking {
-        /// The ranked hits received so far, capped like the settle.
-        hits: Vec<SearchHit>,
-        /// Entries visited by the walk so far.
-        visited: usize,
-    },
-    /// The best ranked hits, capped by the search walker.
-    Ready {
-        /// The ranked hits.
-        hits: Vec<SearchHit>,
-    },
-    /// The walk could not run.
-    Failed {
-        /// The walk error.
-        error: SearchError,
-    },
-}
-
-/// An event that may change browser state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
-    /// Move to another location.
-    Navigate {
-        /// The new location.
-        location: Location,
-        /// The entry to focus after loading.
-        selected: Option<PathBuf>,
-    },
-    /// Move to another location and leave no entry focused.
-    ///
-    /// The sidebar navigates this way: its own cursor keeps the keyboard, so a
-    /// file-area focus highlight would point at a file the user never chose.
-    NavigateUnfocused {
-        /// The new location.
-        location: Location,
-    },
-    /// One page of a directory read arrived.
-    ListingBatch {
-        /// The generation of the read.
-        generation: u64,
-        /// The entries in this page.
-        entries: Vec<Entry>,
-        /// Whether the read is complete, so the stream closes.
-        done: bool,
-    },
-    /// A directory read failed.
-    ListingFailed {
-        /// The generation of the failed read.
-        generation: u64,
-        /// The listing error.
-        error: ListingError,
-    },
-    /// The loading delay expired, so the placeholder may paint.
-    LoadingPlaceholderShown {
-        /// The generation the delay was stamped with.
-        generation: u64,
-    },
-    /// Metadata for one visible or selected window settled.
-    StatsLoaded {
-        /// The generation of the listing the stats belong to.
-        generation: u64,
-        /// One patch per stat'ed path.
-        updates: Vec<crate::fs::listing::StatUpdate>,
-        /// Whether the pass covered every entry and the listing must re-sort.
-        resort: bool,
-    },
-    /// Move the focused entry and select it.
-    MoveFocus(FocusMove),
-    /// Replace the selection with these paths and focus the first.
-    SetSelection(Vec<PathBuf>),
-    /// Focus the first visible entry without changing the selection.
-    FocusFirst,
-    /// Move the focused entry and extend the selection from the anchor.
-    ExtendFocus(FocusMove),
-    /// Focus one entry and select only it.
-    Click {
-        /// The clicked entry.
-        path: PathBuf,
-    },
-    /// Focus one entry and anchor it without changing the selection, so a
-    /// drag keeps a multi-selection the click would have collapsed.
-    FocusAt {
-        /// The focused entry.
-        path: PathBuf,
-    },
-    /// Right click one entry: keep a selection that already contains it,
-    /// otherwise replace the selection. Focus and anchor it; never navigate.
-    ContextClick {
-        /// The clicked entry.
-        path: PathBuf,
-    },
-    /// Focus one entry and toggle its selection membership.
-    ToggleAt {
-        /// The clicked entry.
-        path: PathBuf,
-    },
-    /// Focus one entry and select the range from the anchor to it.
-    RangeTo {
-        /// The far end of the range.
-        path: PathBuf,
-    },
-    /// Toggle the focused entry's selection.
-    ToggleSelection,
-    /// Select every visible entry.
-    SelectAll,
-    /// Flip every visible entry's selection membership.
-    InvertSelection,
-    /// Clear the selection and keep the focus highlight.
-    ClearSelection,
-    /// Click on empty area: clear the selection and the focus highlight.
-    EmptyAreaClick,
-    /// Open the focused entry.
-    OpenFocused,
-    /// Move to the parent directory.
-    GoToParent,
-    /// Reload the current directory.
-    Refresh,
-    /// Show or hide dotfiles.
-    ToggleHiddenFiles,
-    /// Switch grid and list view.
-    ToggleView,
-    /// Adopt one file view, as a keymap preset implies.
-    SetView(ViewMode),
-    /// Replace every preference; the bool seeds a first entry when unfocused.
-    ResetPreferences(Preferences, bool),
-    /// Choose a sort mode.
-    SetSort(SortMode),
-    /// Reverse the sort direction.
-    ReverseSort,
-    /// Increase the grid zoom.
-    ZoomIn,
-    /// Decrease the grid zoom.
-    ZoomOut,
-    /// Open the search box from the file area.
-    OpenSearch {
-        /// The seed query.
-        query: String,
-        /// Whether the shell allows a subtree walk.
-        recursive: bool,
-    },
-    /// Replace the open query.
-    ReplaceSearch {
-        /// The new query.
-        query: String,
-        /// Whether the shell allows a subtree walk.
-        recursive: bool,
-    },
-    /// The debounce fired for one search generation.
-    SearchDue {
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// A filtered rank settled.
-    FilterRanked {
-        /// The stamped search generation.
-        generation: u64,
-        /// The listing generation the job ranked.
-        listing_generation: u64,
-        /// The matching paths, in rank order.
-        paths: Vec<PathBuf>,
-    },
-    /// One streamed batch of recursive hits.
-    SearchBatch {
-        /// The stamped search generation.
-        generation: u64,
-        /// The hits found since the last batch.
-        hits: Vec<SearchHit>,
-        /// Entries visited by the walk so far.
-        visited: usize,
-    },
-    /// A recursive walk settled.
-    SearchLoaded {
-        /// The stamped generation.
-        generation: u64,
-        /// The walk outcome.
-        outcome: SearchOutcome,
-    },
-    /// Close the search box and restore focus over the listing.
-    CloseSearch,
-    /// Open the best ranked hit, or close when there is none.
-    ActivateSearch,
-}
-
-/// An effect that the runtime applies.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Effect {
-    /// Nothing to do.
-    None,
-    /// Read one location.
-    Load {
-        /// The location to read.
-        location: Location,
-        /// The generation of this request.
-        generation: u64,
-    },
-    /// Navigate to a location.
-    Navigate {
-        /// The location to open.
-        location: Location,
-        /// The entry to focus after loading.
-        selected: Option<PathBuf>,
-    },
-    /// Leave a virtual place for the home directory.
-    GoHome,
-    /// Open a file through the desktop handler.
-    OpenFile {
-        /// The file to open.
-        path: PathBuf,
-    },
-    /// The focused archive member is a file, not a directory.
-    OpenArchiveMember {
-        /// The archive file.
-        archive: PathBuf,
-        /// The member path relative to the archive root.
-        member: PathBuf,
-    },
-    /// The focused entry cannot be opened.
-    CannotOpen {
-        /// The entry that cannot be opened.
-        path: PathBuf,
-    },
-    /// A load failed but the previous listing was restored.
-    Error(String),
-    /// A load failed and the restored listing still needs this search effect.
-    ErrorThen {
-        /// The failure message.
-        message: String,
-        /// The search re-arm that follows the restore.
-        then: Box<Effect>,
-    },
-    /// Schedule the debounced walk for one search generation.
-    ScheduleSearch {
-        /// The stamped generation.
-        generation: u64,
-    },
-    /// Rank the ready listing for one filtered search generation.
-    RankFilter {
-        /// The stamped search generation.
-        generation: u64,
-        /// The listing generation the job ranks.
-        listing_generation: u64,
-        /// The shared ready listing, so the event thread does not copy it.
-        entries: std::sync::Arc<[Entry]>,
-    },
-    /// Start the walk for one search generation.
-    Walk {
-        /// The directory root.
-        root: PathBuf,
-        /// The query.
-        query: String,
-        /// The stamped generation.
-        generation: u64,
-        /// Whether dotfiles are searched.
-        show_hidden: bool,
-    },
-}
-
-/// The current visible projection, derived from the phase and search.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-enum VisibleSet {
-    /// The hidden-filtered phase listing, in sort order.
-    #[default]
-    All,
-    /// Matching phase entries, as indices into the ready listing.
-    Filtered(Vec<usize>),
-    /// The recursive hits.
-    Hits,
-}
 
 /// The complete mutable browser state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -942,38 +418,49 @@ impl Browser {
     }
 
     fn move_focus(&mut self, move_: FocusMove, extend: bool) -> Effect {
-        let paths = self.visible_paths();
-        if paths.is_empty() {
-            return Effect::None;
-        }
-        let current = self.focused_path().and_then(|path| paths.iter().position(|candidate| *candidate == path));
-        let next = match (current, move_) {
-            (_, FocusMove::Last) => paths.len().saturating_sub(1),
-            (Some(index), FocusMove::Previous) => index.saturating_sub(1),
-            (Some(index), FocusMove::Next) => (index + 1).min(paths.len().saturating_sub(1)),
-            (Some(index), FocusMove::ByCount { count, backwards: true }) => index.saturating_sub(count),
-            (Some(index), FocusMove::ByCount { count, backwards: false }) => {
-                (index + count).min(paths.len().saturating_sub(1))
+        let (path, anchor, range) = {
+            let paths = self.visible_paths();
+            if paths.is_empty() {
+                return Effect::None;
             }
-            (_, FocusMove::First) | (None, FocusMove::Previous | FocusMove::Next | FocusMove::ByCount { .. }) => 0,
+            let current =
+                self.focused_path().and_then(|path| paths.iter().position(|candidate| *candidate == path.as_path()));
+            let next = match (current, move_) {
+                (_, FocusMove::Last) => paths.len().saturating_sub(1),
+                (Some(index), FocusMove::Previous) => index.saturating_sub(1),
+                (Some(index), FocusMove::Next) => (index + 1).min(paths.len().saturating_sub(1)),
+                (Some(index), FocusMove::ByCount { count, backwards: true }) => index.saturating_sub(count),
+                (Some(index), FocusMove::ByCount { count, backwards: false }) => {
+                    (index + count).min(paths.len().saturating_sub(1))
+                }
+                (_, FocusMove::First) | (None, FocusMove::Previous | FocusMove::Next | FocusMove::ByCount { .. }) => 0,
+            };
+            let Some(path) = paths.get(next).map(|path| path.to_path_buf()) else {
+                return Effect::None;
+            };
+            if current == Some(next) {
+                // A clamped move changes nothing, as the old tfm did.
+                return Effect::None;
+            }
+            if extend {
+                let anchor = self
+                    .selection_anchor()
+                    .filter(|anchor| paths.contains(&anchor.as_path()))
+                    .unwrap_or_else(|| path.clone());
+                let range = range_paths(&paths, &anchor, &path);
+                (path, anchor, Some(range))
+            } else {
+                (path.clone(), path, None)
+            }
         };
-        let Some(path) = paths.get(next).cloned() else {
-            return Effect::None;
-        };
-        if current == Some(next) {
-            // A clamped move changes nothing, as the old tfm did.
-            return Effect::None;
+        self.selection.clear();
+        match range {
+            Some(range) => self.selection.extend(range),
+            None => {
+                self.selection.insert(path.clone());
+            }
         }
-        if extend {
-            let anchor =
-                self.selection_anchor().filter(|anchor| paths.contains(anchor)).unwrap_or_else(|| path.clone());
-            self.select_range(&paths, &anchor, &path);
-            self.focus = Focus::Entry { path, anchor: Some(anchor) };
-        } else {
-            self.selection.clear();
-            self.selection.insert(path.clone());
-            self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
-        }
+        self.focus = Focus::Entry { path, anchor: Some(anchor) };
         Effect::None
     }
 
@@ -1038,28 +525,22 @@ impl Browser {
     }
 
     fn range_to(&mut self, path: PathBuf) -> Effect {
-        let paths = self.visible_paths();
-        if !paths.contains(&path) {
-            return Effect::None;
-        }
-        let anchor = self.selection_anchor().filter(|anchor| paths.contains(anchor)).unwrap_or_else(|| path.clone());
-        self.select_range(&paths, &anchor, &path);
+        let (anchor, range) = {
+            let paths = self.visible_paths();
+            if !paths.contains(&path.as_path()) {
+                return Effect::None;
+            }
+            let anchor = self
+                .selection_anchor()
+                .filter(|anchor| paths.contains(&anchor.as_path()))
+                .unwrap_or_else(|| path.clone());
+            let range = range_paths(&paths, &anchor, &path);
+            (anchor, range)
+        };
+        self.selection.clear();
+        self.selection.extend(range);
         self.focus = Focus::Entry { path, anchor: Some(anchor) };
         Effect::None
-    }
-
-    fn select_range(&mut self, paths: &[PathBuf], anchor: &Path, end: &Path) {
-        let Some(start) = paths.iter().position(|candidate| candidate == anchor) else {
-            return;
-        };
-        let Some(stop) = paths.iter().position(|candidate| candidate == end) else {
-            return;
-        };
-        let (low, high) = if start <= stop { (start, stop) } else { (stop, start) };
-        self.selection.clear();
-        for candidate in paths.iter().take(high + 1).skip(low) {
-            self.selection.insert(candidate.clone());
-        }
     }
 
     fn toggle_selection(&mut self) -> Effect {
@@ -1070,14 +551,14 @@ impl Browser {
     }
 
     fn select_all(&mut self) -> Effect {
-        for path in self.visible_paths() {
-            self.selection.insert(path);
-        }
+        let paths: Vec<PathBuf> = self.visible_paths().iter().map(|path| path.to_path_buf()).collect();
+        self.selection.extend(paths);
         Effect::None
     }
 
     fn invert_selection(&mut self) -> Effect {
-        for path in self.visible_paths() {
+        let paths: Vec<PathBuf> = self.visible_paths().iter().map(|path| path.to_path_buf()).collect();
+        for path in paths {
             toggle_set(&mut self.selection, path);
         }
         Effect::None
@@ -1185,248 +666,50 @@ impl Browser {
         Effect::None
     }
 
-    fn bump_search_generation(&mut self) -> u64 {
-        self.search_generation = self.search_generation.saturating_add(1);
-        self.search_generation
-    }
-
-    /// The scope one query may use: a subtree walk only in a real directory.
-    fn search_scope(&self, recursive: bool) -> SearchScope {
-        if recursive && matches!(self.location, Location::Directory(_)) {
-            SearchScope::Recursive(SearchPhase::Pending)
-        } else {
-            SearchScope::Filter(FilterPhase::Ready)
-        }
-    }
-
-    fn open_search(&mut self, query: String, recursive: bool) -> Effect {
-        self.freeze_hits();
-        let non_empty = !query.is_empty();
-        // A seeded first keystroke ranks on the worker like any other, so the
-        // old pane stays until the settle instead of ranking inline.
-        let scope = match self.search_scope(recursive) {
-            SearchScope::Filter(_) if non_empty => SearchScope::Filter(FilterPhase::Pending),
-            other => other,
-        };
-        let recursive_scope = matches!(scope, SearchScope::Recursive(_));
-        let filter_scope = matches!(scope, SearchScope::Filter(_));
-        self.search = Search::Open { query, scope };
-        let generation = self.bump_search_generation();
-        self.rebuild_visible();
-        self.repair_search_focus(true);
-        if non_empty && (recursive_scope || filter_scope) {
-            Effect::ScheduleSearch { generation }
-        } else {
-            Effect::None
-        }
-    }
-
-    fn replace_search(&mut self, query: String, recursive: bool) -> Effect {
-        let non_empty = !query.is_empty();
-        if non_empty {
-            self.freeze_hits();
-            // A rebuild can scan a large folder, so it waits for the debounce.
-            // The previous results stay visible.
-            let scope = match self.search_scope(recursive) {
-                SearchScope::Filter(_) => SearchScope::Filter(FilterPhase::Pending),
-                SearchScope::Recursive(_) => SearchScope::Recursive(SearchPhase::Pending),
-            };
-            self.search = Search::Open { query, scope };
-            let generation = self.bump_search_generation();
-            self.repair_search_focus(true);
-            return Effect::ScheduleSearch { generation };
-        }
-        self.search = Search::Open { query, scope: SearchScope::Filter(FilterPhase::Ready) };
-        self.bump_search_generation();
-        self.rebuild_visible();
-        self.repair_search_focus(true);
-        Effect::None
-    }
-
-    fn search_due(&mut self, generation: u64) -> Effect {
-        if generation != self.search_generation {
-            return Effect::None;
-        }
-        let snapshot = self.ready_snapshot();
-        self.freeze_hits();
-        let Search::Open { query, scope } = &mut self.search else {
-            return Effect::None;
-        };
-        if query.is_empty() {
-            return Effect::None;
-        }
-        if matches!(scope, SearchScope::Filter(FilterPhase::Pending)) {
-            let Some(entries) = snapshot else {
-                return Effect::None;
-            };
-            let listing_generation = self.generation;
-            *scope = SearchScope::Filter(FilterPhase::Ranking { listing_generation });
-            let generation = self.search_generation;
-            return Effect::RankFilter { generation, listing_generation, entries };
-        }
-        let SearchScope::Recursive(phase @ SearchPhase::Pending) = scope else {
-            return Effect::None;
-        };
-        let Location::Directory(root) = &self.location else {
-            return Effect::None;
-        };
-        *phase = SearchPhase::Walking { hits: Vec::new(), visited: 0 };
-        let effect = Effect::Walk {
-            root: root.clone(),
-            query: query.clone(),
-            generation,
-            show_hidden: self.preferences.show_hidden,
-        };
-        self.rebuild_visible();
-        effect
-    }
-
-    fn filter_ranked(&mut self, generation: u64, listing_generation: u64, paths: &[PathBuf]) -> Effect {
-        if generation != self.search_generation || listing_generation != self.generation {
-            return Effect::None;
-        }
-        if !matches!(&self.search, Search::Open { scope: SearchScope::Filter(FilterPhase::Ranking { .. }), .. }) {
-            return Effect::None;
-        }
-        if !self.has_entries() {
-            return Effect::None;
-        }
-        let entries = self.entries();
-        // The worker already ranked the paths. Map each to its current index
-        // once and keep that order; sorting by index would replace rank with
-        // listing order.
-        let index_by_path: std::collections::HashMap<&Path, usize> =
-            entries.iter().enumerate().map(|(index, entry)| (entry.path.as_path(), index)).collect();
-        let indices: Vec<usize> = paths.iter().filter_map(|path| index_by_path.get(path.as_path()).copied()).collect();
-        if let Search::Open { scope, .. } = &mut self.search {
-            *scope = SearchScope::Filter(FilterPhase::Ready);
-        }
-        self.visible = VisibleSet::Filtered(indices);
-        self.repair_search_focus(true);
-        self.prune_selection();
-        Effect::None
-    }
-
-    fn close_search(&mut self) -> Effect {
-        self.close_search_scope();
-        self.restore_focus(FocusRequest::Preserve);
-        self.prune_selection();
-        Effect::None
-    }
-
-    fn close_search_scope(&mut self) {
-        if matches!(self.search, Search::Open { .. }) {
-            self.search = Search::Closed;
-        }
-        self.rebuild_visible();
-        self.bump_search_generation();
-    }
-
-    /// Keep the focused path visible, otherwise select the first match, or
-    /// leave no focus when the listing is empty.
-    fn repair_search_focus(&mut self, select_first: bool) {
-        let paths = self.visible_paths();
-        if let Some(path) = self.focused_path().filter(|path| paths.contains(path)) {
-            self.focus = Focus::Entry { path, anchor: None };
-        } else if select_first && let Some(path) = paths.first().cloned() {
-            self.selection.clear();
-            self.selection.insert(path.clone());
-            self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
-        } else {
-            self.focus = Focus::None;
-        }
-        self.selection.retain(|path| paths.contains(path));
-    }
-
-    /// Move a recursive search back to its pending debounce phase.
-    fn start_walk_phase(&mut self) {
-        if let Search::Open { query, .. } = &self.search
-            && !query.is_empty()
-        {
-            let query = query.clone();
-            self.search = Search::Open { query, scope: SearchScope::Recursive(SearchPhase::Pending) };
-            self.rebuild_visible();
-            self.bump_search_generation();
-        }
-    }
-
-    /// Restart a recursive walk after a change that can alter its hits.
-    fn schedule_search_if_recursive(&mut self) {
-        if let Search::Open { query, scope } = &self.search
-            && !query.is_empty()
-            && matches!(scope, SearchScope::Recursive(_))
-        {
-            self.search = match &self.search {
-                Search::Open { query, .. } => {
-                    Search::Open { query: query.clone(), scope: SearchScope::Recursive(SearchPhase::Pending) }
-                }
-                Search::Closed => Search::Closed,
-            };
-            self.rebuild_visible();
-            self.bump_search_generation();
-        }
-    }
-
-    /// Re-run a pending or ranking filter against the live listing.
-    fn rearm_filter(&mut self) -> Effect {
-        let Search::Open { query, scope } = &self.search else {
-            return Effect::None;
-        };
-        if query.is_empty() {
-            return Effect::None;
-        }
-        match scope {
-            SearchScope::Filter(FilterPhase::Pending) => Effect::ScheduleSearch { generation: self.search_generation },
-            SearchScope::Filter(FilterPhase::Ranking { .. }) => {
-                let Some(entries) = self.ready_snapshot() else {
-                    return Effect::None;
-                };
-                let listing_generation = self.generation;
-                if let Search::Open { scope, .. } = &mut self.search {
-                    *scope = SearchScope::Filter(FilterPhase::Ranking { listing_generation });
-                }
-                Effect::RankFilter { generation: self.search_generation, listing_generation, entries }
-            }
-            SearchScope::Filter(FilterPhase::Ready) | SearchScope::Recursive(_) => Effect::None,
-        }
-    }
-
-    /// The walk effect for the current pending recursive search.
-    fn effect_after_search(&mut self) -> Effect {
-        let Search::Open { query, scope: SearchScope::Recursive(SearchPhase::Pending) } = &self.search else {
-            return Effect::None;
-        };
-        if query.is_empty() { Effect::None } else { Effect::ScheduleSearch { generation: self.search_generation } }
-    }
-
     fn restore_focus(&mut self, request: FocusRequest) {
-        let paths = self.visible_paths();
-        let selected = match request {
-            FocusRequest::First => paths.first().cloned(),
-            FocusRequest::Skip => None,
-            FocusRequest::Preserve => self.focused_path().filter(|path| paths.contains(path)).or_else(|| {
-                self.selection_anchor().filter(|path| paths.contains(path)).or_else(|| paths.first().cloned())
-            }),
-            FocusRequest::Path(path) => paths.iter().find(|candidate| **candidate == path).cloned(),
-            FocusRequest::PathAndSelect(path) => {
-                let found = paths.iter().find(|candidate| **candidate == path).cloned();
-                if let Some(path) = &found {
-                    self.selection.clear();
-                    self.selection.insert(path.clone());
+        let (selected, select) = {
+            let paths = self.visible_paths();
+            let first = || paths.first().map(|path| path.to_path_buf());
+            let visible = |path: &Path| paths.contains(&path);
+            match request {
+                FocusRequest::First => (first(), None),
+                FocusRequest::Skip => (None, None),
+                FocusRequest::Preserve => (
+                    self.focused_path()
+                        .filter(|path| visible(path))
+                        .or_else(|| self.selection_anchor().filter(|path| visible(path)))
+                        .or_else(first),
+                    None,
+                ),
+                FocusRequest::Path(path) => {
+                    (paths.iter().find(|candidate| **candidate == path.as_path()).map(|path| path.to_path_buf()), None)
                 }
-                found
+                FocusRequest::PathAndSelect(path) => {
+                    let found =
+                        paths.iter().find(|candidate| **candidate == path.as_path()).map(|path| path.to_path_buf());
+                    (found.clone(), found)
+                }
             }
         };
+        if let Some(path) = select {
+            self.selection.clear();
+            self.selection.insert(path);
+        }
         self.focus = selected.map_or(Focus::None, |path| Focus::Entry { path, anchor: None });
     }
 
     fn prune_selection(&mut self) {
-        let paths = self.visible_paths();
-        self.selection.retain(|path| paths.contains(path));
+        let stale: Vec<PathBuf> = {
+            let paths = self.visible_paths();
+            self.selection.iter().filter(|path| !paths.contains(&path.as_path())).cloned().collect()
+        };
+        for path in stale {
+            self.selection.remove(&path);
+        }
     }
 
-    fn visible_paths(&self) -> Vec<PathBuf> {
-        self.visible_entries().iter().map(|entry| entry.path.clone()).collect()
+    fn visible_paths(&self) -> Vec<&Path> {
+        self.visible_entries().iter().map(|entry| entry.path.as_path()).collect()
     }
 
     fn focused_path(&self) -> Option<PathBuf> {
@@ -1450,109 +733,28 @@ fn toggle_set(set: &mut BTreeSet<PathBuf>, path: PathBuf) {
     }
 }
 
+/// The visible paths from `anchor` to `end`, inclusive, in display order.
+///
+/// A missing endpoint yields no range. The paths are borrowed from the listing
+/// and only the selected range is cloned into the owned selection set.
+fn range_paths(paths: &[&Path], anchor: &Path, end: &Path) -> Vec<PathBuf> {
+    let Some(start) = paths.iter().position(|candidate| *candidate == anchor) else {
+        return Vec::new();
+    };
+    let Some(stop) = paths.iter().position(|candidate| *candidate == end) else {
+        return Vec::new();
+    };
+    let (low, high) = if start <= stop { (start, stop) } else { (stop, start) };
+    paths.get(low..=high).unwrap_or_default().iter().map(|path| path.to_path_buf()).collect()
+}
+
 /// Rank one ready listing for a filter query without mutating the browser.
 ///
 /// The indices point into `entries` and are ordered by directories, match
 /// rank, and the active sort. Hidden entries follow the current preference.
 #[must_use]
-pub fn rank_filtered(entries: &[Entry], query: &str, preferences: Preferences) -> Vec<usize> {
-    let mut ranked: Vec<(usize, &Entry, crate::fs::search::Rank)> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| preferences.show_hidden || !is_hidden(entry))
-        .filter_map(|(index, entry)| match_name(&display_name(&entry.name), query).map(|rank| (index, entry, rank)))
-        .collect();
-    ranked.sort_by(|(_, left, left_rank), (_, right, right_rank)| {
-        kind_rank(left.kind)
-            .cmp(&kind_rank(right.kind))
-            .then_with(|| crate::fs::search::compare_ranks(left_rank, right_rank))
-            .then_with(|| compare_sort_tail(left, right, preferences))
-    });
-    ranked.into_iter().map(|(index, _, _)| index).collect()
-}
-
 fn is_hidden(entry: &Entry) -> bool {
     entry.is_hidden()
-}
-
-fn kind_rank(kind: EntryKind) -> u8 {
-    match kind {
-        EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory) => 0,
-        EntryKind::File | EntryKind::Symlink(_) => 1,
-        EntryKind::Other => 2,
-    }
-}
-
-fn sort_entries(entries: &mut [Entry], preferences: Preferences) {
-    if preferences.sort == SortMode::Type {
-        sort_by_decoration(entries, preferences);
-        return;
-    }
-    entries.sort_by(|left, right| {
-        kind_rank(left.kind).cmp(&kind_rank(right.kind)).then_with(|| compare_sort_tail(left, right, preferences))
-    });
-}
-
-/// Order indices by folder-first, decorated key, then raw name bytes.
-fn object_sort(order: &mut [usize], entries: &[Entry], keys: &[Option<std::ffi::OsString>], descending: bool) {
-    order.sort_by(|left, right| {
-        let (Some(left_entry), Some(right_entry)) = (entries.get(*left), entries.get(*right)) else {
-            return Ordering::Equal;
-        };
-        kind_rank(left_entry.kind)
-            .cmp(&kind_rank(right_entry.kind))
-            .then_with(|| {
-                let pair = keys.get(*left).cmp(&keys.get(*right));
-                if descending { pair.reverse() } else { pair }
-            })
-            .then_with(|| left_entry.name.as_bytes().cmp(right_entry.name.as_bytes()))
-    });
-}
-
-/// Sort by file type with the extension key computed once per entry.
-///
-/// The plain comparator lowercases both extensions on every comparison, so a
-/// type sort allocates O(n log n) times; this decorates instead.
-fn sort_by_decoration(entries: &mut [Entry], preferences: Preferences) {
-    let key = |entry: &Entry| entry.path.extension().map(std::ffi::OsStr::to_ascii_lowercase);
-    let keys: Vec<Option<std::ffi::OsString>> = entries.iter().map(key).collect();
-    let descending = preferences.direction == SortDirection::Descending;
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    object_sort(&mut order, entries, &keys, descending);
-    // Reorder a copy, so the slice is rebuilt in one pass.
-    let sorted: Vec<Entry> = order.into_iter().filter_map(|index| entries.get(index).cloned()).collect();
-    for (entry, sorted_entry) in entries.iter_mut().zip(sorted) {
-        *entry = sorted_entry;
-    }
-}
-
-/// The active sort comparator, direction applied, ending with raw name bytes.
-fn compare_sort_tail(left: &Entry, right: &Entry, preferences: Preferences) -> Ordering {
-    let descending = match preferences.sort {
-        SortMode::Name | SortMode::Type => false,
-        SortMode::Size | SortMode::Modified => true,
-    } ^ (preferences.direction == SortDirection::Descending);
-    let secondary = match preferences.sort {
-        SortMode::Name => left.name.as_bytes().cmp(right.name.as_bytes()),
-        SortMode::Size => left.size.cmp(&right.size),
-        SortMode::Modified => left.modified.cmp(&right.modified),
-        SortMode::Type => left
-            .path
-            .extension()
-            .map(std::ffi::OsStr::to_ascii_lowercase)
-            .cmp(&right.path.extension().map(std::ffi::OsStr::to_ascii_lowercase)),
-    };
-    let secondary = if descending { secondary.reverse() } else { secondary };
-    secondary.then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
-}
-
-/// Compare two recursive hits with directories first, then the match rank,
-/// then the active sort, then raw name bytes.
-fn compare_search_hits(left: &SearchHit, right: &SearchHit, preferences: Preferences) -> Ordering {
-    kind_rank(left.entry.kind)
-        .cmp(&kind_rank(right.entry.kind))
-        .then_with(|| crate::fs::search::compare_ranks(&left.rank, &right.rank))
-        .then_with(|| compare_sort_tail(&left.entry, &right.entry, preferences))
 }
 
 #[cfg(test)]

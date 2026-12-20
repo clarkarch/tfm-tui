@@ -242,7 +242,7 @@ mod tests {
         fn new() -> Self {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("tfm-sys-watch-{}-{id}", std::process::id()));
-            std::fs::create_dir_all(&root).expect("the temporary directory should be created");
+            assert!(std::fs::create_dir_all(&root).is_ok(), "the temporary directory should be created");
             Self { root }
         }
     }
@@ -257,9 +257,8 @@ mod tests {
     fn drain_once(watch: &Watch) -> Vec<(OsString, EventKind)> {
         let mut buffer = [MaybeUninit::<u8>::uninit(); 4096];
         let mut events = Vec::new();
-        watch
-            .drain(&mut buffer, DRAIN_REFILLS, |name, kind| events.push((name.to_os_string(), kind)))
-            .expect("the drain should succeed");
+        let drained = watch.drain(&mut buffer, DRAIN_REFILLS, |name, kind| events.push((name.to_os_string(), kind)));
+        assert!(drained.is_ok(), "the drain should succeed: {drained:?}");
         events
     }
 

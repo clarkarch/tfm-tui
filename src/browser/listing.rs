@@ -35,9 +35,11 @@
 //!   refresh restores it instead of blanking the file area.
 
 use super::{
-    Browser, Effect, FilterPhase, Focus, FocusRequest, LoadingStage, Location, Phase, Search, SearchScope, sort_entries,
+    Browser, Effect, FilterPhase, Focus, FocusRequest, LoadingStage, Location, Phase, Search, SearchScope,
+    compare_entries, sort_entries,
 };
 use crate::fs::listing::{Entry, ListingError};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -103,15 +105,20 @@ impl Browser {
         };
         sort_entries(&mut entries, self.preferences);
         if streamed {
+            // The page is sorted and the current entries are sorted, so a
+            // linear merge gives the same order a full sort would, without
+            // re-sorting the whole listing for every page.
+            let current = match &self.phase {
+                Phase::Streaming { entries, .. } => std::sync::Arc::clone(entries),
+                Phase::Loading { .. } | Phase::Ready { .. } | Phase::Failed { .. } => return Effect::None,
+            };
+            let combined = merge_sorted(&current, entries, self.preferences);
             let Phase::Streaming { entries: current, .. } = &mut self.phase else {
                 return Effect::None;
             };
             // `Arc<[Entry]>` cannot grow in place, so one batch costs one
             // rebuild of the shared slice; the stats path still patches
             // through `Arc::make_mut` without copying.
-            let mut combined: Vec<Entry> = current.iter().cloned().collect();
-            combined.extend(entries);
-            sort_entries(&mut combined, self.preferences);
             *current = std::sync::Arc::from(combined);
             self.rebuild_visible();
             self.keep_visible_focus();
@@ -170,17 +177,18 @@ impl Browser {
     /// focus. A later page never selects a different entry on the user's
     /// behalf.
     fn keep_visible_focus(&mut self) {
-        let paths = self.visible_paths();
-        let Some(path) = self.focused_path() else {
-            return;
+        let (focus_visible, anchor_visible) = {
+            let paths = self.visible_paths();
+            let Focus::Entry { path, anchor } = &self.focus else {
+                return;
+            };
+            (paths.contains(&path.as_path()), anchor.as_ref().is_none_or(|anchor| paths.contains(&anchor.as_path())))
         };
-        if !paths.contains(&path) {
+        if !focus_visible {
             self.focus = Focus::None;
             return;
         }
-        if let Focus::Entry { anchor, .. } = &mut self.focus
-            && anchor.as_ref().is_some_and(|anchor| !paths.contains(anchor))
-        {
+        if !anchor_visible && let Focus::Entry { anchor, .. } = &mut self.focus {
             *anchor = None;
         }
     }
@@ -242,16 +250,20 @@ impl Browser {
         if generation != self.generation {
             return Effect::None;
         }
+        if updates.is_empty() && !resort {
+            return Effect::None;
+        }
         let entries = match &mut self.phase {
             Phase::Streaming { entries, .. } | Phase::Ready { entries } => std::sync::Arc::make_mut(entries),
             Phase::Loading { .. } | Phase::Failed { .. } => return Effect::None,
         };
-        let index: std::collections::HashMap<PathBuf, usize> =
-            entries.iter().enumerate().map(|(index, entry)| (entry.path.clone(), index)).collect();
+        // Index the small update window, then patch the listing in one pass:
+        // no path-keyed map of every entry and no `PathBuf` clone per entry.
+        let patch: std::collections::HashMap<&std::path::Path, &crate::fs::listing::StatUpdate> =
+            updates.iter().map(|update| (update.path.as_path(), update)).collect();
         let mut kind_changed = false;
-        for update in updates {
-            let Some(at) = index.get(&update.path).copied() else { continue };
-            let Some(entry) = entries.get_mut(at) else { continue };
+        for entry in entries.iter_mut() {
+            let Some(update) = patch.get(entry.path.as_path()) else { continue };
             entry.access = update.access;
             entry.size = update.size;
             entry.modified = update.modified;
@@ -298,6 +310,29 @@ impl Browser {
         }
         Effect::Load { location: self.location.clone(), generation: self.generation }
     }
+}
+
+/// Merge two sequences already ordered by [`compare_entries`].
+///
+/// Equal entries keep the left (older) one first, matching the stable sort of
+/// the concatenation the merge replaces.
+fn merge_sorted(current: &[Entry], page: Vec<Entry>, preferences: super::Preferences) -> Vec<Entry> {
+    let mut merged = Vec::with_capacity(current.len().saturating_add(page.len()));
+    let mut left = current.iter().peekable();
+    let mut right = page.into_iter().peekable();
+    loop {
+        let take_left = match (left.peek(), right.peek()) {
+            (Some(old), Some(new)) => compare_entries(old, new, preferences) != Ordering::Greater,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let next = if take_left { left.next().cloned() } else { right.next() };
+        if let Some(entry) = next {
+            merged.push(entry);
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -915,6 +950,27 @@ mod tests {
 
         browser.transition(first_batch(generation, vec![entry("c", EntryKind::File, None)]));
         assert_eq!(paths(&browser), vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")]);
+    }
+
+    #[test]
+    fn a_later_page_merges_into_the_sorted_listing() {
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
+        let generation = generation_of(&effect);
+
+        browser.transition(first_batch(
+            generation,
+            vec![entry("a", EntryKind::File, None), entry("c", EntryKind::File, None)],
+        ));
+        browser.transition(first_batch(
+            generation,
+            vec![entry("d", EntryKind::File, None), entry("b", EntryKind::File, None)],
+        ));
+
+        assert_eq!(
+            paths(&browser),
+            vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c"), PathBuf::from("d")],
+            "an interleaved page lands in order without a full re-sort"
+        );
     }
 
     #[test]

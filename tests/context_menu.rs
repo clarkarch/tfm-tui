@@ -88,7 +88,11 @@ fn wait(app: &TestApp, needle: &str) -> bool {
 fn build(app: &TestApp, tree: &Tree) -> tfm::shell::ShellHandle {
     support::no_open();
     let loaded = tree.loaded();
-    tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()))
+    tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    )
 }
 
 #[test]
@@ -114,7 +118,11 @@ fn a_disabled_right_click_changes_nothing() -> TestResult {
     support::no_open();
     let mut loaded = tree.loaded();
     loaded.config.context_menu.set_enabled(false);
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("down");
     app.advance(Duration::from_millis(80));
@@ -147,7 +155,11 @@ fn the_count_toggle_off_keeps_plain_labels() -> TestResult {
     let mut loaded = tree.loaded();
     loaded.config.context_menu.set_label_counts(false);
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("ctrl+a");
     app.render();
@@ -192,7 +204,11 @@ fn a_settled_menu_raster_reaches_its_slot() -> TestResult {
     let mut loaded = tree.loaded();
     loaded.config.context_menu.set_show_icons(true);
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     // Test timers ride the manual clock, so walk past the protocol deadline.
     app.advance(Duration::from_millis(320));
@@ -482,7 +498,11 @@ fn a_left_click_on_a_submenu_blank_keeps_it_open() -> TestResult {
     loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
     loaded.config.context_menu.layout_mut().background.insert(0, tfm::config::MenuEntry::Submenu(id));
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 95, 14);
     app.mouse(MouseEventKind::Up(MouseButton::Right), 95, 14);
@@ -526,7 +546,11 @@ fn a_click_on_a_submenu_painted_near_the_edge_keeps_it_open() -> TestResult {
     loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
     loaded.config.context_menu.layout_mut().background.insert(0, tfm::config::MenuEntry::Submenu(id));
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     // Open near the bottom right so the panel clamps and the submenu paints
     // away from the raw pointer.
@@ -637,7 +661,11 @@ fn an_outside_click_on_the_status_bar_applies_its_action() -> TestResult {
         defaults.transient_navigation(),
     );
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("ctrl+a");
     app.render();
@@ -780,7 +808,11 @@ fn a_customize_row_click_opens_the_settings_page() -> TestResult {
     let mut loaded = tree.loaded();
     loaded.config.context_menu.set_show_customize_row(true);
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     assert!(wait(&app, "Copy"), "the menu opens");
@@ -799,7 +831,11 @@ fn the_header_shortcuts_and_customize_row_paint_when_enabled() -> TestResult {
     loaded.config.context_menu.set_show_customize_row(true);
     loaded.config.context_menu.set_show_shortcuts(true);
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 20);
     assert!(wait(&app, "New File"), "the background menu opens");
@@ -938,7 +974,11 @@ fn hovering_a_second_menu_row_clears_the_first_highlight() -> TestResult {
     loaded.config.context_menu.add_submenu(submenu);
     loaded.config.context_menu.layout_mut().files.insert(0, tfm::config::MenuEntry::Submenu(id));
     support::no_open();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 30, 3);
     app.mouse(MouseEventKind::Up(MouseButton::Right), 30, 3);

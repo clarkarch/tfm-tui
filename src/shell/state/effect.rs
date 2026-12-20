@@ -6,6 +6,15 @@
 //!   state has already moved by the time it runs.
 //! - Every variant names exactly the surface or subsystem that must react, so a
 //!   one-shot action and a value change stay distinguishable.
+//!
+//! ## Runtime split
+//!
+//! [`ShellEffect::SettingChanged`] and [`ShellEffect::ResetSettings`] carry
+//! validated theme state and are applied by the runtime sink where a `Cx`
+//! exists. The App-only effect router keeps exhaustive arms for them for direct
+//! callers, but it must never be handed one: it can repaint widgets, not re-run
+//! the live theme and layout pass those variants require. This module is the
+//! only producer, and both variants leave through the `Cx`-aware sink.
 
 use super::{FocusTarget, ShellNotice};
 use crate::browser::SortMode;

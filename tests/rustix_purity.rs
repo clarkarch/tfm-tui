@@ -67,7 +67,34 @@ fn violation(relative: &str, line: &str) -> bool {
         || line.contains("std::thread::sleep")
 }
 
-/// The lines that stay in production, skipping every `#[cfg(test)]` item.
+/// Whether an attribute line gates test-only code.
+///
+/// Matches `#[cfg(test)]` and any predicate that names `test` as a positive
+/// condition, such as `#[cfg(all(test, target_os = "linux"))]`. A negated
+/// `#[cfg(not(test))]` is production code and stays.
+fn is_test_cfg(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("#[cfg(") else {
+        return false;
+    };
+    let Some(predicate) = rest.strip_suffix(")]") else {
+        return false;
+    };
+    let compact: String = predicate.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut rest = compact.as_str();
+    while let Some(index) = rest.find("test") {
+        let before = &rest[..index];
+        let after = &rest[index + "test".len()..];
+        let ident_before = before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let ident_after = after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !ident_before && !ident_after && !before.ends_with("not(") {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// The lines that stay in production, skipping every test-only cfg item.
 fn production_lines(text: &str) -> Vec<(usize, &str)> {
     let mut kept = Vec::new();
     let mut armed = false;
@@ -92,7 +119,7 @@ fn production_lines(text: &str) -> Vec<(usize, &str)> {
             armed = false;
             continue;
         }
-        if trimmed.starts_with("#[cfg(test)]") {
+        if is_test_cfg(trimmed) {
             armed = true;
             continue;
         }
@@ -117,6 +144,13 @@ fn a_test_item_in_the_middle_does_not_hide_the_rest() {
 }
 
 #[test]
+fn a_combined_test_cfg_is_recognized_but_a_negated_one_is_not() {
+    let text = "#[cfg(all(test, target_os = \"linux\"))]\nmod tests {\n    use std::fs;\n}\nkept();\n#[cfg(not(test))]\nuse std::fs::File;\n";
+    let lines: Vec<&str> = production_lines(text).into_iter().map(|(_, line)| line).collect();
+    assert_eq!(lines, vec!["kept();", "#[cfg(not(test))]", "use std::fs::File;"]);
+}
+
+#[test]
 fn production_source_stays_on_the_syscall_layer() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -125,8 +159,12 @@ fn production_source_stays_on_the_syscall_layer() {
 
     let mut failures = Vec::new();
     for path in files {
-        // A file literally named `tests.rs` is only compiled for tests.
-        if path.file_name().is_some_and(|name| name == "tests.rs") {
+        // A file named `tests.rs`, or any file under a `tests` module
+        // directory, is only compiled for tests.
+        let under_tests = path
+            .strip_prefix(&root)
+            .is_ok_and(|relative| relative.components().any(|part| part.as_os_str() == "tests"));
+        if under_tests || path.file_name().is_some_and(|name| name == "tests.rs") {
             continue;
         }
         let Ok(text) = fs::read_to_string(&path) else {

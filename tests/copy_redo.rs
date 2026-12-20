@@ -102,11 +102,10 @@ fn a_second_redo_cycle_of_a_copy_still_recreates_it() -> TestResult {
     let app = TestApp::new(120, 30);
     support::no_open();
     let loaded = tree.loaded();
-    let _shell = tfm::shell::build_with_loaded_config_and_places(
+    let _shell = tfm::shell::build(
         &app,
         &Target { directory: tree.0.clone(), selected: None, explicit: true },
-        &loaded,
-        Some(tree.places()),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
     );
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txt")));
     app.press("ctrl+c");

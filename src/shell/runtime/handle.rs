@@ -5,7 +5,7 @@
 
 use super::{
     AppProxy, Arc, ConfigChange, Location, ProxyError, RuntimeEvent, ShellEvent, ShellNotice, ShellNoticeKind,
-    TerminalThemeInput, ThemeEvent, ToastDraft, ToastId,
+    TerminalThemeInput, ThemeEvent, ToastDraft,
 };
 
 /// A handle for changing the running shell from outside its event loop.
@@ -24,17 +24,8 @@ impl ShellHandle {
     /// `terminal`, `menu`, `toolbar`, `context-menu`, `dialog`, or `inline`.
     #[must_use]
     pub fn focus_label(&self) -> &'static str {
-        match self.focus.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => "sidebar",
-            2 => "preview",
-            3 => "terminal",
-            4 => "menu",
-            5 => "toolbar",
-            6 => "context-menu",
-            7 => "dialog",
-            8 => "inline",
-            _ => "files",
-        }
+        let code = self.focus.load(std::sync::atomic::Ordering::Relaxed);
+        crate::shell::state::KeyboardOwner::from_code(code).map_or("files", crate::shell::state::KeyboardOwner::label)
     }
 
     /// The complete warning list captured at startup.
@@ -128,24 +119,6 @@ impl ShellHandle {
     /// Return an error when the app has ended or its event queue is full.
     pub fn notify(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
         self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message)))
-    }
-
-    /// Push a sticky toast.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn notify_sticky(&self, level: crate::notify::Level, title: &str, message: &str) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastPush(ToastDraft::new(level, title, message).sticky()))
-    }
-
-    /// Dismiss one toast.
-    ///
-    /// # Errors
-    ///
-    /// Return an error when the app has ended or its event queue is full.
-    pub fn dismiss_notification(&self, id: ToastId) -> Result<(), ProxyError> {
-        self.proxy.send(RuntimeEvent::ToastDismiss(id))
     }
 
     /// Start one progress toast with caller-owned controls.

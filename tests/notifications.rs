@@ -90,11 +90,14 @@ fn quiet() -> NotificationSettings {
 #[allow(clippy::unnecessary_wraps, reason = "one fixture shape keeps every test's `?` uniform")]
 fn build(app: &TestApp, tree: &TempTree, notifications: NotificationSettings) -> io::Result<tfm::shell::ShellHandle> {
     support::no_open();
-    Ok(tfm::shell::build_with_loaded_config_and_places(
+    Ok(tfm::shell::build(
         app,
         &tree.target(),
-        &loaded(notifications),
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            loaded: Some(&loaded(notifications)),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     ))
 }
 

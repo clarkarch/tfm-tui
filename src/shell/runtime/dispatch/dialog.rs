@@ -89,8 +89,7 @@ pub(crate) fn copy(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
 }
 
 pub(crate) fn open_command_editor(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, id: Option<CustomCommandId>) {
-    let command = id.and_then(|id| runtime.state.context_settings().command(id).cloned());
-    runtime.open_command_editor(cx.app(), command);
+    runtime.open_command_editor_by_id(cx.app(), id);
 }
 
 pub(crate) fn command_tested(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64, output: &str) {

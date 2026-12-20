@@ -12,6 +12,7 @@
 use super::model::{ProgressControl, ProgressStatus, ProgressUnit};
 use super::text::items;
 use crate::config::notification::BarStyle;
+
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -94,8 +95,8 @@ impl ProgressSnapshot {
     fn count_phrase(self) -> String {
         match self.unit {
             ProgressUnit::Bytes => match self.total {
-                Some(total) => format!("{} of {}", format_bytes(self.done), format_bytes(total)),
-                None => format_bytes(self.done),
+                Some(total) => format!("{} of {}", crate::text::human_size(self.done), crate::text::human_size(total)),
+                None => crate::text::human_size(self.done),
             },
             ProgressUnit::Members => match self.total {
                 Some(total) => format!("{} of {}", self.done, members(total)),
@@ -106,7 +107,7 @@ impl ProgressSnapshot {
 
     fn amount(self, value: u64) -> String {
         match self.unit {
-            ProgressUnit::Bytes => format_bytes(value),
+            ProgressUnit::Bytes => crate::text::human_size(value),
             ProgressUnit::Members => members(value),
         }
     }
@@ -256,25 +257,9 @@ impl BarStyle {
     }
 }
 
-/// Format one byte count with binary units.
-#[must_use]
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut value = bytes;
-    let mut unit = 0;
-    while value >= 1024 && unit + 1 < UNITS.len() {
-        value /= 1024;
-        unit += 1;
-    }
-    match UNITS.get(unit) {
-        Some(name) => format!("{value} {name}"),
-        None => format!("{bytes} B"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ProgressSnapshot, bar, bar_width, format_bytes, progress_bar};
+    use super::{ProgressSnapshot, bar, bar_width, progress_bar};
     use crate::config::notification::BarStyle;
     use crate::notify::model::{ProgressStatus, ProgressUnit, plain_width};
 
@@ -351,13 +336,13 @@ mod tests {
         let unknown = ProgressSnapshot { done: 5, total: None, unit: ProgressUnit::Members };
         assert_eq!(unknown.sentence("Moving", ProgressStatus::Running), "Moving 5 items.");
         let bytes = ProgressSnapshot { done: 1024, total: Some(3 * 1024 * 1024), unit: ProgressUnit::Bytes };
-        assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1 KiB of 3 MiB.");
+        assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1.0 KiB of 3.0 MiB.");
     }
 
     #[test]
-    fn bytes_use_binary_units() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(1536), "1 KiB");
-        assert_eq!(format_bytes(3 * 1024 * 1024), "3 MiB");
+    fn bytes_use_the_shared_binary_units() {
+        assert_eq!(crate::text::human_size(0), "0 B");
+        assert_eq!(crate::text::human_size(1536), "1.5 KiB");
+        assert_eq!(crate::text::human_size(3 * 1024 * 1024), "3.0 MiB");
     }
 }

@@ -16,9 +16,14 @@
 //! ## Invariants
 //!
 //! - A `Visible` job outranks every `Backlog` job.
-//! - Ready jobs outrank delayed jobs; a delayed job's `not_before` is absolute.
+//! - Ready jobs outrank delayed jobs; among delayed jobs the earliest
+//!   `not_before` is served first, whatever its priority, so the worker never
+//!   sleeps past an earlier deadline. A delayed job's `not_before` is absolute.
 //! - Jobs of the same rank keep their enqueue order.
 //! - A stopped pool refuses work.
+//! - A failed worker spawn is reported by `try_new`; `new` is the lossy
+//!   compatibility path that yields a stopped pool instead of a silent empty
+//!   one that would accept jobs it can never run.
 //! - A worker that finds only delayed jobs sleeps until the earliest one is due,
 //!   without popping it, so a newly enqueued ready job still wins.
 //! - A worker that pops a job is counted in flight until the processor returns,
@@ -106,11 +111,26 @@ impl<J> PartialOrd for Queued<J> {
 impl<J> Ord for Queued<J> {
     fn cmp(&self, other: &Self) -> Ordering {
         let now = Instant::now();
-        self.ready(now)
-            .cmp(&other.ready(now))
-            .then_with(|| self.priority.rank().cmp(&other.priority.rank()))
-            .then_with(|| other.not_before.cmp(&self.not_before))
-            .then_with(|| other.seq.cmp(&self.seq))
+        match (self.ready(now), other.ready(now)) {
+            // A ready job always outranks a delayed one, so a worker never
+            // sleeps past work it could run now.
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            // Among delayed jobs the earliest deadline wins, whatever their
+            // priority: the worker sleeps until the top one is due, so a
+            // later high-priority job must not hide an earlier low one.
+            (false, false) => other
+                .not_before
+                .cmp(&self.not_before)
+                .then_with(|| self.priority.rank().cmp(&other.priority.rank()))
+                .then_with(|| other.seq.cmp(&self.seq)),
+            (true, true) => self
+                .priority
+                .rank()
+                .cmp(&other.priority.rank())
+                .then_with(|| other.not_before.cmp(&self.not_before))
+                .then_with(|| other.seq.cmp(&self.seq)),
+        }
     }
 }
 
@@ -124,6 +144,32 @@ struct Queue<J> {
 struct Shared<J> {
     queue: Mutex<Queue<J>>,
     wake: Condvar,
+}
+
+/// Why a worker pool could not start.
+#[derive(Debug)]
+pub struct SpawnError {
+    source: std::io::Error,
+}
+
+impl SpawnError {
+    /// The underlying OS spawn failure.
+    #[must_use]
+    pub const fn io_error(&self) -> &std::io::Error {
+        &self.source
+    }
+}
+
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "couldn't start a worker thread: {}", self.source)
+    }
+}
+
+impl std::error::Error for SpawnError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
 }
 
 /// A fixed set of workers draining a priority queue.
@@ -141,12 +187,28 @@ impl<J: Send + 'static> std::fmt::Debug for WorkPool<J> {
 
 impl<J: Send + 'static> WorkPool<J> {
     /// Spawn a pool with `workers` threads running `processor`.
+    ///
+    /// A spawn failure yields a stopped pool that refuses work. Callers that
+    /// can report the failure use [`Self::try_new`] instead.
     #[must_use]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the pool takes ownership of the processor and hands clones to its workers"
     )]
     pub fn new(workers: usize, processor: Arc<dyn Fn(J) + Send + Sync>) -> Self {
+        Self::try_new(workers, processor).unwrap_or_else(|_| Self::stopped())
+    }
+
+    /// Spawn a pool with `workers` threads, reporting a failed spawn.
+    ///
+    /// Every worker started before the failure is stopped and joined, so a
+    /// partial pool never escapes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS spawn failure when a worker thread cannot start.
+    #[allow(clippy::needless_pass_by_value, reason = "the pool keeps the processor alive for its workers")]
+    pub fn try_new(workers: usize, processor: Arc<dyn Fn(J) + Send + Sync>) -> Result<Self, SpawnError> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Idle }),
             wake: Condvar::new(),
@@ -155,14 +217,36 @@ impl<J: Send + 'static> WorkPool<J> {
         for index in 0..workers.max(1) {
             let worker_shared = Arc::clone(&shared);
             let worker_processor = Arc::clone(&processor);
-            if let Ok(handle) = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name(format!("tfm-work-{index}"))
                 .spawn(move || work(&worker_shared, &worker_processor))
             {
-                handles.push(handle);
+                Ok(handle) => handles.push(handle),
+                Err(source) => {
+                    if let Ok(mut queue) = shared.queue.lock() {
+                        queue.phase = Phase::Stopped;
+                    }
+                    shared.wake.notify_all();
+                    for handle in handles.drain(..) {
+                        let _ = handle.join();
+                    }
+                    return Err(SpawnError { source });
+                }
             }
         }
-        Self { shared, handles, next_seq: AtomicU64::new(0) }
+        Ok(Self { shared, handles, next_seq: AtomicU64::new(0) })
+    }
+
+    /// A pool with no workers that refuses every job.
+    fn stopped() -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Stopped }),
+                wake: Condvar::new(),
+            }),
+            handles: Vec::new(),
+            next_seq: AtomicU64::new(0),
+        }
     }
 
     /// The running phase.
@@ -233,7 +317,14 @@ impl<J: Send + 'static> WorkPool<J> {
             queue.jobs.clear();
         }
         self.shared.wake.notify_all();
+        let current = std::thread::current().id();
         for handle in self.handles.drain(..) {
+            // A job may drop the last `Arc` to its own pool, so shutdown can run
+            // on a worker thread. Joining that handle would join the current
+            // thread; detaching it lets the worker return after this call.
+            if handle.thread().id() == current {
+                continue;
+            }
             let _ = handle.join();
         }
     }
@@ -324,13 +415,26 @@ mod tests {
     use super::{PhaseView, Priority, Queued, WorkPool};
     use std::collections::BinaryHeap;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn drain(jobs: Vec<(u64, Priority)>) -> Vec<u64> {
         let mut heap = BinaryHeap::new();
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         for (seq, (job, priority)) in jobs.into_iter().enumerate() {
             heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now });
+        }
+        let mut order = Vec::new();
+        while let Some(queued) = heap.pop() {
+            order.push(queued.job);
+        }
+        order
+    }
+
+    fn drain_timed(jobs: Vec<(u64, Priority, Duration)>) -> Vec<u64> {
+        let mut heap = BinaryHeap::new();
+        let now = Instant::now();
+        for (seq, (job, priority, delay)) in jobs.into_iter().enumerate() {
+            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now + delay });
         }
         let mut order = Vec::new();
         while let Some(queued) = heap.pop() {
@@ -348,6 +452,24 @@ mod tests {
             (4, Priority::Backlog),
         ]);
         assert_eq!(order, vec![3, 2, 1, 4]);
+    }
+
+    #[test]
+    fn a_stopped_pool_refuses_work_instead_of_queueing_it() {
+        let pool = WorkPool::<u64>::stopped();
+        assert_eq!(pool.phase(), PhaseView::Stopped);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        assert_eq!(pool.queued(), 0, "a pool that never started takes no job");
+    }
+
+    #[test]
+    fn try_new_reports_a_working_pool() {
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|_: u64| {});
+        let mut pool = WorkPool::try_new(1, processor).expect("a worker starts");
+        assert_eq!(pool.phase(), PhaseView::Idle);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        pool.wait_idle();
+        pool.shutdown();
     }
 
     #[test]
@@ -431,5 +553,39 @@ mod tests {
         assert_eq!(receiver.recv_timeout(Duration::from_secs(2)), Ok(1), "the delayed job still runs");
         pool.wait_idle();
         pool.shutdown();
+    }
+
+    #[test]
+    fn the_earliest_delayed_deadline_outranks_a_later_higher_priority() {
+        let order = drain_timed(vec![
+            (1, Priority::Backlog, Duration::from_secs(5)),
+            (2, Priority::Visible(0), Duration::from_secs(30)),
+            (3, Priority::Backlog, Duration::from_secs(1)),
+        ]);
+        assert_eq!(order, vec![3, 1, 2], "delayed jobs drain by deadline, not by priority");
+    }
+
+    #[test]
+    fn shutdown_from_a_worker_does_not_join_its_own_thread() {
+        let holder: Arc<std::sync::Mutex<Option<WorkPool<u64>>>> = Arc::new(std::sync::Mutex::new(None));
+        let weak = Arc::downgrade(&holder);
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |_: u64| {
+            // Drop the pool on its own worker: `Drop` runs `shutdown`, which must
+            // skip joining the current thread.
+            let pool = weak.upgrade().and_then(|holder| holder.lock().ok().and_then(|mut slot| slot.take()));
+            drop(pool);
+            let _ = done.send(());
+        });
+        let pool = WorkPool::new(1, processor);
+        if let Ok(mut slot) = holder.lock() {
+            *slot = Some(pool);
+        }
+        if let Ok(slot) = holder.lock()
+            && let Some(pool) = slot.as_ref()
+        {
+            pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        }
+        assert_eq!(finished.recv_timeout(Duration::from_secs(2)), Ok(()), "the worker survives dropping its own pool");
     }
 }

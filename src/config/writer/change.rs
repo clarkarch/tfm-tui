@@ -1,13 +1,16 @@
 //! The validated config changes the writer persists.
 //!
-//! One variant per setting family. The writer owns the key mapping and the
-//! TOML value for each, so a new setting adds one variant and its two matches.
+//! One variant per setting family. This module owns both the variant list and
+//! its key and TOML value mapping, so a new setting adds one variant and its
+//! two matches here.
 
+use crate::config::schema::ConfigKey;
 use crate::config::ui::{TransparentBg, UiStyle};
 use crate::icons::{IconMode, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName};
+use toml::Value;
 
 /// One validated config change that the writer can persist.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +29,8 @@ pub enum ConfigChange {
     ScrimStrength(u8),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
+    /// Change the selected icon transparency behavior.
+    IconTransparency(crate::icons::IconTransparency),
     /// Change the selected icon presentation mode.
     IconMode(IconMode),
     /// Change the thumbnail fit.
@@ -199,4 +204,349 @@ pub enum ConfigChange {
     NotificationAnimation(bool),
     /// Replace the complete right-click menu document.
     ContextMenuDocument(crate::config::context_menu::ContextMenuSettings),
+}
+
+impl ConfigChange {
+    #[allow(clippy::too_many_lines, reason = "one exhaustive key map keeps every config change in one place")]
+    pub(super) fn key(&self) -> ConfigKey {
+        match self {
+            Self::ThemeName(_) => ConfigKey::ThemeName,
+            Self::ThemeMode(_) => ConfigKey::ThemeMode,
+            Self::UiStyle(_) => ConfigKey::UiStyle,
+            Self::TransparentBg(_) => ConfigKey::TransparentBg,
+            Self::ScrimStyle(_) => ConfigKey::ScrimStyle,
+            Self::ScrimStrength(_) => ConfigKey::ScrimStrength,
+            Self::IconStyle(_) => ConfigKey::IconStyle,
+            Self::IconTransparency(_) => ConfigKey::IconTransparency,
+            Self::IconMode(_) => ConfigKey::IconMode,
+            Self::ThumbnailFit(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::ThumbnailFit),
+            Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
+            Self::Binding { action, .. } => ConfigKey::Binding(*action),
+            Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
+            Self::SidebarWidth(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::Width),
+            Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::SectionTitles),
+            Self::SidebarFolderIcons(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::FolderIcons),
+            Self::SidebarTitlePosition(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::TitlePosition),
+            Self::SidebarTitle(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::Title),
+            Self::SidebarShowRecent(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowRecent),
+            Self::SidebarShowStarred(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowStarred),
+            Self::SidebarShowTrash(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowTrash),
+            Self::SidebarShowUserDirs(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowUserDirs),
+            Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowBookmarks),
+            Self::SidebarShowDevices(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowDevices),
+            Self::DoubleClickMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::DoubleClickMs),
+            Self::DragThresholdCells(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::DragThresholdCells),
+            Self::LoadingDelayMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::LoadingDelayMs),
+            Self::WheelStep(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::WheelStep),
+            Self::RestoreSession(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::RestoreSession),
+            Self::PreviewWidth(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Width),
+            Self::PreviewEnabled(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Enabled),
+            Self::PreviewWrap(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Wrap),
+            Self::PreviewLineNumbers(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::LineNumbers),
+            Self::PreviewInfo(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Info),
+            Self::PreviewInfoDetails(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::InfoDetails),
+            Self::PreviewDivider(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Divider),
+            Self::PreviewFolderStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderStyle),
+            Self::PreviewFolderSummary(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderSummary),
+            Self::PreviewTreeStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::TreeStyle),
+            Self::PreviewTreeConnectorColor(_) => {
+                ConfigKey::Preview(crate::config::schema::PreviewKey::TreeConnectorColor)
+            }
+            Self::PreviewFolderIcons(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderIcons),
+            Self::TerminalHeight(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::Height),
+            Self::TerminalInsideFileView(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::InsideFileView),
+            Self::TerminalScrollbackMb(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::ScrollbackMb),
+            Self::TerminalThemeSync(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::ThemeSync),
+            Self::TerminalKeepOpenOnExit(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::KeepOpenOnExit),
+            Self::TerminalPasteOnDrop(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::PasteOnDrop),
+            Self::TerminalOpenAtHome(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::OpenAtHome),
+            Self::TerminalShell(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::Shell),
+            Self::TypeToSearch(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::TypeToSearch),
+            Self::SearchArrowNavigation(_) => {
+                ConfigKey::FileView(crate::config::schema::FileViewKey::SearchArrowNavigation)
+            }
+            Self::RecursiveSearch(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::RecursiveSearch),
+            Self::MatchHighlight(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::MatchHighlight),
+            Self::HiddenMuted(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::HiddenMuted),
+            Self::FolderIcons(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::FolderIcons),
+            Self::TabBar(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::TabBar),
+            Self::DualPane(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::DualPane),
+            Self::StatusBarEnabled(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Enabled),
+            Self::StatusBarAlign(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Align),
+            Self::StatusBarPadding(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Padding),
+            Self::StatusBarSurface(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Surface),
+            Self::StatusBarCount(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Count),
+            Self::StatusBarShowSize(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowSize),
+            Self::StatusBarSizeFormat(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::SizeFormat),
+            Self::StatusBarShowHidden(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowHidden),
+            Self::StatusBarShowBreakdown(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowBreakdown),
+            Self::StatusBarShowSort(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowSort),
+            Self::StatusBarShowView(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowView),
+            Self::StatusBarClick(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Click),
+            Self::StatusBarPosition(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Position),
+            Self::StatusBarTransient(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Transient),
+            Self::StatusBarTransientMs(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::TransientMs),
+            Self::StatusBarTransientNavigation(_) => {
+                ConfigKey::StatusBar(crate::config::schema::StatusBarKey::TransientNavigation)
+            }
+            Self::DebugOverlay(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlay),
+            Self::DebugOverlayCorner(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlayCorner),
+            Self::WindowedRendering(_) => {
+                ConfigKey::Performance(crate::config::schema::PerformanceKey::WindowedRendering)
+            }
+            Self::StreamedLoading(_) => ConfigKey::Performance(crate::config::schema::PerformanceKey::StreamedLoading),
+            Self::SmoothScrolling(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::SmoothScrolling),
+            Self::SmoothScrollMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::SmoothScrollMs),
+            Self::Thumbnails(_) => ConfigKey::Performance(crate::config::schema::PerformanceKey::Thumbnails),
+            Self::ThumbnailFileCap(_) => {
+                ConfigKey::Performance(crate::config::schema::PerformanceKey::ThumbnailFileCap)
+            }
+            Self::ThumbnailCache(_) => ConfigKey::Performance(crate::config::schema::PerformanceKey::ThumbnailCache),
+            Self::IconCache(_) => ConfigKey::Performance(crate::config::schema::PerformanceKey::IconCache),
+            Self::ArchiveIndexCache(_) => {
+                ConfigKey::Performance(crate::config::schema::PerformanceKey::ArchiveIndexCache)
+            }
+            Self::NotificationDurationMs(_) => {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::DurationMs)
+            }
+            Self::NotificationVerbosity(_) => {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::Verbosity)
+            }
+            Self::NotificationDesktop(_) => ConfigKey::Notification(crate::config::schema::NotificationKey::Desktop),
+            Self::NotificationPosition(_) => ConfigKey::Notification(crate::config::schema::NotificationKey::Position),
+            Self::NotificationBarStyle(_) => ConfigKey::Notification(crate::config::schema::NotificationKey::BarStyle),
+            Self::NotificationShowIcons(_) => {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons)
+            }
+            Self::NotificationAnimation(_) => {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::Animation)
+            }
+            Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(crate::config::schema::ContextMenuKey::Enabled),
+        }
+    }
+
+    fn status_string(&self) -> Option<&'static str> {
+        match self {
+            Self::StatusBarAlign(value) => Some(value.as_str()),
+            Self::StatusBarCount(value) => Some(value.as_str()),
+            Self::StatusBarSurface(value) => Some(value.as_str()),
+            Self::StatusBarSizeFormat(value) => Some(value.as_str()),
+            Self::StatusBarClick(value) => Some(value.as_str()),
+            Self::StatusBarPosition(value) => Some(value.as_str()),
+            Self::NotificationDesktop(value) => Some(value.as_str()),
+            Self::NotificationVerbosity(value) => Some(value.as_str()),
+            Self::NotificationPosition(value) => Some(value.as_str()),
+            Self::NotificationBarStyle(value) => Some(value.as_str()),
+            Self::DebugOverlayCorner(value) => Some(value.as_str()),
+            Self::PreviewInfo(value) => Some(value.as_str()),
+            Self::PreviewFolderStyle(value) => Some(value.as_str()),
+            Self::PreviewTreeStyle(value) => Some(value.as_str()),
+            Self::PreviewWrap(value) => Some(value.as_str()),
+            Self::ScrimStyle(value) => Some(value.as_str()),
+            Self::ContextMenuDocument(_)
+            | Self::ThemeName(_)
+            | Self::ThemeMode(_)
+            | Self::UiStyle(_)
+            | Self::TransparentBg(_)
+            | Self::IconStyle(_)
+            | Self::IconTransparency(_)
+            | Self::IconMode(_)
+            | Self::ThumbnailFit(_)
+            | Self::KeymapPreset(_)
+            | Self::Binding { .. }
+            | Self::BrowserLayout(_)
+            | Self::SidebarWidth(_)
+            | Self::SidebarSectionTitles(_)
+            | Self::SidebarFolderIcons(_)
+            | Self::SidebarTitlePosition(_)
+            | Self::SidebarTitle(_)
+            | Self::SidebarShowRecent(_)
+            | Self::SidebarShowStarred(_)
+            | Self::SidebarShowTrash(_)
+            | Self::SidebarShowUserDirs(_)
+            | Self::SidebarShowBookmarks(_)
+            | Self::SidebarShowDevices(_)
+            | Self::DoubleClickMs(_)
+            | Self::DragThresholdCells(_)
+            | Self::LoadingDelayMs(_)
+            | Self::WheelStep(_)
+            | Self::PreviewWidth(_)
+            | Self::PreviewEnabled(_)
+            | Self::PreviewLineNumbers(_)
+            | Self::PreviewInfoDetails(_)
+            | Self::PreviewDivider(_)
+            | Self::PreviewFolderSummary(_)
+            | Self::PreviewTreeConnectorColor(_)
+            | Self::PreviewFolderIcons(_)
+            | Self::TypeToSearch(_)
+            | Self::SearchArrowNavigation(_)
+            | Self::RecursiveSearch(_)
+            | Self::MatchHighlight(_)
+            | Self::HiddenMuted(_)
+            | Self::FolderIcons(_)
+            | Self::TabBar(_)
+            | Self::DualPane(_)
+            | Self::RestoreSession(_)
+            | Self::StatusBarEnabled(_)
+            | Self::StatusBarPadding(_)
+            | Self::StatusBarShowSize(_)
+            | Self::StatusBarShowHidden(_)
+            | Self::StatusBarShowBreakdown(_)
+            | Self::StatusBarShowSort(_)
+            | Self::StatusBarShowView(_)
+            | Self::StatusBarTransient(_)
+            | Self::StatusBarTransientMs(_)
+            | Self::StatusBarTransientNavigation(_)
+            | Self::DebugOverlay(_)
+            | Self::WindowedRendering(_)
+            | Self::StreamedLoading(_)
+            | Self::SmoothScrolling(_)
+            | Self::SmoothScrollMs(_)
+            | Self::ScrimStrength(_)
+            | Self::Thumbnails(_)
+            | Self::ThumbnailFileCap(_)
+            | Self::ThumbnailCache(_)
+            | Self::IconCache(_)
+            | Self::ArchiveIndexCache(_)
+            | Self::NotificationDurationMs(_)
+            | Self::NotificationShowIcons(_)
+            | Self::NotificationAnimation(_)
+            | Self::TerminalHeight(_)
+            | Self::TerminalInsideFileView(_)
+            | Self::TerminalScrollbackMb(_)
+            | Self::TerminalThemeSync(_)
+            | Self::TerminalKeepOpenOnExit(_)
+            | Self::TerminalPasteOnDrop(_)
+            | Self::TerminalOpenAtHome(_)
+            | Self::TerminalShell(_) => None,
+        }
+    }
+
+    pub(super) fn toml_value(&self) -> Value {
+        if let Some(text) = self.status_string() {
+            return Value::String(text.to_owned());
+        }
+        match self {
+            Self::ThemeName(name) => Value::String(name.as_str().to_owned()),
+            Self::TerminalShell(text) => Value::String(text.clone()),
+            Self::ThemeMode(mode) => Value::String(mode.as_str().to_owned()),
+            Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
+            Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
+            Self::IconTransparency(transparency) => Value::String(transparency.as_str().to_owned()),
+            Self::IconMode(mode) => Value::String(mode.as_str().to_owned()),
+            Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
+            Self::ThumbnailCache(mode) | Self::IconCache(mode) | Self::ArchiveIndexCache(mode) => {
+                Value::String(mode.as_str().to_owned())
+            }
+            Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
+            Self::PreviewEnabled(enabled)
+            | Self::PreviewLineNumbers(enabled)
+            | Self::PreviewInfoDetails(enabled)
+            | Self::PreviewDivider(enabled)
+            | Self::PreviewFolderSummary(enabled)
+            | Self::PreviewTreeConnectorColor(enabled)
+            | Self::PreviewFolderIcons(enabled)
+            | Self::SidebarSectionTitles(enabled)
+            | Self::SidebarFolderIcons(enabled)
+            | Self::SidebarShowRecent(enabled)
+            | Self::SidebarShowStarred(enabled)
+            | Self::SidebarShowTrash(enabled)
+            | Self::SidebarShowUserDirs(enabled)
+            | Self::SidebarShowBookmarks(enabled)
+            | Self::SidebarShowDevices(enabled)
+            | Self::TypeToSearch(enabled)
+            | Self::SearchArrowNavigation(enabled)
+            | Self::RecursiveSearch(enabled)
+            | Self::MatchHighlight(enabled)
+            | Self::HiddenMuted(enabled)
+            | Self::FolderIcons(enabled)
+            | Self::TabBar(enabled)
+            | Self::DualPane(enabled)
+            | Self::RestoreSession(enabled)
+            | Self::StatusBarEnabled(enabled)
+            | Self::StatusBarShowSize(enabled)
+            | Self::StatusBarShowHidden(enabled)
+            | Self::StatusBarShowBreakdown(enabled)
+            | Self::StatusBarShowSort(enabled)
+            | Self::StatusBarShowView(enabled)
+            | Self::StatusBarTransient(enabled)
+            | Self::StatusBarTransientNavigation(enabled)
+            | Self::DebugOverlay(enabled)
+            | Self::WindowedRendering(enabled)
+            | Self::StreamedLoading(enabled)
+            | Self::SmoothScrolling(enabled)
+            | Self::Thumbnails(enabled)
+            | Self::NotificationShowIcons(enabled)
+            | Self::NotificationAnimation(enabled)
+            | Self::TerminalInsideFileView(enabled)
+            | Self::TerminalThemeSync(enabled)
+            | Self::TerminalKeepOpenOnExit(enabled)
+            | Self::TerminalPasteOnDrop(enabled)
+            | Self::TerminalOpenAtHome(enabled) => Value::Boolean(*enabled),
+            Self::StatusBarPadding(value)
+            | Self::StatusBarTransientMs(value)
+            | Self::TerminalHeight(value)
+            | Self::TerminalScrollbackMb(value) => Value::Integer(i64::from(*value)),
+            Self::KeymapPreset(preset) => Value::String(preset.as_str().to_owned()),
+            Self::SidebarTitlePosition(position) => Value::String(position.as_str().to_owned()),
+            Self::SidebarTitle(title) => Value::String(title.as_str().to_owned()),
+            Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
+            Self::BrowserLayout(change) => layout_value(*change),
+            Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
+            Self::DoubleClickMs(ms) | Self::LoadingDelayMs(ms) => Value::Integer(i64::from(*ms)),
+            Self::DragThresholdCells(cells) => Value::Integer(i64::from(*cells)),
+            Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
+                Value::Integer(i64::from(*step))
+            }
+            Self::ScrimStrength(step) => Value::Integer(i64::from(*step)),
+            Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
+            Self::StatusBarAlign(_)
+            | Self::StatusBarSurface(_)
+            | Self::StatusBarCount(_)
+            | Self::StatusBarSizeFormat(_)
+            | Self::StatusBarClick(_)
+            | Self::StatusBarPosition(_)
+            | Self::NotificationDesktop(_)
+            | Self::NotificationVerbosity(_)
+            | Self::NotificationPosition(_)
+            | Self::NotificationBarStyle(_)
+            | Self::DebugOverlayCorner(_)
+            | Self::PreviewInfo(_)
+            | Self::PreviewFolderStyle(_)
+            | Self::PreviewTreeStyle(_)
+            | Self::PreviewWrap(_)
+            | Self::ScrimStyle(_) => {
+                self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))
+            }
+        }
+    }
+}
+
+/// The schema key for one layout change.
+fn layout_key(change: crate::browser::geometry::LayoutChange) -> crate::config::schema::FileViewKey {
+    use crate::browser::geometry::LayoutChange;
+    match change {
+        LayoutChange::TileWidth(_) => crate::config::schema::FileViewKey::TileWidth,
+        LayoutChange::TileHeight(_) => crate::config::schema::FileViewKey::TileHeight,
+        LayoutChange::Gap(_) => crate::config::schema::FileViewKey::Gap,
+        LayoutChange::IconSize(_) => crate::config::schema::FileViewKey::IconSize,
+        LayoutChange::ListRowHeight(_) => crate::config::schema::FileViewKey::ListRowHeight,
+        LayoutChange::Wrap(_) => crate::config::schema::FileViewKey::Wrap,
+        LayoutChange::Truncate(_) => crate::config::schema::FileViewKey::TruncatePosition,
+    }
+}
+
+/// The TOML value for one layout change.
+fn layout_value(change: crate::browser::geometry::LayoutChange) -> Value {
+    use crate::browser::geometry::LayoutChange;
+    match change {
+        LayoutChange::TileWidth(size)
+        | LayoutChange::TileHeight(size)
+        | LayoutChange::Gap(size)
+        | LayoutChange::IconSize(size)
+        | LayoutChange::ListRowHeight(size) => Value::Integer(i64::from(size)),
+        LayoutChange::Wrap(mode) => Value::String(mode.as_str().to_owned()),
+        LayoutChange::Truncate(position) => Value::String(position.as_str().to_owned()),
+    }
 }

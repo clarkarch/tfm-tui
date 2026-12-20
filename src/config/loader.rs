@@ -2407,6 +2407,23 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_range_reorder_ms_warns_with_the_default_it_applies() {
+        let path = TestPath::new("context-reorder-ms");
+        let loaded = load_text(&path, "[context-menu]\nreorder-ms = 500\n").expect("the document should load");
+
+        assert_eq!(loaded.config.context_menu.reorder_ms(), 120, "the warning's fallback is what applies");
+        let warning = loaded
+            .warnings
+            .iter()
+            .find(|warning| matches!(warning, ConfigWarning::InvalidValue { setting, .. } if setting == "context-menu.reorder-ms"))
+            .expect("the out-of-range value warns");
+        let ConfigWarning::InvalidValue { fallback, .. } = warning else {
+            panic!("{warning:?}");
+        };
+        assert_eq!(fallback, "120");
+    }
+
+    #[test]
     fn a_non_table_context_layout_warns() {
         let path = TestPath::new("context-layout");
         let loaded = load_text(&path, "[context-menu]\nlayout = \"wide\"\n").expect("the document should load");

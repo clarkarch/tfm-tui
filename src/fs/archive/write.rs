@@ -559,6 +559,66 @@ fn sevenz_into(
     Ok(report)
 }
 
+/// One row the compress picker offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressChoice {
+    /// A format this build writes in process.
+    InProcess(ArchiveFormat),
+    /// A tar filter only the external tool writes.
+    External(crate::fs::archive::external::ExternalFilter),
+}
+
+impl CompressChoice {
+    /// The default choice.
+    #[must_use]
+    pub const fn default_choice() -> Self {
+        Self::InProcess(ArchiveFormat::TarGz)
+    }
+
+    /// The suffix, without the leading dot.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_extension(format),
+            Self::External(filter) => filter.suffix(),
+        }
+    }
+
+    /// The picker row.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_label(format),
+            Self::External(filter) => filter.short_label(),
+        }
+    }
+
+    /// The tradeoff note shown under the list.
+    #[must_use]
+    pub const fn tradeoff(self) -> &'static str {
+        match self {
+            Self::InProcess(format) => write_tradeoff(format),
+            Self::External(filter) => filter.needs_note(),
+        }
+    }
+}
+
+/// Every choice available now: compiled writers always, an external filter
+/// only when both its compressor and `tar` exist.
+#[must_use]
+pub fn picker_choices() -> Vec<CompressChoice> {
+    let mut choices: Vec<CompressChoice> = WRITE_FORMATS.into_iter().map(CompressChoice::InProcess).collect();
+    if crate::fs::archive::external::tar_available() {
+        choices.extend(
+            crate::fs::archive::external::EXTERNAL_FILTERS
+                .into_iter()
+                .filter(|filter| filter.available())
+                .map(CompressChoice::External),
+        );
+    }
+    choices
+}
+
 #[cfg(test)]
 mod tests {
     use super::{WRITE_FORMATS, can_write, common_parent, output_name, walk, write_archive, write_extension};
@@ -726,73 +786,4 @@ mod tests {
         assert!(xz.contains("smallest"), "{xz}");
         assert!(!bz2.contains("smallest"), "only one format claims the smallest: {bz2}");
     }
-}
-
-/// One row the compress picker offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompressChoice {
-    /// A format this build writes in process.
-    InProcess(ArchiveFormat),
-    /// A tar filter only the external tool writes.
-    External(crate::fs::archive::external::ExternalFilter),
-}
-
-impl CompressChoice {
-    /// The default choice.
-    #[must_use]
-    pub const fn default_choice() -> Self {
-        Self::InProcess(ArchiveFormat::TarGz)
-    }
-
-    /// The suffix, without the leading dot.
-    #[must_use]
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::InProcess(format) => write_extension(format),
-            Self::External(filter) => filter.suffix(),
-        }
-    }
-
-    /// The picker row.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::InProcess(format) => write_label(format),
-            Self::External(filter) => filter.short_label(),
-        }
-    }
-
-    /// The tradeoff note shown under the list.
-    #[must_use]
-    pub const fn tradeoff(self) -> &'static str {
-        match self {
-            Self::InProcess(format) => write_tradeoff(format),
-            Self::External(filter) => filter.needs_note(),
-        }
-    }
-
-    /// The in-process format, when this is one.
-    #[must_use]
-    pub const fn in_process(self) -> Option<ArchiveFormat> {
-        match self {
-            Self::InProcess(format) => Some(format),
-            Self::External(_) => None,
-        }
-    }
-}
-
-/// Every choice available now: compiled writers always, an external filter
-/// only when both its compressor and `tar` exist.
-#[must_use]
-pub fn picker_choices() -> Vec<CompressChoice> {
-    let mut choices: Vec<CompressChoice> = WRITE_FORMATS.into_iter().map(CompressChoice::InProcess).collect();
-    if crate::fs::archive::external::tar_available() {
-        choices.extend(
-            crate::fs::archive::external::EXTERNAL_FILTERS
-                .into_iter()
-                .filter(|filter| filter.available())
-                .map(CompressChoice::External),
-        );
-    }
-    choices
 }

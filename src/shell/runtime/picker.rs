@@ -48,8 +48,11 @@ fn processor(job: PickerJob) {
 }
 
 impl ShellRuntime {
-    fn picker_pool(&mut self) -> Arc<WorkPool<PickerJob>> {
-        self.picker_jobs.get_or_insert_with(|| Arc::new(WorkPool::new(1, Arc::new(processor)))).clone()
+    fn picker_pool(&mut self) -> Option<Arc<WorkPool<PickerJob>>> {
+        if self.picker_jobs.is_none() {
+            self.picker_jobs = WorkPool::try_new(1, Arc::new(processor)).ok().map(Arc::new);
+        }
+        self.picker_jobs.clone()
     }
 
     /// Opens the picker for one file and starts discovery.
@@ -61,7 +64,10 @@ impl ShellRuntime {
         {
             self.apply_effect(cx.app(), effect);
         }
-        let pool = self.picker_pool();
+        let Some(pool) = self.picker_pool() else {
+            self.picker_apps(cx, generation, PickerOutcome::Failed("Couldn't start the worker.".to_owned()));
+            return;
+        };
         pool.enqueue(
             PickerJob { generation, target: path, proxy: self.proxy.clone() },
             Priority::Visible(0),
@@ -87,7 +93,10 @@ impl ShellRuntime {
         let target = picker.target().clone();
         let generation = picker.retry();
         self.replace_dialog(cx, dialog);
-        let pool = self.picker_pool();
+        let Some(pool) = self.picker_pool() else {
+            self.picker_apps(cx, generation, PickerOutcome::Failed("Couldn't start the worker.".to_owned()));
+            return;
+        };
         pool.enqueue(PickerJob { generation, target, proxy: self.proxy.clone() }, Priority::Visible(0), Duration::ZERO);
     }
 
@@ -145,8 +154,7 @@ impl ShellRuntime {
         let program = program.to_string_lossy().into_owned();
         match super::navigation::launch_detached(&program, rest) {
             Ok(super::navigation::OpenOutcome::Spawned(child)) => {
-                let reaper = self.child_reaper();
-                reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
+                self.reap_child(child);
                 self.push_success(
                     app,
                     &format!("Launching {} in {}.", crate::notify::text::path_name(target), choice.name),

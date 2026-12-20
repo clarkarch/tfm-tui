@@ -47,8 +47,10 @@ use crate::shell::state::FocusTarget;
 use crate::sys::watch::EventKind;
 use opentui::app::TimerId;
 use opentui::prelude::App;
+use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// How often an armed watch drains its fd.
@@ -63,6 +65,13 @@ pub(super) struct FolderWatch {
     state: State,
     next_generation: u64,
     ignored: Ignored,
+    /// The pane whose timers and pointer closures send events. A pane swap
+    /// rebinds this in place, so an armed timer never reports the old side.
+    side: Rc<Cell<crate::panes::layout::PaneSide>>,
+    /// Marks that survived a hide, folded into the next arm.
+    carry: ChangeSet,
+    /// The arm must be rebuilt because a pane swap moved it to another side.
+    stale: bool,
 }
 
 /// The tagged watch phase.
@@ -105,12 +114,44 @@ enum State {
 impl FolderWatch {
     /// A watch with nothing armed.
     pub(super) fn off() -> Self {
-        Self { state: State::Off, next_generation: 0, ignored: Ignored::new() }
+        Self {
+            state: State::Off,
+            next_generation: 0,
+            ignored: Ignored::new(),
+            side: Rc::new(Cell::new(crate::panes::layout::PaneSide::First)),
+            carry: ChangeSet::default(),
+            stale: false,
+        }
     }
 
-    /// Stop every timer and close the fd.
+    /// Point the armed timers at another pane after a pane swap.
+    ///
+    /// The next sync rebuilds the arm with a new generation, so a timer message
+    /// queued under the old side is dropped instead of draining the other pane.
+    pub(super) fn rebind_side(&mut self, side: crate::panes::layout::PaneSide) {
+        self.side.set(side);
+        self.stale = true;
+    }
+
+    /// Fold the pending marks into the carry that survives a disarm.
+    fn fold_pending_into_carry(&mut self) {
+        if let State::Armed { pending, .. } = &self.state {
+            let pending = *pending;
+            self.carry.merge(pending);
+        }
+    }
+
+    /// Stop every timer and close the fd for a hide, keeping pending marks so
+    /// the next arm re-applies them.
     pub(super) fn shutdown(&mut self, app: &App) {
+        self.fold_pending_into_carry();
         self.disarm(app);
+    }
+
+    /// Whether an fd and its timers are armed, for a test.
+    #[cfg(test)]
+    pub(super) fn is_armed(&self) -> bool {
+        matches!(self.state, State::Armed { .. })
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -145,13 +186,25 @@ impl ShellRuntime {
         if current.as_deref() == location.as_path() {
             match &self.active_pane_mut().watch.state {
                 State::Armed { .. } => {
-                    self.rearm_pending_settle(app);
+                    if self.active_pane_mut().watch.stale {
+                        // A swap moved this arm to another side: fold its marks
+                        // across a fresh arm whose generation drops queued
+                        // messages stamped for the old side.
+                        self.active_pane_mut().watch.fold_pending_into_carry();
+                        if let Some(path) = location.as_path().map(std::path::Path::to_path_buf) {
+                            self.arm_watch(app, path);
+                            self.rearm_pending_settle(app);
+                        }
+                    } else {
+                        self.rearm_pending_settle(app);
+                    }
                     return;
                 }
                 State::Skipped { .. } => return,
                 State::Dead { path, .. } => {
                     let path = path.clone();
                     self.arm_watch(app, path);
+                    self.rearm_pending_settle(app);
                     return;
                 }
                 State::Off => {}
@@ -165,7 +218,10 @@ impl ShellRuntime {
             None => None,
         };
         match target {
-            Some(path) => self.arm_watch(app, path),
+            Some(path) => {
+                self.arm_watch(app, path);
+                self.rearm_pending_settle(app);
+            }
             None => match location.as_path() {
                 Some(path) => self.skip_watch(app, path.to_path_buf()),
                 None => self.active_pane_mut().watch.disarm(app),
@@ -186,24 +242,27 @@ impl ShellRuntime {
         let generation = self.active_pane_mut().watch.next_generation();
         if let Ok(watch) = crate::sys::watch::Watch::open(&path) {
             let proxy = self.proxy.clone();
-            let side = self.active_side();
+            let side = Rc::clone(&self.active_pane_mut().watch.side);
             let poll = app.set_interval(WATCH_POLL, move |_| {
-                let _ = proxy.send(super::RuntimeEvent::FolderPoll { side, generation });
+                let _ = proxy.send(super::RuntimeEvent::FolderPoll { side: side.get(), generation });
             });
+            let carry = std::mem::take(&mut self.active_pane_mut().watch.carry);
+            let stamp = (!carry.is_empty()).then(Instant::now);
             self.active_pane_mut().watch.state = State::Armed {
                 path,
                 generation,
                 watch,
                 poll,
-                pending: ChangeSet::default(),
-                first_change: None,
-                last_change: None,
+                pending: carry,
+                first_change: stamp,
+                last_change: stamp,
                 settle: None,
             };
         } else {
             self.active_pane_mut().watch.state = State::Dead { path, warned: prior_warned };
             self.warn_watch_dead(app);
         }
+        self.active_pane_mut().watch.stale = false;
     }
 
     /// Toast once for a dead watch, never once per retry.
@@ -241,9 +300,9 @@ impl ShellRuntime {
             app.cancel_timer(timer);
         }
         let proxy = self.proxy.clone();
-        let side = self.active_side();
+        let side = Rc::clone(&self.active_pane_mut().watch.side);
         let timer = app.set_timeout(delay, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::FolderChangedDue { side, generation, kind });
+            let _ = proxy.send(super::RuntimeEvent::FolderChangedDue { side: side.get(), generation, kind });
         });
         if let State::Armed { settle, .. } = &mut self.active_pane_mut().watch.state {
             *settle = Some(timer);
@@ -734,5 +793,68 @@ mod tests {
         };
         assert!(pending(PaneSide::Second).is_some(), "the owner drains its own fd");
         assert!(pending(PaneSide::First).is_none(), "pane B's poll never drains pane A");
+    }
+
+    #[test]
+    fn a_swapped_watch_poll_reports_its_new_side() {
+        use crate::panes::layout::PaneSide;
+        use crate::shell::state::ShellEffect;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+        runtime.borrow_mut().set_dual_pane(&app, false);
+
+        let sides = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sides);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::FolderPoll { side, .. } = event {
+                sink.borrow_mut().push(*side);
+            }
+        });
+        app.advance(Duration::from_millis(300));
+
+        assert!(!sides.borrow().is_empty(), "the surviving watch still polls");
+        assert!(
+            sides.borrow().iter().all(|side| *side == PaneSide::First),
+            "the swapped timer reports the left pane: {:?}",
+            sides.borrow()
+        );
+    }
+
+    #[test]
+    fn a_hidden_pane_keeps_its_pending_set_for_the_next_show() {
+        use crate::panes::layout::PaneSide;
+        use crate::sys::watch::EventKind;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let State::Armed { pending, first_change, last_change, .. } =
+                &mut runtime.pane_mut(PaneSide::Second).watch.state
+            else {
+                panic!("the second watch is armed");
+            };
+            pending.observe(EventKind::Structural);
+            let now = std::time::Instant::now();
+            *first_change = Some(now);
+            *last_change = Some(now);
+        }
+
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert!(matches!(runtime.borrow().pane(PaneSide::Second).watch.state, State::Off));
+        runtime.borrow_mut().set_dual_pane(&app, true);
+
+        let runtime = runtime.borrow();
+        let State::Armed { pending, settle, .. } = &runtime.pane(PaneSide::Second).watch.state else {
+            panic!("the shown watch is armed again");
+        };
+        assert_eq!(pending.pending(), Some(crate::fs::watch::RefreshKind::Full), "the carried change survives");
+        assert!(settle.is_some(), "the carried change arms its settle");
     }
 }

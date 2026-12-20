@@ -23,13 +23,18 @@
 //!   returned page, and the parsed remainder stays in the stream.
 //! - `pending` never holds more than one kernel buffer; a page costs at most
 //!   one `getdents64`.
+//! - A buffer retry keeps the entries the kernel already handed over: the
+//!   directory offset has advanced past them, so dropping them would lose
+//!   them, and a retry never returns them twice.
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RawDir, RenameFlags, mkdirat, open, openat, renameat, statat, unlinkat,
 };
 use rustix::io::Errno;
-use std::ffi::CString;
+use std::collections::VecDeque;
+use std::ffi::{CString, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use crate::sys::stat::is_dir;
@@ -61,6 +66,19 @@ impl DirEntryName {
     #[must_use]
     pub fn file_type(&self) -> FileType {
         self.file_type
+    }
+
+    /// Consume the entry name as an `OsString` without its terminator.
+    ///
+    /// The `CString` allocation is reused, so a listing does not copy the name
+    /// twice.
+    #[must_use]
+    pub fn into_os_string(self) -> OsString {
+        let mut bytes = self.name.into_bytes();
+        if bytes.last() == Some(&0) {
+            bytes.pop();
+        }
+        OsString::from_vec(bytes)
     }
 }
 
@@ -158,7 +176,7 @@ fn read_names_with_minimum<Fd: AsFd>(
 pub struct DirectoryStream {
     fd: OwnedFd,
     buffer: Vec<u8>,
-    pending: Vec<DirEntryName>,
+    pending: VecDeque<DirEntryName>,
     done: bool,
 }
 
@@ -176,7 +194,7 @@ impl DirectoryStream {
     /// Wraps an already open directory handle as a stream.
     #[must_use]
     pub fn from_fd(fd: OwnedFd) -> Self {
-        Self { fd, buffer: Vec::new(), pending: Vec::new(), done: false }
+        Self { fd, buffer: Vec::new(), pending: VecDeque::new(), done: false }
     }
 
     /// The open directory handle, for `*at` calls on the same directory.
@@ -206,7 +224,15 @@ impl DirectoryStream {
             self.done = self.fill_once()?;
         }
         let take = max.min(self.pending.len());
-        out.extend(self.pending.drain(..take));
+        // The queue head is the cursor: popping leaves the parsed remainder in
+        // place instead of shifting it, so a small page never costs the rest.
+        out.reserve(take);
+        for _ in 0..take {
+            let Some(entry) = self.pending.pop_front() else {
+                break;
+            };
+            out.push(entry);
+        }
         Ok(self.done && self.pending.is_empty())
     }
 
@@ -215,10 +241,19 @@ impl DirectoryStream {
     /// Returns whether the directory is exhausted. A consumed buffer returns
     /// `false`, because EOF is only learned by the next `getdents`.
     fn fill_once(&mut self) -> Result<bool, Errno> {
-        if self.buffer.capacity() < DIR_BUFFER_MIN {
-            self.buffer.reserve(DIR_BUFFER_MIN - self.buffer.capacity());
+        self.fill_once_with_minimum(DIR_BUFFER_MIN)
+    }
+
+    /// The body of [`Self::fill_once`] with an explicit starting buffer size.
+    ///
+    /// The kernel may copy a prefix of entries and then report [`Errno::INVAL`]
+    /// because the next entry does not fit. Its directory offset has already
+    /// advanced past that prefix, so the prefix is kept and only the buffer
+    /// grows for the retry.
+    fn fill_once_with_minimum(&mut self, minimum: usize) -> Result<bool, Errno> {
+        if self.buffer.capacity() < minimum {
+            self.buffer.reserve(minimum - self.buffer.capacity());
         }
-        let start = self.pending.len();
         loop {
             let mut retry = false;
             {
@@ -228,7 +263,8 @@ impl DirectoryStream {
                         Ok(entry) => {
                             let name = entry.file_name();
                             if name.to_bytes() != b"." && name.to_bytes() != b".." {
-                                self.pending.push(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
+                                self.pending
+                                    .push_back(DirEntryName { name: name.to_owned(), file_type: entry.file_type() });
                             }
                             if entries.is_buffer_empty() {
                                 return Ok(false);
@@ -245,9 +281,6 @@ impl DirectoryStream {
             if !retry {
                 return Ok(true);
             }
-            // The retry re-reads the failed buffer, so drop any parsed
-            // prefix to avoid returning those entries twice.
-            self.pending.truncate(start);
             if self.buffer.capacity() >= DIR_BUFFER_MAX {
                 return Err(Errno::INVAL);
             }
@@ -548,6 +581,22 @@ mod tests {
         assert_eq!(page.len(), 16);
         assert!(!exhausted, "4000 entries are far from exhausted after one page");
         assert!(stream.pending_len() < 1_024, "the parsed remainder stays within one kernel buffer");
+    }
+
+    #[test]
+    fn a_buffer_retry_keeps_the_parsed_prefix() {
+        let tree = TempTree::new();
+        let prefix = "x".repeat(48);
+        for index in 0..6 {
+            std::fs::write(tree.join(&format!("{prefix}-{index}")), b"x").expect("the file should be written");
+        }
+        let mut stream = DirectoryStream::open(&tree.root).expect("the directory should open");
+        loop {
+            if stream.fill_once_with_minimum(64).expect("the retry should finish") {
+                break;
+            }
+        }
+        assert_eq!(stream.pending_len(), 6, "a retry never drops or repeats a parsed entry");
     }
 
     #[test]

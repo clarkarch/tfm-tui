@@ -282,7 +282,7 @@ mod tests {
         let pixels = decode(&bytes, ThumbnailBox::clamped(20, 20)).expect("the svg renders");
         assert_eq!((pixels.width(), pixels.height()), (20, 5));
         assert!(
-            pixels.bytes().chunks_exact(4).any(|pixel| pixel.get(3).is_some_and(|alpha| *alpha > 0)),
+            pixels.bytes().as_chunks::<4>().0.iter().any(|pixel| pixel.get(3).is_some_and(|alpha| *alpha > 0)),
             "the rect paints opaque pixels"
         );
     }
@@ -306,7 +306,7 @@ mod tests {
         );
         let pixels = decode(document.as_bytes(), ThumbnailBox::clamped(8, 8)).expect("the svg renders");
         assert!(
-            pixels.bytes().chunks_exact(4).all(|pixel| pixel.get(3) == Some(&0)),
+            pixels.bytes().as_chunks::<4>().0.iter().all(|pixel| pixel.get(3) == Some(&0)),
             "the referenced file is never read"
         );
         let _ = std::fs::remove_dir_all(&root);

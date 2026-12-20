@@ -127,6 +127,18 @@ fn plan(job: &ExtractJob, index: &ArchiveIndex) -> (Selection, PathBuf, u64, Opt
             crate::fs::archive::write::common_parent(&list)
         }
     };
+    // A selected directory stands for its whole subtree, so resolve every
+    // selected directory root once instead of scanning the index per member.
+    let dir_roots: BTreeSet<PathBuf> = match &job.members {
+        ExtractMembers::Some(members) => members
+            .iter()
+            .filter(|member| {
+                index.member(member).is_some_and(|meta| meta.kind == crate::fs::archive::MemberKind::Directory)
+            })
+            .cloned()
+            .collect(),
+        ExtractMembers::All | ExtractMembers::Under(_) | ExtractMembers::One(_) => BTreeSet::new(),
+    };
     let mut expected = 0_u64;
     let mut paths = BTreeSet::new();
     let mut single_file = None;
@@ -138,14 +150,7 @@ fn plan(job: &ExtractJob, index: &ArchiveIndex) -> (Selection, PathBuf, u64, Opt
                 path == member || (meta.kind == crate::fs::archive::MemberKind::Directory && path.starts_with(member))
             }
             ExtractMembers::Some(members) => {
-                members.contains(path)
-                    || members.iter().any(|member| {
-                        index
-                            .members()
-                            .find(|(candidate, _)| *candidate == member)
-                            .is_some_and(|(_, root)| root.kind == crate::fs::archive::MemberKind::Directory)
-                            && path.starts_with(member)
-                    })
+                members.contains(path) || path.ancestors().skip(1).any(|ancestor| dir_roots.contains(ancestor))
             }
         };
         if !selected {
@@ -391,5 +396,99 @@ fn archive_fault(error: ArchiveError) -> Fault {
         ArchiveError::Unsupported => Fault::Failed("This file type can't be opened.".to_owned()),
         ArchiveError::Corrupt => Fault::Failed("This archive is damaged or incomplete.".to_owned()),
         other => Fault::Failed(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExtractJob, ExtractMembers, plan};
+    use crate::fs::archive::MemberKind;
+    use crate::fs::archive::index::{ArchiveIdentity, ArchiveIndex};
+    use crate::fs::archive::member::Selection;
+    use crate::fs::archive::reader::{ArchiveError, MemberSource, RawMember};
+    use crate::ops::OpId;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+
+    struct Source(Vec<RawMember>);
+
+    impl MemberSource for Source {
+        fn for_each_member(
+            &mut self,
+            _cancel: &AtomicBool,
+            sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
+        ) -> Result<(), ArchiveError> {
+            for member in self.0.drain(..) {
+                sink(member)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl crate::fs::archive::member::MemberData for Source {
+        fn read_selected(
+            &mut self,
+            _selection: &Selection,
+            _cancel: &AtomicBool,
+            _sink: &mut dyn FnMut(crate::fs::archive::member::MemberChunk<'_>) -> Result<(), ArchiveError>,
+        ) -> Result<crate::fs::archive::member::ReadReport, ArchiveError> {
+            Err(ArchiveError::Unsupported)
+        }
+    }
+
+    fn index(names: &[(&str, MemberKind)]) -> ArchiveIndex {
+        let members = names
+            .iter()
+            .map(|(name, kind)| RawMember {
+                name: std::ffi::OsString::from(name),
+                kind: *kind,
+                size: Some(1),
+                modified: None,
+                mode: None,
+            })
+            .collect();
+        let identity = ArchiveIdentity { file: PathBuf::from("/tmp/a.zip"), size: 1, modified: None };
+        ArchiveIndex::from_source(PathBuf::from("/tmp/a.zip"), identity, &mut Source(members), &AtomicBool::new(false))
+            .expect("the index builds")
+    }
+
+    fn job(members: ExtractMembers) -> ExtractJob {
+        ExtractJob {
+            id: OpId::new(1),
+            archive: PathBuf::from("/tmp/a.zip"),
+            members,
+            destination: PathBuf::from("/tmp"),
+        }
+    }
+
+    #[test]
+    fn a_selected_directory_root_selects_its_subtree_once() {
+        let index = index(&[
+            ("dir", MemberKind::Directory),
+            ("dir/a", MemberKind::File),
+            ("dir/sub", MemberKind::Directory),
+            ("dir/sub/b", MemberKind::File),
+            ("other", MemberKind::File),
+        ]);
+        let wanted: BTreeSet<PathBuf> = [PathBuf::from("dir"), PathBuf::from("other")].into();
+
+        let (selection, strip, expected, single) = plan(&job(ExtractMembers::Some(wanted)), &index);
+
+        let Selection::Only(paths) = selection else {
+            panic!("a finite member set is an explicit selection");
+        };
+        let expected_paths: BTreeSet<PathBuf> = [
+            PathBuf::from("dir"),
+            PathBuf::from("dir/a"),
+            PathBuf::from("dir/sub"),
+            PathBuf::from("dir/sub/b"),
+            PathBuf::from("other"),
+        ]
+        .into();
+        assert_eq!(paths, expected_paths, "the directory root selects its whole subtree");
+        assert_eq!(strip, PathBuf::new(), "the common parent of the selected rows");
+        assert_eq!(expected, 3, "every selected regular file counts its size");
+        assert_eq!(single, None);
     }
 }

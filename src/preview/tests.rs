@@ -8,6 +8,7 @@ use super::{
 };
 use crate::config::preview::{FolderStyle, TreeStyle};
 use crate::sys::file::CappedRead;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -328,7 +329,6 @@ fn a_denied_open_uses_one_quiet_privileged_read() {
     let tree = TempTree::new();
     let path = tree.join("secret.txt");
     std::fs::write(&path, b"secret").expect("the file should be written");
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("the mode should set");
 
     let (_, content) = read_file(&path, TEXT_HEAD, &FakePrivilege(b"secret".to_vec()), None);
@@ -394,20 +394,11 @@ fn a_tree_stops_at_its_depth_limit() {
     assert!(text.contains("a/"), "{text}");
     assert!(text.contains("b/"), "{text}");
     assert!(text.contains("c/"), "{text}");
-    assert!(!text.contains("d"), "the fourth level is past the cap: {text}");
+    assert!(!text.contains('d'), "the fourth level is past the cap: {text}");
 }
 
 #[test]
 fn a_tree_shares_one_entry_budget() {
-    let tree = TempTree::new();
-    let folder = tree.join("budget");
-    std::fs::create_dir_all(folder.join("sub/inner")).expect("the folder should create");
-    for index in 0..10 {
-        std::fs::write(folder.join("sub").join(format!("f{index}")), b"x").expect("the file should write");
-        std::fs::write(folder.join("sub/inner").join(format!("g{index}")), b"y").expect("the file should write");
-    }
-
-    let preview = read_folder(&folder, 5).expect("the folder should read");
     fn count(entries: &[FolderEntry]) -> usize {
         entries
             .iter()
@@ -419,6 +410,16 @@ fn a_tree_shares_one_entry_budget() {
             })
             .sum()
     }
+
+    let tree = TempTree::new();
+    let folder = tree.join("budget");
+    std::fs::create_dir_all(folder.join("sub/inner")).expect("the folder should create");
+    for index in 0..10 {
+        std::fs::write(folder.join("sub").join(format!("f{index}")), b"x").expect("the file should write");
+        std::fs::write(folder.join("sub/inner").join(format!("g{index}")), b"y").expect("the file should write");
+    }
+
+    let preview = read_folder(&folder, 5).expect("the folder should read");
     assert!(count(&preview.entries) <= 5, "the whole tree stays in the budget");
 }
 

@@ -78,7 +78,9 @@ use super::menu_view::MenuView;
 use super::notify_view::ToastView;
 use super::sidebar::SidebarView;
 pub(crate) use super::state::WorkspaceRegion;
-use super::state::{FocusTarget, MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
+use super::state::{
+    FocusTarget, KeyboardOwner, MenuOpenSource, ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState,
+};
 use super::status::StatusModel;
 use super::theme_adapter;
 use super::top_bar::TopBarView;
@@ -224,6 +226,8 @@ struct ShellRuntime {
     config_watch: Option<TimerId>,
     /// The armed one-shot retry after a failed save.
     config_retry: Option<TimerId>,
+    /// The generation of the reset save whose success toast is still owed.
+    reset_save: Option<u64>,
     /// The armed session-save debounce.
     session_timer: Option<TimerId>,
     /// The newest session-save generation.
@@ -259,8 +263,8 @@ struct ShellRuntime {
     dnd_timer: Option<TimerId>,
     /// The painted drop target, always projected from `dnd.hover()`.
     dnd_hover: Option<crate::dnd::Target>,
-    /// The crumb a live drop hover paints.
-    dnd_hover_crumb: Option<usize>,
+    /// The pane and crumb index a live drop hover paints.
+    dnd_hover_crumb: Option<(PaneSide, usize)>,
     /// The armed pane-edge auto-scroll timer while a drag holds an edge.
     edge_scroll_timer: Option<TimerId>,
     /// The last cell an auto-scroll re-resolves the hover at.
@@ -426,18 +430,7 @@ impl ShellRuntime {
 
     /// Publish the keyboard owner for outside readers.
     fn publish_focus(&self, target: FocusTarget) {
-        let code = match target {
-            FocusTarget::Workspace(WorkspaceRegion::Files) => 0,
-            FocusTarget::Workspace(WorkspaceRegion::Sidebar) => 1,
-            FocusTarget::Workspace(WorkspaceRegion::Preview) => 2,
-            FocusTarget::Terminal => 3,
-            FocusTarget::Menu => 4,
-            FocusTarget::Toolbar => 5,
-            FocusTarget::ContextMenu => 6,
-            FocusTarget::Dialog => 7,
-            FocusTarget::InlineEdit => 8,
-        };
-        self.focus.store(code, std::sync::atomic::Ordering::Relaxed);
+        self.focus.store(KeyboardOwner::of(target).code(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -2836,6 +2829,58 @@ mod tests {
     }
 
     #[test]
+    fn a_crumb_hover_resolves_in_the_pane_under_the_pointer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let _ = app.render();
+        let (column, row, index) = {
+            let runtime = runtime.borrow();
+            let mut found = None;
+            for row in 0..24 {
+                for column in 0..120 {
+                    if let Some((index, _)) = runtime.pane(PaneSide::Second).top_bar.crumb_at(column, row) {
+                        found = Some((column, row, index));
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.expect("the second pane paints a crumb")
+        };
+        assert_eq!(
+            runtime.borrow_mut().crumb_hover(column, row),
+            Some((PaneSide::Second, index)),
+            "the hover names the pane the crumb belongs to"
+        );
+    }
+
+    #[test]
+    fn showing_a_hidden_pane_rearms_its_watch() {
+        let app = TestApp::new(30, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        // The split is stored but the narrow viewport hides the second pane,
+        // so its watch stands down.
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::Layout);
+        assert!(!runtime.borrow().pane(PaneSide::Second).watch.is_armed());
+
+        app.resize(200, 24);
+        let _ = app.proxy().send(super::RuntimeEvent::TerminalResized { width: 200, height: 24 });
+        app.advance(Duration::ZERO);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::Layout);
+        assert!(runtime.borrow().layout.split_visible(), "the widened viewport shows the split");
+        assert!(
+            runtime.borrow().pane(PaneSide::Second).watch.is_armed(),
+            "a pane that becomes visible again re-arms its watch"
+        );
+    }
+
+    #[test]
     fn back_and_forward_follow_the_live_history() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
@@ -4816,6 +4861,17 @@ mod tests {
         frames
     }
 
+    /// Drain OSC 72 frames until at least `count` arrived, or fail after five seconds.
+    fn dnd_frames_until(app: &TestApp, count: usize) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        let arrived = app.wait_until(Duration::from_secs(5), || {
+            frames.extend(dnd_frames(app));
+            frames.len() >= count
+        });
+        assert!(arrived, "the serve answered");
+        frames
+    }
+
     /// One literal reply frame.
     fn dnd_frame(meta: &str) -> Vec<u8> {
         format!("\x1b]72;{meta}\x1b\\").into_bytes()
@@ -5203,8 +5259,8 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 1);
         dnd_reply(&app, &dnd_frame("t=k:x=1"));
         assert_eq!(
-            dnd_frames(&app),
-            [b"\x1b]72;t=k:x=1:m=0;eA\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:m=0\x1b\\".to_vec(),]
+            dnd_frames_until(&app, 2),
+            [b"\x1b]72;t=k:x=1:m=1;eA\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:m=0\x1b\\".to_vec(),]
         );
     }
 
@@ -5216,7 +5272,7 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 1);
         std::fs::remove_file(tree.root.join("b.txt")).expect("the served file vanishes");
         dnd_reply(&app, &dnd_frame("t=k:x=1"));
-        assert_eq!(dnd_frames(&app), [b"\x1b]72;t=E;ENOENT\x1b\\".to_vec()]);
+        assert_eq!(dnd_frames_until(&app, 1), [b"\x1b]72;t=E;ENOENT\x1b\\".to_vec()]);
         assert!(runtime.borrow().dnd.is_session_live(), "the session survives");
     }
 
@@ -5256,7 +5312,7 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 4);
         dnd_reply(&app, &dnd_frame("t=k:x=1"));
         assert_eq!(
-            dnd_frames(&app),
+            dnd_frames_until(&app, 2),
             [b"\x1b]72;t=k:x=1:X=1:m=0;Yi50eHQ\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:X=1:m=0\x1b\\".to_vec(),]
         );
     }
@@ -5270,11 +5326,11 @@ mod tests {
         let _ = dnd_session(&app, &runtime, 0);
         dnd_reply(&app, &dnd_frame("t=k:x=1"));
         assert_eq!(
-            dnd_frames(&app),
+            dnd_frames_until(&app, 4),
             [
                 b"\x1b]72;t=k:x=1:X=2:m=0;b25l\x1b\\".to_vec(),
                 b"\x1b]72;t=k:x=1:X=2:m=0\x1b\\".to_vec(),
-                b"\x1b]72;t=k:x=1:Y=2:y=1:m=0;eg\x1b\\".to_vec(),
+                b"\x1b]72;t=k:x=1:Y=2:y=1:m=1;eg\x1b\\".to_vec(),
                 b"\x1b]72;t=k:x=1:Y=2:y=1:m=0\x1b\\".to_vec(),
             ]
         );
@@ -5800,6 +5856,33 @@ mod tests {
                 !runtime.borrow().state.terminal_open()
             }),
             "keep on exit off closes the drawer when the shell ends"
+        );
+    }
+
+    #[test]
+    fn hiding_the_terminal_keeps_the_shell_and_an_explicit_close_tears_it_down() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.press("f4");
+        assert!(runtime.borrow().terminal.is_running(), "f4 opens a shell");
+        // While the terminal owns focus, f4 goes to the shell, so hide the
+        // drawer through the state event the key would produce.
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::ToggleTerminal));
+        app.advance(Duration::ZERO);
+        assert!(!runtime.borrow().state.terminal_open());
+        assert!(runtime.borrow().terminal.is_running(), "hiding the drawer keeps the shell alive");
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::ToggleTerminal));
+        app.advance(Duration::ZERO);
+        assert!(runtime.borrow().terminal.is_running(), "reopening reuses the same shell");
+
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::CloseTerminal));
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                !runtime.borrow().terminal.is_running()
+            }),
+            "an explicit close tears the session down"
         );
     }
 

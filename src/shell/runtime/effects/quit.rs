@@ -4,18 +4,23 @@ use super::super::ShellRuntime;
 use opentui::prelude::{App, Cx};
 use std::time::Duration;
 
-/// Stop every worker, wait for the pending save, and end the app.
+/// Stop every worker and end the app through the framework context.
 ///
-/// Repeated calls are safe: the teardown runs once and every later call
-/// only re-requests the quit.
+/// Repeated calls are safe: the teardown runs once and every later call only
+/// re-requests the quit.
 pub(crate) fn quit(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
     runtime.shutdown_work(cx.app());
     cx.quit();
 }
 
-/// The sink reaches `Quit` only through `apply_shell_effects`, which already
-/// called [`quit`], so the widget-only path keeps it a no-op.
-pub(crate) fn deferred(_runtime: &mut ShellRuntime, _app: &App) {}
+/// The same teardown when the sink has only an `App`.
+///
+/// Repeated calls are safe: the teardown runs once and every later call only
+/// re-requests the quit.
+pub(crate) fn deferred(runtime: &mut ShellRuntime, app: &App) {
+    runtime.shutdown_work(app);
+    app.quit();
+}
 
 /// The delay before a failed save retries.
 const CONFIG_RETRY_MS: u64 = 2_000;

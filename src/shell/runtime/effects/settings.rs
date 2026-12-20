@@ -1,19 +1,23 @@
 //! Settings effects that the shell effect sink leaves to its caller.
 //!
-//! `ResetSettings`, `ConfigChanged`, `SettingChanged`, and `ClearCache` are
-//! handled where a `Cx` or the live cache owners are available, so they never
-//! reach the widget-only path.
+//! `ResetSettings` and `SettingChanged` are handled where a `Cx` is
+//! available, so they never reach the widget-only path. `ConfigChanged` and
+//! `ClearCache` land here and do their real work.
 
 use super::super::ShellRuntime;
 use crate::config::writer::ConfigChange;
-use crate::notify::progress::format_bytes;
 use crate::notify::text::items;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
 
 pub(crate) fn reset(_runtime: &mut ShellRuntime, _app: &App, _changes: Vec<ConfigChange>) {}
 
-pub(crate) fn config_changed(_runtime: &mut ShellRuntime, _app: &App, _change: ConfigChange) {}
+pub(crate) fn config_changed(runtime: &mut ShellRuntime, app: &App, change: &ConfigChange) {
+    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
+        runtime.reload_bindings(app);
+    }
+    runtime.save_config(change);
+}
 
 pub(crate) fn setting_changed(
     _runtime: &mut ShellRuntime,
@@ -59,7 +63,7 @@ pub(crate) fn clear_cache(runtime: &mut ShellRuntime, app: &App) {
             app,
             &format!(
                 "Cleared the cache: freed {} from {}.",
-                format_bytes(bytes),
+                crate::text::human_size(bytes),
                 items(usize::try_from(entries).unwrap_or(usize::MAX))
             ),
         ),

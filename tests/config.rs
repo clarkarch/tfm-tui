@@ -129,7 +129,11 @@ fn a_loaded_config_recolors_the_running_shell() -> Result<(), Box<dyn std::error
     let app = TestApp::new(80, 20);
     let places = TempPlaces::new("shell-theme")?;
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    let shell = tfm::shell::build(
+        &app,
+        &target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(places.environment()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
     let frame = app.render();
     let brand = frame.cell(1, 1).expect("the wordmark starts in the second column");
@@ -150,7 +154,11 @@ fn a_loaded_ui_style_selects_the_outlined_workspace() -> Result<(), Box<dyn std:
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-ui-style")?;
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    let shell = tfm::shell::build(
+        &app,
+        &target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(places.environment()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
     let frame = app.render();
     assert_eq!(frame.cell(0, 0).expect("the workspace starts at the origin").symbol, "╭");
@@ -166,7 +174,11 @@ fn a_ui_style_edit_applies_live_from_the_config_file() -> Result<(), Box<dyn std
     support::no_open();
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-live-ui-style")?;
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &target(), &loaded, Some(places.environment()));
+    let shell = tfm::shell::build(
+        &app,
+        &target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(places.environment()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
     assert_ne!(app.render().cell(0, 0).expect("origin").symbol, "╭", "starts solid");
 
@@ -193,13 +205,16 @@ fn the_shell_keeps_all_warnings_and_shows_the_first() -> Result<(), Box<dyn std:
     support::no_open();
     let app = TestApp::new(120, 24);
     let places = TempPlaces::new("shell-warnings")?;
-    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build(
         &app,
         &target(),
-        &loaded.config.theme,
-        warnings.clone(),
-        loaded.location.clone(),
-        Some(places.environment()),
+        tfm::shell::ShellOptions {
+            settings: Some(&loaded.config.theme),
+            startup_warnings: warnings.clone(),
+            config_location: Some(loaded.location.clone()),
+            places: Some(places.environment()),
+            ..Default::default()
+        },
     );
     settle_listing(&app, &shell);
 
@@ -365,7 +380,11 @@ fn build_loaded(
     support::no_open();
     let loaded = load_with_environment(Some(&file.path), &ConfigEnvironment::default())?;
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(app, &shell);
     Ok(shell)
 }

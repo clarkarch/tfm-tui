@@ -229,7 +229,13 @@ impl Stage {
     fn member_dir(&mut self, path: &Path) -> Result<Option<OwnedFd>, ArchiveError> {
         match self.dir_fd(path) {
             Ok(fd) => Ok(Some(fd)),
-            Err(ArchiveError::Io(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR | rustix::io::Errno::EXIST)) => {
+            Err(ArchiveError::Io(
+                rustix::io::Errno::LOOP
+                | rustix::io::Errno::NOTDIR
+                | rustix::io::Errno::EXIST
+                | rustix::io::Errno::NAMETOOLONG
+                | rustix::io::Errno::INVAL,
+            )) => {
                 self.report.skipped_names = self.report.skipped_names.saturating_add(1);
                 self.current = Current::Skipped;
                 Ok(None)
@@ -253,6 +259,12 @@ impl Stage {
         if entry.path.as_os_str().as_bytes().len() > MAX_NAME_BYTES {
             self.cap_hit = true;
             return Err(ArchiveError::TooLarge);
+        }
+        if entry.path.as_os_str().as_bytes().contains(&0) {
+            // A NUL can never be a path the kernel opens.
+            self.report.skipped_names = self.report.skipped_names.saturating_add(1);
+            self.current = Current::Skipped;
+            return Ok(());
         }
         let is_dir = entry.kind == super::MemberKind::Directory;
         let Some(checked) = sanitize(entry.path.as_os_str().as_bytes(), is_dir) else {
@@ -306,7 +318,13 @@ impl Stage {
                         };
                         Ok(())
                     }
-                    Err(rustix::io::Errno::EXIST | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                    Err(
+                        rustix::io::Errno::EXIST
+                        | rustix::io::Errno::LOOP
+                        | rustix::io::Errno::NOTDIR
+                        | rustix::io::Errno::NAMETOOLONG
+                        | rustix::io::Errno::INVAL,
+                    ) => {
                         self.report.skipped_names = self.report.skipped_names.saturating_add(1);
                         self.current = Current::Skipped;
                         Ok(())
@@ -571,8 +589,14 @@ pub fn keep_stage(path: &Path) -> PathBuf {
 /// lexical on purpose: a dangling link to a later member is still inside.
 fn resolves_inside(link_parent: &Path, target: &Path, canonical_stage: &Path) -> bool {
     if target.is_absolute() {
-        let mut depth = canonical_stage.components().count();
-        for component in target.components() {
+        // A lexical prefix is not enough: `/stage/../etc` starts with the
+        // stage but resolves outside it. Strip the root, then walk the rest
+        // with a depth that a `..` may never take below zero.
+        let Ok(rest) = target.strip_prefix(canonical_stage) else {
+            return false;
+        };
+        let mut depth = 0_usize;
+        for component in rest.components() {
             match component {
                 Component::Normal(_) => depth += 1,
                 Component::ParentDir => {
@@ -581,10 +605,11 @@ fn resolves_inside(link_parent: &Path, target: &Path, canonical_stage: &Path) ->
                     }
                     depth -= 1;
                 }
-                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => return false,
             }
         }
-        return target.starts_with(canonical_stage);
+        return true;
     }
     let mut depth = link_parent.components().filter(|component| matches!(component, Component::Normal(_))).count();
     for component in target.components() {
@@ -723,6 +748,7 @@ mod tests {
     use super::{ExtractReport, Stage, check_free_space, resolves_inside};
     use crate::fs::archive::member::{MemberChunk, Selection};
     use crate::fs::archive::reader::open_archive;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -911,6 +937,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unopenable_member_name_is_skipped_not_fatal() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| file_member(builder, "ok", b"x", 0o644, 0));
+        let mut stage = Stage::create(&archive, &tree.root.join("out")).expect("the stage");
+        let nul = PathBuf::from(std::ffi::OsString::from_vec(b"bad\0name".to_vec()));
+        let entry = crate::fs::archive::member::MemberEntry {
+            path: nul,
+            kind: crate::fs::archive::MemberKind::File,
+            link: None,
+            size: Some(1),
+            mode: None,
+            modified: None,
+        };
+        assert!(stage.member(&entry).is_ok(), "a NUL name is skipped");
+        assert_eq!(stage.report().skipped_names, 1);
+        let long = crate::fs::archive::member::MemberEntry { path: PathBuf::from("x".repeat(300)), ..entry };
+        assert!(stage.member(&long).is_ok(), "an overlong component is skipped");
+        assert_eq!(stage.report().skipped_names, 2);
+        stage.remove();
+    }
+
+    #[test]
     fn a_kept_stage_gets_the_shape_the_sweep_preserves() {
         let tree = TempTree::new();
         let archive = tree.root.join("a.tar");
@@ -948,6 +997,9 @@ mod tests {
         assert!(resolves_inside(Path::new("a/b"), Path::new("../c"), stage));
         assert!(!resolves_inside(Path::new("a"), Path::new("../../c"), stage));
         assert!(resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/x"), stage));
+        assert!(resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/x/../y"), stage));
+        assert!(!resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/../etc/passwd"), stage));
+        assert!(!resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage2/x"), stage));
         assert!(!resolves_inside(Path::new("a"), Path::new("/etc/passwd"), stage));
     }
 

@@ -8,43 +8,95 @@ lowers the ceiling; touching a file without splitting it must not raise it. New
 files over the default ceiling fail outright.
 
 Counted lines are production lines only: blank lines, comment-only lines, and
-everything from the first `#[cfg(test)]` onward are skipped. Tests are allowed
-to be long; production code is what we are budgeting.
+every `#[cfg(test)]` item are skipped. Tests are allowed to be long; production
+code is what we are budgeting. Test items are stripped by
+`scripts/production-tree.py`, which shares this count with the duplication gate,
+so the two ratchets never disagree about what is production.
 
 Run `scripts/check-file-size.py --update` after a split to lower the ceilings.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUDGET = ROOT / "scripts" / "file-size-budget.json"
 DEFAULT_CEILING = 600
-CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
 
 
-def code_lines(path: Path) -> int:
+def _load_production_tree():
+    path = Path(__file__).with_name("production-tree.py")
+    spec = importlib.util.spec_from_file_location("production_tree", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+production_tree = _load_production_tree()
+
+
+def code_lines(path: Path) -> tuple[int, list[str]]:
+    """Production line count and any test-ordering violations for one file."""
+    source = path.read_text(encoding="utf-8", errors="replace")
+    production, violations = production_tree.strip_test_code(source)
     count = 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if CFG_TEST.match(line):
-            break
+    for line in production.splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith("//"):
             count += 1
-    return count
+    return count, violations
 
 
 def load_budget() -> dict:
     return json.loads(BUDGET.read_text(encoding="utf-8"))
 
 
+def _self_check() -> int:
+    status = production_tree.self_check()
+    if status:
+        return status
+    cases = {
+        "fn a() {}\n\n// note\nfn b() {}\n": 2,
+        "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n": 1,
+        "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() {}\n": 2,
+        "struct S {\n    #[cfg(test)]\n    hidden: u8,\n    kept: u8,\n}\n": 3,
+    }
+    failures = []
+    for source, expected in cases.items():
+        production, _ = production_tree.strip_test_code(source)
+        count = sum(
+            1
+            for line in production.splitlines()
+            if line.strip() and not line.strip().startswith("//")
+        )
+        if count != expected:
+            failures.append(f"expected {expected} lines, counted {count} for {source!r}")
+    if failures:
+        for failure in failures:
+            print(f"self-check failed: {failure}", file=sys.stderr)
+        return 1
+    print(f"self-check passed ({len(cases)} line-count cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-check" in sys.argv[1:]:
+        return _self_check()
+
     paths = sorted((ROOT / "src").rglob("*.rs"))
-    counts = {path: code_lines(path) for path in paths}
+    counts = {}
+    violations = []
+    for path in paths:
+        count, file_violations = code_lines(path)
+        counts[path] = count
+        for violation in file_violations:
+            violations.append(f"{path.relative_to(ROOT)}: {violation}")
 
     if "--update" in sys.argv[1:]:
         files = {
@@ -73,15 +125,19 @@ def main() -> int:
         if count > ceiling:
             failures.append((rel, count, ceiling))
 
+    for violation in violations:
+        print(violation, file=sys.stderr)
+
     for rel, count, ceiling in failures:
         print(f"{rel}: {count} production lines, budget {ceiling}", file=sys.stderr)
 
-    if failures:
-        print(
-            "Split the file, or if the growth is justified until a split lands, "
-            "raise its entry with --update.",
-            file=sys.stderr,
-        )
+    if violations or failures:
+        if failures:
+            print(
+                "Split the file, or if the growth is justified until a split lands, "
+                "raise its entry with --update.",
+                file=sys.stderr,
+            )
         return 1
 
     over = sum(1 for count in counts.values() if count > DEFAULT_CEILING)

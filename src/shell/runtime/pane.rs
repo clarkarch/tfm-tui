@@ -1,16 +1,18 @@
 //! The runtime state owned by one pane.
 //!
-//! The shell today has exactly one pane, but everything a second pane will
-//! need to own separately already lives here instead of on the shared runtime:
-//! the tab set (each tab carries its browser, history, and scroll memory), the
-//! two file views, the folder watch, search and listing jobs, metadata stats,
-//! pointer hover and click state, the directory bar, and the status model.
+//! The workspace holds two of these in a side-indexed array, one per
+//! [`PaneSide`](crate::panes::layout::PaneSide), and everything that belongs to
+//! a pane lives here instead of on the shared runtime: the tab set (each tab
+//! carries its browser, history, and scroll memory), the two file views, the
+//! folder watch, search and listing jobs, metadata stats, pointer hover and
+//! click state, the directory bar, and the status model.
 //!
 //! Access goes through [`ShellRuntime::active_pane`] and
-//! [`ShellRuntime::active_pane_mut`]; the tab API is
-//! [`TabSet`](crate::panes::tabs::TabSet)'s own narrow surface. Dual pane
-//! later turns the single `pane` field into a pair and adds the side
-//! selectors, without moving any of these fields again.
+//! [`ShellRuntime::active_pane_mut`] for the focused pane, or the side
+//! selectors for one named pane; the tab API is
+//! [`TabSet`](crate::panes::tabs::TabSet)'s own narrow surface. The layout owns
+//! which side is active, and a pane swap moves whole runtime values between the
+//! two slots.
 
 use super::listing;
 use super::search::SearchJob;

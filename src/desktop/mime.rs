@@ -58,7 +58,7 @@ pub fn parse_globs2(text: &str) -> GlobTable {
         if extension.is_empty() || !mime.contains('/') {
             continue;
         }
-        let extension = extension.to_ascii_lowercase();
+        let extension = crate::fs::name::extension_token(extension);
         let beats = table.get(&extension).is_none_or(|(known, _)| weight > *known);
         if beats {
             table.insert(extension, (weight, mime.trim().to_owned()));
@@ -68,7 +68,7 @@ pub fn parse_globs2(text: &str) -> GlobTable {
 }
 
 fn mime_for_extension_in(table: &GlobTable, extension: &str) -> Option<String> {
-    table.get(&extension.to_ascii_lowercase()).map(|(_, mime)| mime.clone())
+    table.get(&crate::fs::name::extension_token(extension)).map(|(_, mime)| mime.clone())
 }
 
 /// The MIME type registered for one extension.
@@ -84,7 +84,7 @@ pub fn mime_label(path: &Path, is_dir: bool) -> String {
     if is_dir {
         return "inode/directory".to_owned();
     }
-    let extension = path.file_name().and_then(|name| name.to_str()).and_then(crate::fs::filetype::extension_of);
+    let extension = crate::fs::name::extension_key(path);
     mime_label_for(extension.as_deref())
 }
 

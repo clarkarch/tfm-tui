@@ -2,18 +2,21 @@
 //!
 //! APIs: [`open_read`], [`open_write_new`], [`create_exclusive_at`], [`read_capped`],
 //! [`read_to_string_capped`], [`write_all`], [`fsync`], [`fsync_dir`],
-//! [`write_atomic`], [`fchmod`], [`futimens`], [`copy_file_range`],
-//! [`sendfile`], [`flistxattr`], [`fgetxattr`], [`fsetxattr`].
+//! [`write_atomic`], [`write_atomic_vectored`], [`fchmod`], [`futimens`],
+//! [`copy_file_range`], [`sendfile`], [`flistxattr`], [`fgetxattr`],
+//! [`fsetxattr`].
 //!
 //! [`open_write_new`] passes mode `0o666` so the process umask still applies.
 //! [`write_atomic`] writes a caller-named temporary file, syncs it, renames it
 //! over the target, and syncs the directory. The caller picks the temporary
 //! name so a retry can reuse the pattern; the helper removes the temporary file
-//! when a step fails.
+//! when a step fails. [`write_atomic_vectored`] is the same contract for a
+//! payload assembled from several slices, so a caller with a header and a body
+//! never concatenates them first.
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat, unlinkat};
-use rustix::io::{Errno, read, write};
+use rustix::io::{Errno, IoSlice, read, write, writev};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::path::Path;
@@ -138,8 +141,11 @@ pub fn create_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd,
 /// Reads `fd` to end of file, stopping after `cap` bytes.
 ///
 /// A file larger than `cap` is read as its first `cap` bytes and reports
-/// `truncated`. A file of exactly `cap` bytes reports complete, which costs one
-/// extra probe byte.
+/// `truncated`. Once the cap is reached, one extra one-byte read distinguishes
+/// a file of exactly `cap` bytes (the probe returns 0, so `truncated` is false)
+/// from a longer one (the probe returns a byte, so `truncated` is true). The
+/// probe byte is discarded, and the fd is left just past the cap only for a
+/// truncated file.
 ///
 /// # Errors
 ///
@@ -151,6 +157,8 @@ pub fn read_capped<Fd: AsFd>(fd: &Fd, cap: usize) -> Result<CappedRead, Errno> {
     loop {
         let remaining = cap.saturating_sub(out.len());
         if remaining == 0 {
+            // The exact cap is indistinguishable from a longer file without
+            // this probe: a zero read means end of file, any byte means more.
             let mut probe = [0_u8; 1];
             let bytes = match read(fd, &mut probe) {
                 Ok(count) => count,
@@ -265,7 +273,8 @@ pub fn set_modified<Fd: AsFd>(fd: &Fd, modified: std::time::SystemTime) -> Resul
 /// Copies up to `len` bytes from the current source offset to the current
 /// destination offset with `copy_file_range`.
 ///
-/// Returns the copied count; zero is end of file.
+/// Returns the copied count; zero is end of file. A signal-interrupted call is
+/// retried, so a caller never mistakes [`Errno::INTR`] for a copy failure.
 ///
 /// # Errors
 ///
@@ -273,19 +282,30 @@ pub fn set_modified<Fd: AsFd>(fd: &Fd, modified: std::time::SystemTime) -> Resul
 /// syscall, or another error of the failing call. A caller falls back to
 /// [`sendfile`] or a buffered loop.
 pub fn copy_file_range<InFd: AsFd, OutFd: AsFd>(src: &InFd, dst: &OutFd, len: usize) -> Result<usize, Errno> {
-    rustix::fs::copy_file_range(src, None, dst, None, len)
+    loop {
+        match rustix::fs::copy_file_range(src, None, dst, None, len) {
+            Err(Errno::INTR) => {}
+            result => return result,
+        }
+    }
 }
 
 /// Sends up to `len` bytes from the current `src` offset to `dst`.
 ///
-/// Returns the sent count; zero is end of file.
+/// Returns the sent count; zero is end of file. A signal-interrupted call is
+/// retried, so a caller never mistakes [`Errno::INTR`] for a send failure.
 ///
 /// # Errors
 ///
 /// [`Errno::INVAL`] for an unsupported file pair, [`Errno::NOSYS`] where the
 /// kernel lacks the syscall, or another error of the failing call.
 pub fn sendfile<OutFd: AsFd, InFd: AsFd>(dst: &OutFd, src: &InFd, len: usize) -> Result<usize, Errno> {
-    rustix::fs::sendfile(dst, src, None, len)
+    loop {
+        match rustix::fs::sendfile(dst, src, None, len) {
+            Err(Errno::INTR) => {}
+            result => return result,
+        }
+    }
 }
 
 /// Lists the extended attribute names on `fd`.
@@ -372,26 +392,93 @@ pub fn fsync_dir<Fd: AsFd>(dirfd: &Fd) -> Result<(), Errno> {
 ///
 /// The error of the failing open, write, sync, or rename.
 pub fn write_atomic<Fd: AsFd>(dirfd: &Fd, temp_name: &Path, target_name: &Path, bytes: &[u8]) -> Result<(), Errno> {
-    let result = write_atomic_inner(dirfd, temp_name, target_name, bytes);
+    write_atomic_vectored(dirfd, temp_name, target_name, &[bytes])
+}
+
+/// Replaces `target_name` below `dirfd` with the concatenation of `parts`
+/// atomically, without copying them into one buffer.
+///
+/// The payload is written with one `writev` loop, so a header and a body held
+/// apart stay apart. The temporary-file and cleanup contract is
+/// [`write_atomic`]'s. `parts` must fit the platform's iovec limit; a very
+/// fragmented payload should be coalesced by the caller.
+///
+/// # Errors
+///
+/// The error of the failing open, write, sync, or rename.
+pub fn write_atomic_vectored<Fd: AsFd>(
+    dirfd: &Fd,
+    temp_name: &Path,
+    target_name: &Path,
+    parts: &[&[u8]],
+) -> Result<(), Errno> {
+    let result = write_atomic_vectored_inner(dirfd, temp_name, target_name, parts);
     if result.is_err() {
         let _ = unlinkat(dirfd, temp_name, AtFlags::empty());
     }
     result
 }
 
-fn write_atomic_inner<Fd: AsFd>(dirfd: &Fd, temp_name: &Path, target_name: &Path, bytes: &[u8]) -> Result<(), Errno> {
+fn write_atomic_vectored_inner<Fd: AsFd>(
+    dirfd: &Fd,
+    temp_name: &Path,
+    target_name: &Path,
+    parts: &[&[u8]],
+) -> Result<(), Errno> {
     let file = create_exclusive_at(dirfd, temp_name)?;
-    write_all(&file, bytes)?;
+    write_all_vectored(&file, parts)?;
     fsync(&file)?;
     renameat(dirfd, temp_name, dirfd, target_name)?;
     fsync_dir(dirfd)
+}
+
+/// Writes every byte of every part to `fd`, consuming partial `writev`s and
+/// retrying a signal-interrupted one.
+fn write_all_vectored<Fd: AsFd>(fd: &Fd, parts: &[&[u8]]) -> Result<(), Errno> {
+    let mut index = 0_usize;
+    let mut offset = 0_usize;
+    let mut buffers: Vec<IoSlice<'_>> = Vec::with_capacity(parts.len());
+    loop {
+        // Skip empty parts and parts an earlier call already consumed, so a
+        // zero-length payload never issues a `writev` that could return 0.
+        while parts.get(index).is_some_and(|part| offset >= part.len()) {
+            index = index.saturating_add(1);
+            offset = 0;
+        }
+        let Some(part) = parts.get(index) else {
+            return Ok(());
+        };
+        let Some(first) = part.get(offset..) else {
+            return Err(Errno::FAULT);
+        };
+        buffers.clear();
+        buffers.push(IoSlice::new(first));
+        buffers.extend(parts.get(index.saturating_add(1)..).unwrap_or_default().iter().map(|part| IoSlice::new(part)));
+        match writev(fd, &buffers) {
+            Ok(0) => return Err(Errno::IO),
+            Ok(mut count) => {
+                while let Some(part) = parts.get(index) {
+                    let remaining = part.len().saturating_sub(offset);
+                    if count < remaining {
+                        offset = offset.saturating_add(count);
+                        break;
+                    }
+                    count -= remaining;
+                    index = index.saturating_add(1);
+                    offset = 0;
+                }
+            }
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         CONFIG_READ_MAX, ReadTextError, copy_file_range, fchmod, fgetxattr, flistxattr, fsetxattr, futimens, open_read,
-        open_write_new, read_capped, read_to_string_capped, sendfile, write_all, write_atomic,
+        open_write_new, read_capped, read_to_string_capped, sendfile, write_all, write_atomic, write_atomic_vectored,
     };
     use crate::sys::dir::open_dir;
     use rustix::fs::Mode;
@@ -541,6 +628,36 @@ mod tests {
         let fd = tree.fd();
 
         write_atomic(&fd, std::path::Path::new("temp"), std::path::Path::new("target"), b"new")
+            .expect_err("a file cannot replace a directory without a flag");
+
+        assert!(!tree.join("temp").exists());
+        assert!(tree.join("target").is_dir());
+    }
+
+    #[test]
+    fn write_atomic_vectored_writes_the_parts_in_order() {
+        let tree = TempTree::new();
+        let fd = tree.fd();
+
+        write_atomic_vectored(
+            &fd,
+            std::path::Path::new("temp"),
+            std::path::Path::new("target"),
+            &[b"head", b"", b"-body-", b"tail"],
+        )
+        .expect("the vectored write should succeed");
+
+        assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"head-body-tail");
+        assert!(!tree.join("temp").exists());
+    }
+
+    #[test]
+    fn write_atomic_vectored_removes_the_temp_when_the_rename_fails() {
+        let tree = TempTree::new();
+        std::fs::create_dir(tree.join("target")).expect("the target directory should be created");
+        let fd = tree.fd();
+
+        write_atomic_vectored(&fd, std::path::Path::new("temp"), std::path::Path::new("target"), &[b"a", b"b"])
             .expect_err("a file cannot replace a directory without a flag");
 
         assert!(!tree.join("temp").exists());

@@ -9,8 +9,10 @@
 //! - A run never waits longer than its deadline.
 //! - The child's stdout is nonblocking and polled against the remaining
 //!   deadline, so no reader thread exists per frame.
-//! - A timeout is distinct from a decode failure, so only the latter retries
-//!   at zero seconds.
+//! - One request makes one attempt: a failed decode is not retried on the same
+//!   slot, because a retry doubles the worker's blockage for no new evidence.
+//! - At most [`VIDEO_CHILDREN_MAX`] `ffmpeg` children run at once, so a screen
+//!   of videos cannot saturate every thumbnail worker.
 //! - A successful run returns the first frame's PNG bytes, capped at 16 MiB.
 //! - Only keyframes decode, so the returned frame is a full frame and can be
 //!   earlier than the seek point.
@@ -19,10 +21,14 @@ use super::ThumbnailBox;
 use crate::sys::proc;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The default deadline for one extraction.
 pub const VIDEO_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How many `ffmpeg` children may run at once across the process.
+pub const VIDEO_CHILDREN_MAX: usize = 2;
 
 /// The frame output cap.
 const FRAME_MAX: usize = 16 * 1024 * 1024;
@@ -88,17 +94,65 @@ pub fn video_argv(path: &Path, target: ThumbnailBox, seconds: u8) -> Vec<OsStrin
 
 /// Extract one representative PNG frame.
 ///
-/// Tries one second in and retries the opening frame after a decode failure,
-/// but not after a timeout.
+/// Makes one attempt: a failed decode is not retried on the same slot, so the
+/// worker is blocked at most one deadline. At most [`VIDEO_CHILDREN_MAX`]
+/// children run at once.
 ///
 /// # Errors
 ///
-/// Return [`VideoError`] when `ffmpeg` is missing, times out, or fails both
-/// attempts.
+/// Return [`VideoError`] when `ffmpeg` is missing, times out, or fails.
 pub fn extract(ffmpeg: &Path, path: &Path, target: ThumbnailBox, deadline: Duration) -> Result<Vec<u8>, VideoError> {
-    match run(ffmpeg, path, target, 1, deadline) {
-        Err(VideoError::Failed) => run(ffmpeg, path, target, 0, deadline),
-        other => other,
+    let _permit = Children::shared().acquire();
+    run(ffmpeg, path, target, 1, deadline)
+}
+
+/// A counting bound on concurrent `ffmpeg` children.
+#[derive(Debug)]
+struct Children {
+    free: Mutex<usize>,
+    released: Condvar,
+    bound: usize,
+}
+
+impl Children {
+    fn new(bound: usize) -> Arc<Self> {
+        let bound = bound.max(1);
+        Arc::new(Self { free: Mutex::new(bound), released: Condvar::new(), bound })
+    }
+
+    fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<Children>> = OnceLock::new();
+        Arc::clone(SHARED.get_or_init(|| Self::new(VIDEO_CHILDREN_MAX)))
+    }
+
+    /// Take one child slot, waiting while none is free.
+    fn acquire(self: &Arc<Self>) -> ChildrenPermit {
+        let Ok(mut free) = self.free.lock() else {
+            return ChildrenPermit { children: Arc::clone(self) };
+        };
+        while *free == 0 {
+            match self.released.wait(free) {
+                Ok(next) => free = next,
+                Err(poisoned) => free = poisoned.into_inner(),
+            }
+        }
+        *free = free.saturating_sub(1);
+        ChildrenPermit { children: Arc::clone(self) }
+    }
+}
+
+/// One held child slot, released on drop.
+#[derive(Debug)]
+struct ChildrenPermit {
+    children: Arc<Children>,
+}
+
+impl Drop for ChildrenPermit {
+    fn drop(&mut self) {
+        if let Ok(mut free) = self.children.free.lock() {
+            *free = free.saturating_add(1).min(self.children.bound);
+        }
+        self.children.released.notify_one();
     }
 }
 
@@ -206,5 +260,44 @@ mod tests {
         assert_eq!(find_ffmpeg_from(Some(script.clone().into_os_string()), None), Some(PathBuf::from(&script)));
         assert_eq!(find_ffmpeg_from(Some(PathBuf::from("/definitely/missing").into_os_string()), None), None);
         let _ = std::fs::remove_file(&script);
+    }
+
+    #[test]
+    fn a_failed_extraction_is_not_retried_on_the_same_slot() {
+        let tag = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos())
+        );
+        let script = std::env::temp_dir().join(format!("tfm-fail-ffmpeg-{tag}.sh"));
+        let counter = std::env::temp_dir().join(format!("tfm-fail-count-{tag}"));
+        std::fs::write(&script, format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", counter.display()))
+            .expect("the script writes");
+        let _ = std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+
+        let outcome = extract(&script, Path::new("clip.mp4"), ThumbnailBox::clamped(4, 4), Duration::from_secs(2));
+        let calls = std::fs::read_to_string(&counter).unwrap_or_default().lines().count();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&counter);
+        assert_eq!(outcome, Err(VideoError::Failed));
+        assert_eq!(calls, 1, "one request runs ffmpeg once");
+    }
+
+    #[test]
+    fn the_child_bound_blocks_a_permit_past_the_cap() {
+        let children = super::Children::new(2);
+        let first = children.acquire();
+        let second = children.acquire();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::clone(&children);
+        let worker = std::thread::spawn(move || {
+            let _third = waiting.acquire();
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err(), "the third child waits for a free slot");
+        drop(first);
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "a released slot unblocks it");
+        drop(second);
+        let _ = worker.join();
     }
 }

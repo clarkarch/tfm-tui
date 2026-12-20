@@ -39,6 +39,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod render;
+
+use render::{details_text, markdown_with_wrap, preview_wrap};
+
 /// The debounce before a newly focused item is read.
 const DEBOUNCE: Duration = Duration::from_millis(60);
 
@@ -286,8 +290,11 @@ pub(super) fn scroll_action(action: crate::keys::action::Action) -> Option<Scrol
 }
 
 impl ShellRuntime {
-    fn preview_pool(&mut self) -> Arc<WorkPool<PreviewJob>> {
-        self.preview.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, Arc::new(processor)))).clone()
+    fn preview_pool(&mut self) -> Option<Arc<WorkPool<PreviewJob>>> {
+        if self.preview.pool.is_none() {
+            self.preview.pool = WorkPool::try_new(1, Arc::new(processor)).ok().map(Arc::new);
+        }
+        self.preview.pool.clone()
     }
 
     /// The visible listing entry one path names, when the listing owns it.
@@ -377,14 +384,17 @@ impl ShellRuntime {
     }
 
     /// One debounce came due.
-    pub(super) fn preview_due(&mut self, _app: &App, generation: u64) {
+    pub(super) fn preview_due(&mut self, app: &App, generation: u64) {
         if !self.preview.accepts(generation) || self.preview.target.is_none() {
             return;
         }
         self.preview.timer = None;
         let archives = self.listing_backend.archive_cache();
         let job = PreviewJob { generation, target: self.preview.target.clone(), archives, proxy: self.proxy.clone() };
-        let pool = self.preview_pool();
+        let Some(pool) = self.preview_pool() else {
+            self.push_error(app, "Couldn't start the preview reader.");
+            return;
+        };
         pool.enqueue(job, Priority::Visible(0), Duration::ZERO);
     }
 
@@ -684,87 +694,6 @@ impl ShellRuntime {
     }
 }
 
-/// Build a Markdown body whose fences and tables follow the preview wrap mode.
-///
-/// Markdown's prose wraps at the widget width, which `PreviewView` sets from the
-/// same mode. Fences are code blocks, so each fence language gets a renderer
-/// that builds the code view with the configured wrap.
-fn markdown_with_wrap(app: &App, text: &str, wrap: crate::browser::geometry::WrapMode) -> opentui::widget::Markdown {
-    use opentui::prelude::Widget;
-    let native = preview_wrap(wrap);
-    let mut markdown =
-        opentui::widget::Markdown::new(app).prose_wrap(native).table_options(opentui::widget::MarkdownTableOptions {
-            wrap: Some(native),
-            ..opentui::widget::MarkdownTableOptions::default()
-        });
-    for language in fence_languages(text) {
-        markdown = markdown.code_block_renderer(&language, move |block| {
-            Some(
-                opentui::widget::Code::new(block.app)
-                    .set_code(block.code)
-                    .filetype(block.language)
-                    .wrap(native)
-                    .focusable(false)
-                    .as_any(),
-            )
-        });
-    }
-    markdown.set_markdown(text.to_owned())
-}
-
-/// The distinct fence languages of one Markdown source, as filetypes.
-fn fence_languages(text: &str) -> Vec<String> {
-    let mut languages: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("```").or_else(|| trimmed.strip_prefix("~~~")) else {
-            continue;
-        };
-        let Some(info) = rest.split_whitespace().next() else {
-            continue;
-        };
-        if let Some(language) = opentui::syntax::filetype_for_info_string(info)
-            && !languages.contains(&language)
-        {
-            languages.push(language);
-        }
-    }
-    languages
-}
-
-/// Map the configured wrap mode onto the fork's text wrap.
-fn preview_wrap(mode: crate::browser::geometry::WrapMode) -> opentui::prelude::WrapMode {
-    match mode {
-        crate::browser::geometry::WrapMode::None => opentui::prelude::WrapMode::None,
-        crate::browser::geometry::WrapMode::Char => opentui::prelude::WrapMode::Char,
-        crate::browser::geometry::WrapMode::Word => opentui::prelude::WrapMode::Word,
-    }
-}
-
-/// One muted details line for the header.
-fn details_text(
-    path: &Path,
-    folder: bool,
-    facts: Option<crate::preview::HeaderFacts>,
-    content: Option<&crate::preview::PreviewContent>,
-) -> String {
-    if folder {
-        let count = match content {
-            Some(crate::preview::PreviewContent::Folder(folder)) => folder.summary.total,
-            _ => 0,
-        };
-        return format!("Folder · {count} items");
-    }
-    let kind = crate::preview::kind_label(path, folder);
-    let size = facts.map_or_else(String::new, |facts| crate::shell::list::human_bytes(facts.size));
-    let modified = facts.and_then(|facts| facts.modified).map_or_else(String::new, |modified| {
-        crate::shell::list::format_modified(Some(modified), std::time::SystemTime::now())
-    });
-    let parts: Vec<&str> =
-        [kind, size.as_str(), modified.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
-    parts.join(" · ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Mounted, PreviewState, Settle, resolve_target, scroll_action};
@@ -786,7 +715,7 @@ mod tests {
     #[test]
     fn fence_languages_are_distinct_filetypes() {
         let text = "```rust\nfn main() {}\n```\n```rs\n```\n~~~python\n~~~\n```\n";
-        assert_eq!(super::fence_languages(text), vec!["rust".to_owned(), "python".to_owned()]);
+        assert_eq!(super::render::fence_languages(text), vec!["rust".to_owned(), "python".to_owned()]);
     }
 
     #[test]

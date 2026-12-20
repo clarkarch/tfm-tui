@@ -21,7 +21,11 @@ fn shell_with_places(
     places: tfm::places::PlacesEnvironment,
 ) -> tfm::shell::ShellHandle {
     support::no_open();
-    tfm::shell::build_with_places(app, target, places)
+    tfm::shell::build(
+        app,
+        target,
+        tfm::shell::ShellOptions { places: Some(places), root_label: Some("Root".to_owned()), ..Default::default() },
+    )
 }
 
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
@@ -32,7 +36,7 @@ fn shell_with_loaded(
     places: Option<tfm::places::PlacesEnvironment>,
 ) -> tfm::shell::ShellHandle {
     support::no_open();
-    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+    tfm::shell::build(app, target, tfm::shell::ShellOptions { loaded: Some(loaded), places, ..Default::default() })
 }
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -899,7 +903,15 @@ fn the_root_crumb_shows_the_injected_machine_name() -> TestResult {
     let tree = TempTree::new("rootlabel")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("test-box".to_owned()),
+            ..Default::default()
+        },
+    );
     settle_listing(&app, &shell);
 
     let frame = app.render();
@@ -914,7 +926,15 @@ fn the_root_directory_crumb_shows_the_machine_name_and_its_icon() -> TestResult 
     let tree = TempTree::new("rootdir")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_places_and_root_label(&app, &tree.target(), tree.places(), "test-box");
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("test-box".to_owned()),
+            ..Default::default()
+        },
+    );
     settle_listing(&app, &shell);
     settle_icons(&app, &shell);
 

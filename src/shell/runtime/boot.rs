@@ -198,6 +198,7 @@ impl ShellRuntime {
             save,
             config_watch: None,
             config_retry: None,
+            reset_save: None,
             session_timer: None,
             session_generation: 0,
             session_pool: None,

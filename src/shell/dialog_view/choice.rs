@@ -441,9 +441,8 @@ mod tests {
         let text = "a description long enough to wrap over a few rows";
         let without = height(app.app(), &model(1, None), 12, panel_width);
         let with = height(app.app(), &model(1, Some(text)), 12, panel_width);
-        let measure = |candidate: &str| u32::try_from(candidate.chars().count()).unwrap_or(u32::MAX);
         let text_width = usize::from(panel_width.saturating_sub(2 + 1 + 2));
-        let wrapped = crate::text::wrap(text, text_width, &measure).len();
+        let wrapped = crate::text::wrap(text, text_width, &crate::text::char_width).len();
         assert_eq!(usize::from(with - without), 1 + wrapped, "one gap plus {wrapped} text rows");
     }
 

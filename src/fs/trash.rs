@@ -25,6 +25,7 @@
 use super::name::{self, NAME_MAX};
 use crate::sys;
 use rustix::fd::OwnedFd;
+use rustix::fs::Mode;
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -58,23 +59,25 @@ impl TrashRoot {
 
     /// A per-user mount root at `mount_point`.
     ///
-    /// `.Trash/<uid>` wins when the shared `.Trash` directory exists and is
-    /// writable; otherwise the flat `.Trash-<uid>` form is used.
+    /// `.Trash/<uid>` wins only when the shared `.Trash` is a real sticky
+    /// directory and the per-user root is either absent or a directory owned by
+    /// `uid` with no group or other access. A symlink, a foreign owner, or a
+    /// loose mode falls back to the flat `.Trash-<uid>` form, so a planted path
+    /// cannot redirect a trash write.
     #[must_use]
     pub fn mount(mount_point: &Path, uid: u32) -> Self {
         let shared = mount_point.join(".Trash");
         let flat = mount_point.join(format!(".Trash-{uid}"));
-        let shared_usable = sys::stat::stat(&shared).is_ok_and(|metadata| sys::stat::is_dir(&metadata))
-            && sys::stat::writable(&shared).unwrap_or(false);
-        let root = if shared_usable { shared.join(uid.to_string()) } else { flat };
+        let per_user = shared.join(uid.to_string());
+        let root = if shared_usable(&shared) && user_root_usable(&per_user, uid) { per_user } else { flat };
         Self { files: root.join("files"), info: root.join("info") }
     }
 
-    /// Creates the `files` and `info` directories.
+    /// Creates the `files` and `info` directories with owner-only access.
     ///
     /// # Errors
     ///
-    /// The error of the failing mkdir.
+    /// The error of the failing mkdir, open, or chmod.
     pub fn ensure(&self) -> Result<(), Errno> {
         ensure_dir(&self.files)?;
         ensure_dir(&self.info)
@@ -176,12 +179,6 @@ pub fn count_entries(roots: &[TrashRoot]) -> usize {
 #[must_use]
 pub fn is_root_path(root: &TrashRoot, path: &Path) -> bool {
     path == root.files || path == root.info
-}
-
-/// Whether one path is a `files` directory of any reachable trash root.
-#[must_use]
-pub fn is_trash_files(path: &Path, home: &Path, data_home: &Path, table: &sys::mounts::MountTable) -> bool {
-    all_roots(home, data_home, table).iter().any(|root| path == root.files)
 }
 
 /// A claimed trash name.
@@ -351,9 +348,39 @@ fn exists(dirfd: &OwnedFd, name: &OsStr) -> bool {
     sys::stat::stat_at(dirfd, Path::new(name)).is_ok()
 }
 
+/// Whether the shared `.Trash` is a real sticky directory a user may use.
+///
+/// `lstat` rejects a symlink, and the sticky bit is what makes a shared
+/// directory safe: another user cannot remove or replace our entry in it.
+fn shared_usable(shared: &Path) -> bool {
+    let Ok(metadata) = sys::stat::lstat(shared) else {
+        return false;
+    };
+    sys::stat::is_dir(&metadata) && metadata.st_mode & 0o1000 != 0 && sys::stat::writable(shared).unwrap_or(false)
+}
+
+/// Whether the per-user root is absent or a private directory owned by `uid`.
+fn user_root_usable(per_user: &Path, uid: u32) -> bool {
+    match sys::stat::lstat(per_user) {
+        Err(_) => true,
+        Ok(metadata) => {
+            sys::stat::is_dir(&metadata) && metadata.st_uid == uid && metadata.st_mode.trailing_zeros() >= 6
+        }
+    }
+}
+
 fn ensure_dir(path: &Path) -> Result<(), Errno> {
     let fd = sys::dir::open_dir(Path::new("/"))?;
-    sys::dir::create_dir_all_at(&fd, path.strip_prefix("/").unwrap_or(path))
+    sys::dir::create_dir_all_at(&fd, path.strip_prefix("/").unwrap_or(path))?;
+    // The trash holds deleted user data, so every directory below the shared
+    // root is owner-only, whatever the umask let the mkdir produce.
+    if let Some(root) = path.parent()
+        && let Ok(root_fd) = sys::dir::open_dir(root)
+    {
+        sys::file::fchmod(&root_fd, Mode::RWXU)?;
+    }
+    let dirfd = sys::dir::open_dir(path)?;
+    sys::file::fchmod(&dirfd, Mode::RWXU)
 }
 
 /// Formats a Unix timestamp as `YYYY-MM-DDTHH:MM:SS` in UTC.
@@ -574,9 +601,12 @@ mod tests {
 
     #[test]
     fn a_shared_trash_directory_is_preferred_over_the_flat_form() {
+        use std::os::unix::fs::PermissionsExt;
         let tree = TempTree::new();
         let mount = tree.root.join("mnt");
         std::fs::create_dir_all(mount.join(".Trash")).expect("the shared trash exists");
+        std::fs::set_permissions(mount.join(".Trash"), std::fs::Permissions::from_mode(0o1777))
+            .expect("the shared mode");
         let root = TrashRoot::mount(&mount, 1000);
         assert_eq!(root.files, mount.join(".Trash/1000/files"));
     }
@@ -589,6 +619,55 @@ mod tests {
         std::fs::write(mount.join(".Trash"), b"not a directory").expect("the shared path is a file");
         let root = TrashRoot::mount(&mount, 1000);
         assert_eq!(root.files, mount.join(".Trash-1000/files"));
+    }
+
+    #[test]
+    fn a_shared_trash_symlink_is_never_followed() {
+        let tree = TempTree::new();
+        let mount = tree.root.join("mnt");
+        std::fs::create_dir_all(&mount).expect("the mount exists");
+        let elsewhere = tree.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("the target exists");
+        std::os::unix::fs::symlink(&elsewhere, mount.join(".Trash")).expect("the planted link");
+        let root = TrashRoot::mount(&mount, 1000);
+        assert_eq!(root.files, mount.join(".Trash-1000/files"));
+    }
+
+    #[test]
+    fn a_shared_trash_needs_its_sticky_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = TempTree::new();
+        let mount = tree.root.join("mnt");
+        std::fs::create_dir_all(mount.join(".Trash")).expect("the shared trash exists");
+        std::fs::set_permissions(mount.join(".Trash"), std::fs::Permissions::from_mode(0o777))
+            .expect("the mode is set");
+        let root = TrashRoot::mount(&mount, 1000);
+        assert_eq!(root.files, mount.join(".Trash-1000/files"));
+    }
+
+    #[test]
+    fn a_loose_or_foreign_user_root_falls_back_to_the_flat_form() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = TempTree::new();
+        let mount = tree.root.join("mnt");
+        let shared = mount.join(".Trash");
+        std::fs::create_dir_all(shared.join("1000")).expect("the per-user root exists");
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).expect("the shared mode");
+        std::fs::set_permissions(shared.join("1000"), std::fs::Permissions::from_mode(0o755)).expect("the loose mode");
+        let root = TrashRoot::mount(&mount, 1000);
+        assert_eq!(root.files, mount.join(".Trash-1000/files"), "a loose per-user root is refused");
+    }
+
+    #[test]
+    fn ensure_creates_owner_only_directories() {
+        use std::os::unix::fs::MetadataExt;
+        let tree = TempTree::new();
+        let root = tree.home();
+        root.ensure().expect("the trash should prepare");
+        for path in [&root.files, &root.info] {
+            let mode = std::fs::metadata(path).expect("the directory exists").mode() & 0o777;
+            assert_eq!(mode, 0o700, "{} is owner-only", path.display());
+        }
     }
 
     #[test]

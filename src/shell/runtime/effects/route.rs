@@ -1,7 +1,6 @@
 //! The shell effect sink and its state-event entry points.
 
 use super::super::{ShellEffect, ShellRuntime};
-use crate::config::writer::ConfigChange;
 use crate::shell::state::ShellEvent;
 use opentui::prelude::{App, Cx};
 
@@ -14,27 +13,41 @@ impl ShellRuntime {
         if matches!(event, ShellEvent::ResetContextAll) {
             self.pending_dialog = Some(super::super::dialogs::DialogFollowup::ResetAllMenus);
         }
+        // An explicit close tears the terminal session down; every other
+        // visibility change only hides the drawer and keeps the shell alive.
+        let close_terminal = matches!(event, ShellEvent::CloseTerminal);
         let effects = self.state.transition(event);
-        self.apply_shell_effects(cx, effects);
+        for effect in effects {
+            match effect {
+                ShellEffect::TerminalVisibility(false) if close_terminal => {
+                    super::layout::terminal_close(self, cx.app());
+                }
+                other => self.apply_shell_effect(cx, other),
+            }
+        }
+        self.sync_effect_gates();
     }
 
     pub(in crate::shell::runtime) fn apply_shell_effects(&mut self, cx: &mut Cx<'_>, effects: Vec<ShellEffect>) {
         for effect in effects {
-            match effect {
-                ShellEffect::Quit => super::quit::quit(self, cx),
-                ShellEffect::SettingChanged { settings, change } => {
-                    self.apply_setting_change(cx, settings, &change, true);
-                }
-                ShellEffect::ResetSettings(changes) => self.reset_settings(cx, &changes),
-                ShellEffect::ConfigChanged(change) => {
-                    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
-                        self.reload_bindings(cx.app());
-                    }
-                    self.save_config(&change);
-                }
-                other => self.apply_effect(cx.app(), other),
-            }
+            self.apply_shell_effect(cx, effect);
         }
+        self.sync_effect_gates();
+    }
+
+    /// Apply one effect that needs the framework context.
+    fn apply_shell_effect(&mut self, cx: &mut Cx<'_>, effect: ShellEffect) {
+        match effect {
+            ShellEffect::SettingChanged { settings, change } => {
+                self.apply_setting_change(cx, settings, &change, true);
+            }
+            ShellEffect::ResetSettings(changes) => self.reset_settings(cx, &changes),
+            other => self.apply_effect(cx.app(), other),
+        }
+    }
+
+    /// Publish the interaction gates after a batch of effects.
+    fn sync_effect_gates(&mut self) {
         self.capture_gate.sync(self.state.capture());
         self.gesture_gate.sync(self.dnd.owns_pointer());
         self.type_search_gate.sync(self.state.type_to_search());
@@ -66,10 +79,11 @@ impl ShellRuntime {
             ShellEffect::SortChosen(mode) => super::files::sort_chosen(self, app, mode),
             ShellEffect::NavigatePath(location) => super::navigation::navigate(self, app, location),
             ShellEffect::ClearCache => super::settings::clear_cache(self, app),
-            // ResetSettings and ConfigChanged are handled where the Cx is
-            // available; they never reach this widget-only path.
+            // ResetSettings and SettingChanged need a `Cx`; the sink handles
+            // them before routing here, so these arms only keep the match
+            // exhaustive for direct callers.
             ShellEffect::ResetSettings(changes) => super::settings::reset(self, app, changes),
-            ShellEffect::ConfigChanged(change) => super::settings::config_changed(self, app, change),
+            ShellEffect::ConfigChanged(change) => super::settings::config_changed(self, app, &change),
             ShellEffect::SettingChanged { settings, change } => {
                 super::settings::setting_changed(self, app, settings, change);
             }

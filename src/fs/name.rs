@@ -15,6 +15,7 @@
 //!   `%XX`; `/` stays literal.
 //! - A trash claim reserves the `.trashinfo` suffix in its length budget.
 
+use std::cmp::Ordering as CmpOrdering;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -92,16 +93,50 @@ pub fn validate(name: &OsStr) -> Result<(), NameError> {
     Ok(())
 }
 
-/// Validates that `path` is one legal basename.
+/// The lowercase extension key of one path, without its dot.
 ///
-/// # Errors
+/// Only the final component is read. A dotfile or a name ending in a dot has
+/// no extension, and the key is lowercase so every lookup and sort agrees.
+#[must_use]
+pub fn extension_key(path: &Path) -> Option<String> {
+    let extension = extension_bytes(path)?;
+    Some(String::from_utf8_lossy(extension).to_ascii_lowercase())
+}
+
+/// The raw extension of one path, with the same dot rules as [`extension_key`].
+fn extension_bytes(path: &Path) -> Option<&[u8]> {
+    let name = path.file_name()?.as_bytes();
+    let dot = name.iter().rposition(|byte| *byte == b'.')?;
+    if dot == 0 {
+        return None;
+    }
+    let extension = name.get(dot + 1..)?;
+    (!extension.is_empty()).then_some(extension)
+}
+
+/// Compare two paths by their extension keys without allocating.
 ///
-/// [`NameError`] for a missing or illegal final name.
-pub fn validate_path(path: &Path) -> Result<(), NameError> {
-    let Some(name) = path.file_name() else {
-        return Err(NameError::Empty);
-    };
-    validate(name)
+/// This is the ordering form of [`extension_key`]: an extensionless path sorts
+/// first and ASCII case is folded, so a sort and a lookup can never disagree.
+#[must_use]
+pub fn compare_extension_keys(left: &Path, right: &Path) -> CmpOrdering {
+    match (extension_bytes(left), extension_bytes(right)) {
+        (None, None) => CmpOrdering::Equal,
+        (None, Some(_)) => CmpOrdering::Less,
+        (Some(_), None) => CmpOrdering::Greater,
+        (Some(left), Some(right)) => {
+            left.iter().map(u8::to_ascii_lowercase).cmp(right.iter().map(u8::to_ascii_lowercase))
+        }
+    }
+}
+
+/// The lowercase lookup key of one extension, without its dot.
+///
+/// This is the one normalization every extension table uses, so a lookup
+/// never depends on the case or the leading dot a caller happened to pass.
+#[must_use]
+pub fn extension_token(extension: &str) -> String {
+    extension.trim_start_matches('.').to_ascii_lowercase()
 }
 
 /// A fresh temporary name for `base`.
@@ -276,21 +311,12 @@ pub fn percent_decode(text: &str) -> Result<Vec<u8>, ()> {
             index += 1;
             continue;
         }
-        let high = bytes.get(index + 1).and_then(|byte| hex(*byte)).ok_or(())?;
-        let low = bytes.get(index + 2).and_then(|byte| hex(*byte)).ok_or(())?;
+        let high = bytes.get(index + 1).and_then(|byte| crate::text::hex_nibble(char::from(*byte))).ok_or(())?;
+        let low = bytes.get(index + 2).and_then(|byte| crate::text::hex_nibble(char::from(*byte))).ok_or(())?;
         out.push(high << 4 | low);
         index += 3;
     }
     Ok(out)
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// The current Unix timestamp in seconds, for trash info.
@@ -308,8 +334,8 @@ fn next_token() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        NameError, copy_name, extract_stage_name, is_extract_stage_name, is_temp_name, kept_stage_name, percent_decode,
-        percent_encode, temp_name, validate,
+        NameError, compare_extension_keys, copy_name, extension_key, extension_token, extract_stage_name,
+        is_extract_stage_name, is_temp_name, kept_stage_name, percent_decode, percent_encode, temp_name, validate,
     };
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -321,6 +347,35 @@ mod tests {
         assert_eq!(validate(OsStr::new("..")), Err(NameError::Dot));
         assert_eq!(validate(OsStr::new("a/b")), Err(NameError::Separator));
         assert!(validate(OsStr::new("plain.txt")).is_ok());
+    }
+
+    #[test]
+    fn extension_keys_are_lowercase_and_skip_dotfiles() {
+        use std::path::Path;
+
+        assert_eq!(extension_key(Path::new("/a/Photo.JPG")).as_deref(), Some("jpg"));
+        assert_eq!(extension_key(Path::new("a.tar.gz")).as_deref(), Some("gz"));
+        assert_eq!(extension_key(Path::new(".bashrc")), None);
+        assert_eq!(extension_key(Path::new("trailing.")), None);
+        assert_eq!(extension_key(Path::new("README")), None);
+        assert_eq!(extension_token(".JPG"), "jpg");
+        assert_eq!(extension_token("md"), "md");
+    }
+
+    #[test]
+    fn extension_comparison_matches_the_key_order_without_allocating() {
+        use std::cmp::Ordering;
+        use std::path::Path;
+
+        assert_eq!(compare_extension_keys(Path::new("a.txt"), Path::new("b.TXT")), Ordering::Equal);
+        assert_eq!(compare_extension_keys(Path::new("a.rs"), Path::new("b.txt")), Ordering::Less);
+        assert_eq!(
+            compare_extension_keys(Path::new("a"), Path::new("b.txt")),
+            Ordering::Less,
+            "no extension sorts first"
+        );
+        assert_eq!(compare_extension_keys(Path::new("a.txt"), Path::new("b")), Ordering::Greater);
+        assert_eq!(compare_extension_keys(Path::new(".bashrc"), Path::new("trailing.")), Ordering::Equal);
     }
 
     #[test]

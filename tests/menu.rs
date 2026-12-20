@@ -76,13 +76,15 @@ fn build(app: &TestApp, config: &TempConfig) -> io::Result<tfm::shell::ShellHand
     support::no_open();
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default };
-    Ok(tfm::shell::build_with_settings_and_warnings_and_location(
+    Ok(tfm::shell::build(
         app,
         &tree.target(),
-        &ThemeSettings::default(),
-        Vec::new(),
-        location,
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            settings: Some(&ThemeSettings::default()),
+            config_location: Some(location),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     ))
 }
 
@@ -113,7 +115,11 @@ fn build_with_ui(app: &TestApp, config: &TempConfig, ui: UiSettings) -> io::Resu
         location: ConfigLocation { path: config.path.clone(), origin: ConfigOrigin::Default },
         warnings: Vec::new(),
     };
-    Ok(tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places())))
+    Ok(tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    ))
 }
 
 fn find_text(frame: &Capture, needle: &str) -> Result<(u16, u16), io::Error> {
@@ -1382,13 +1388,15 @@ fn a_failed_save_stays_visible_after_the_menu_closes() -> TestResult {
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
     support::no_open();
-    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build(
         &app,
         &tree.target(),
-        &ThemeSettings::default(),
-        Vec::new(),
-        location,
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            settings: Some(&ThemeSettings::default()),
+            config_location: Some(location),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     );
     settle_listing(&app, &shell);
 
@@ -1419,13 +1427,15 @@ fn a_failed_ui_style_save_keeps_the_live_outline_and_shows_the_error() -> TestRe
     fs::create_dir(&directory)?;
     let location = ConfigLocation { path: directory.clone(), origin: ConfigOrigin::Default };
     support::no_open();
-    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build(
         &app,
         &tree.target(),
-        &ThemeSettings::default(),
-        Vec::new(),
-        location,
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            settings: Some(&ThemeSettings::default()),
+            config_location: Some(location),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     );
     settle_listing(&app, &shell);
     let settings = ThemeSettings::new(ThemeName::parse("github")?, ThemeMode::Dark, ThemeOverrides::default());
@@ -1520,13 +1530,15 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
     support::no_open();
-    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build(
         &app,
         &tree.target(),
-        &ThemeSettings::default(),
-        Vec::new(),
-        location,
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            settings: Some(&ThemeSettings::default()),
+            config_location: Some(location),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     );
     settle_listing(&app, &shell);
 
@@ -1622,7 +1634,11 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     let loaded = tfm::config::load_startup(Some(&config.path))?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     app.press("escape");
@@ -1637,8 +1653,11 @@ fn remapped_and_unbound_quit_keys_apply_inside_the_menu() -> TestResult {
     let loaded2 = tfm::config::load_startup(Some(&config2.path))?;
     let app2 = TestApp::new(120, 24);
     support::no_open();
-    let _shell2 =
-        tfm::shell::build_with_loaded_config_and_places(&app2, &tree2.target(), &loaded2, Some(tree2.places()));
+    let _shell2 = tfm::shell::build(
+        &app2,
+        &tree2.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded2), places: Some(tree2.places()), ..Default::default() },
+    );
 
     app2.press("escape");
     app2.press("ctrl+q");
@@ -1737,13 +1756,15 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let tree = TempTree::new()?;
     let location = ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default };
     support::no_open();
-    let shell = tfm::shell::build_with_settings_and_warnings_and_location(
+    let shell = tfm::shell::build(
         &app,
         &tree.target(),
-        &ThemeSettings::default(),
-        Vec::new(),
-        location,
-        Some(tree.places()),
+        tfm::shell::ShellOptions {
+            settings: Some(&ThemeSettings::default()),
+            config_location: Some(location),
+            places: Some(tree.places()),
+            ..Default::default()
+        },
     );
     settle_listing(&app, &shell);
 

@@ -106,12 +106,6 @@ impl SystemListingBackend {
     pub fn new(archive_index_cache: crate::cache::CacheMode) -> Self {
         Self { archive_cache: Arc::new(ArchiveIndexCache::new(archive_index_cache)) }
     }
-
-    /// Build one backend over an already shared cache.
-    #[must_use]
-    pub fn with_cache(archive_cache: Arc<ArchiveIndexCache>) -> Self {
-        Self { archive_cache }
-    }
 }
 
 /// Map one archive member to a read-only synthetic entry.
@@ -293,10 +287,10 @@ pub(super) fn process_job(job: ListingJob) {
     }
 }
 
-/// Build one worker pool for listings.
+/// Build one worker pool for listings, or `None` when no worker starts.
 #[must_use]
-pub(super) fn new_pool() -> WorkPool<ListingJob> {
-    WorkPool::new(2, Arc::new(process_job))
+pub(super) fn new_pool() -> Option<WorkPool<ListingJob>> {
+    WorkPool::try_new(2, Arc::new(process_job)).ok()
 }
 
 /// The queue priority for one job. A visible window outranks the backlog.
@@ -357,7 +351,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let (sender, receiver) = channel();
         let backend = Arc::new(ThreadBackend { name: Mutex::new(None), done: Mutex::new(sender) });
-        let pool = new_pool();
+        let pool = new_pool().expect("a worker starts");
         pool.enqueue(
             ListingJob::Scan {
                 side: PaneSide::First,

@@ -33,8 +33,8 @@
 //! - Truncation uses a right ellipsis and drops alignment to left first.
 
 use super::label;
-use super::list::human_bytes;
-use crate::config::status_bar::{Alignment, CountStyle, SizeFormat, StatusBarSettings};
+use crate::config::status_bar::{Alignment, CountStyle, StatusBarSettings};
+use crate::text::{format_size, plural};
 use opentui::prelude::App;
 
 /// Which job the live progress line reports.
@@ -362,11 +362,7 @@ pub(crate) fn format_summary(summary: &StatusSummary<'_>, settings: StatusBarSet
         }
     }
     if settings.show_size() && summary.selected > 0 {
-        let size = match settings.size_format() {
-            SizeFormat::Human => human_bytes(summary.selected_bytes),
-            SizeFormat::Bytes => format!("{} B", summary.selected_bytes),
-        };
-        parts.push(format!("({size})"));
+        parts.push(format!("({})", format_size(summary.selected_bytes, settings.size_format())));
     }
     if settings.show_hidden()
         && let Some(hidden) = summary.hidden
@@ -380,10 +376,6 @@ pub(crate) fn format_summary(summary: &StatusSummary<'_>, settings: StatusBarSet
         parts.push(summary.view.to_owned());
     }
     if parts.is_empty() { summary.location.to_owned() } else { parts.join(" ") }
-}
-
-fn plural(count: usize, word: &str) -> String {
-    if count == 1 { format!("{count} {word}") } else { format!("{count} {word}s") }
 }
 
 #[cfg(test)]

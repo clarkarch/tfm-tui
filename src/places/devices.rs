@@ -1,9 +1,9 @@
-//! The device probe model: in-process derivation and the legacy text parser.
+//! The device probe model: in-process derivation.
 //!
 //! [`places_from`] is the shipped derivation: pure filters over the sysfs rows
-//! from [`crate::sys::block`] and the already parsed [`MountTable`].
-//! [`parse_lsblk_pairs`] is the old `lsblk --pairs` derivation, kept compiled
-//! and tested until the in-process list matches it on hardware.
+//! from [`crate::sys::block`] and the already parsed [`MountTable`]. The old
+//! `lsblk --pairs` parser is kept only for its tests; `scripts/device-probe-compare.rs`
+//! carries its own copy for the hardware comparison.
 //!
 //! ## States
 //!
@@ -28,7 +28,9 @@ use super::model::{Place, PlaceIcon, PlaceTarget};
 use crate::fs::location::Location;
 use crate::sys::block::BlockDevice;
 use crate::sys::mounts::MountTable;
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::path::PathBuf;
 
 /// The outcome of one device probe.
@@ -107,6 +109,7 @@ pub fn places_from(devices: &[BlockDevice], mounts: &MountTable) -> Vec<Place> {
 }
 
 /// One parsed `lsblk --pairs` row.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RawNode {
     name: String,
@@ -121,6 +124,7 @@ struct RawNode {
 
 /// Parse `lsblk -P -o NAME,PATH,RM,TRAN,LABEL,FSTYPE,MOUNTPOINTS,PKNAME`
 /// output into mounted device places.
+#[cfg(test)]
 #[must_use]
 pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
     let nodes: Vec<RawNode> = text.lines().filter_map(parse_line).collect();
@@ -179,6 +183,7 @@ fn is_virtual_device(name: &str) -> bool {
 }
 
 /// The effective removable and USB flags, inherited through PKNAME.
+#[cfg(test)]
 fn inherited_flags(node: &RawNode, parents: &BTreeMap<&str, &RawNode>) -> (bool, bool) {
     let mut removable = node.rm;
     let mut usb = node.tran.eq_ignore_ascii_case("usb");
@@ -199,6 +204,7 @@ fn inherited_flags(node: &RawNode, parents: &BTreeMap<&str, &RawNode>) -> (bool,
 }
 
 /// Parse one pairs line into a raw node, skipping malformed lines.
+#[cfg(test)]
 fn parse_line(line: &str) -> Option<RawNode> {
     let fields = parse_pairs(line)?;
     let mut node = RawNode::default();
@@ -219,6 +225,7 @@ fn parse_line(line: &str) -> Option<RawNode> {
 }
 
 /// Split one MOUNTPOINTS value, rejoining segments of paths with spaces.
+#[cfg(test)]
 fn split_mountpoints(value: &str) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     for segment in value.split(' ') {
@@ -236,6 +243,7 @@ fn split_mountpoints(value: &str) -> Vec<String> {
 }
 
 /// Parse `KEY="value"` pairs with lsblk's backslash escapes.
+#[cfg(test)]
 fn parse_pairs(line: &str) -> Option<Vec<(String, String)>> {
     let mut fields = Vec::new();
     let mut chars = line.chars().peekable();

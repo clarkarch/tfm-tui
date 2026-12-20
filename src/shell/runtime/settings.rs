@@ -58,8 +58,9 @@ impl ShellRuntime {
         self.sync_file_area(cx.app());
         self.sync_menu();
         let writer = self.writer.as_ref().map(Arc::clone);
-        self.save.submit_reset(writer);
-        self.push_success(cx.app(), "Settings reset to their defaults.");
+        // The success toast waits for the write: pushing it here would claim a
+        // reset that a failed save never made durable.
+        self.reset_save = Some(self.save.submit_reset(writer));
     }
 
     pub(super) fn show_notice(&mut self, app: &App, message: String) {
@@ -130,7 +131,7 @@ impl ShellRuntime {
                 let resolved = self.published_theme;
                 self.publish_theme(cx, &resolved);
             }
-            ConfigChange::IconStyle(_) | ConfigChange::IconMode(_) => {
+            ConfigChange::IconStyle(_) | ConfigChange::IconTransparency(_) | ConfigChange::IconMode(_) => {
                 self.icon_runtime.invalidate();
                 self.refresh_thumbnail_policy(cx.app());
                 self.repaint_icon_surfaces(cx.app());
@@ -406,17 +407,21 @@ impl ShellRuntime {
         if self.config_file_signature == Some(signature) {
             return;
         }
-        self.config_file_signature = Some(signature);
         match crate::config::loader::load_selected(&location) {
             Ok(loaded) => {
+                self.config_file_signature = Some(signature);
                 self.config_watch_error = false;
                 if self.config_signature.as_ref() == Some(&loaded.config) {
                     return;
                 }
-                self.config_signature = Some(loaded.config.clone());
+                // The reload diffs against the config loaded last, so the new
+                // one becomes the baseline only after it has been applied.
                 self.reload_config(cx, &loaded.config);
+                self.config_signature = Some(loaded.config);
             }
             Err(error) => {
+                // Keep the old file signature: a transient read or parse error
+                // must not suppress the retry on the next poll.
                 if !self.config_watch_error {
                     self.config_watch_error = true;
                     let text = format!("Couldn't load the settings: {}.", super::notify_ops::ended(&error.to_string()));

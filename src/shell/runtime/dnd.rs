@@ -29,14 +29,8 @@ use crate::dnd::{DndEvent, FetchEvent, IncomingEvent, Op, Target, protocol, remo
 use crate::fs::location::Location;
 use crate::sys;
 use opentui::prelude::{App, Cx};
-use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// The largest served file; a longer one answers `EFBIG`.
-const SERVE_MAX: usize = 256 * 1024 * 1024;
 
 /// Route one complete terminal OSC 72 reply.
 pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
@@ -96,6 +90,7 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
         protocol::MetaKind::End => {
             let canceled = meta.y == Some(1);
             runtime.dnd.log(&format!("terminal end canceled={canceled}"));
+            super::dnd_remote::cancel_serve(runtime);
             feed(runtime, app, DndEvent::End { canceled });
         }
         protocol::MetaKind::DragEvent => {
@@ -104,12 +99,17 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
         kind if meta.is_hover() => incoming_hover(runtime, app, &meta, payload, kind),
         protocol::MetaKind::Request => incoming_data(runtime, app, &meta, payload),
         protocol::MetaKind::Continue => {
-            let bytes = decode_chunk(runtime, payload);
-            feed(
-                runtime,
-                app,
-                DndEvent::Incoming(IncomingEvent::Continue { remote: meta.pixel_x == Some(1), more: meta.more, bytes }),
-            );
+            if let Some(bytes) = chunk_or_cancel(runtime, app, payload) {
+                feed(
+                    runtime,
+                    app,
+                    DndEvent::Incoming(IncomingEvent::Continue {
+                        remote: meta.pixel_x == Some(1),
+                        more: meta.more,
+                        bytes,
+                    }),
+                );
+            }
         }
         protocol::MetaKind::Report => incoming_report(runtime, app, &meta, payload),
         protocol::MetaKind::Error => {
@@ -142,9 +142,7 @@ fn incoming_hover(
 ) {
     if runtime.dnd.session_payload().is_some() {
         let point = cell(meta);
-        runtime.dnd_hover_crumb = point
-            .and_then(|(column, row)| runtime.active_pane_mut().top_bar.droppable_crumb(column, row))
-            .map(|(index, _)| index);
+        runtime.dnd_hover_crumb = point.and_then(|(column, row)| runtime.crumb_hover(column, row));
         let target = point.and_then(|(column, row)| runtime.drop_target(column, row));
         self_hover(runtime, app, target, point);
         match point {
@@ -197,7 +195,9 @@ pub(super) fn self_hover(runtime: &mut ShellRuntime, app: &App, target: Option<T
 
 /// One incoming data frame, or one fetch response while a fetch is live.
 fn incoming_data(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
-    let bytes = decode_chunk(runtime, payload);
+    let Some(bytes) = chunk_or_cancel(runtime, app, payload) else {
+        return;
+    };
     if runtime.dnd.incoming().is_fetching() {
         let keys = fetch_keys(meta);
         if bytes.is_empty() && !meta.more {
@@ -270,18 +270,32 @@ fn departing(meta: &protocol::Meta) -> bool {
     meta.x == Some(-1) && meta.y == Some(-1)
 }
 
-/// One base64 chunk, logged and dropped when it does not decode.
-fn decode_chunk(runtime: &mut ShellRuntime, payload: &[u8]) -> Vec<u8> {
+/// One base64 chunk, or the reason it did not decode.
+fn decode_chunk(payload: &[u8]) -> Result<Vec<u8>, String> {
     use base64::Engine;
-    let Some(text) = std::str::from_utf8(payload).ok() else {
-        runtime.dnd.log("chunk is not utf8");
-        return Vec::new();
-    };
-    match base64::engine::general_purpose::STANDARD_NO_PAD.decode(text.trim_end_matches('=')) {
-        Ok(bytes) => bytes,
+    let text = std::str::from_utf8(payload).map_err(|error| error.to_string())?;
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(text.trim_end_matches('='))
+        .map_err(|error| error.to_string())
+}
+
+/// One decoded chunk, or `None` after cancelling the drop it belongs to.
+///
+/// A frame that does not decode is not data: feeding an empty chunk would read
+/// as the end of the payload and finish a truncated drop as success. A live
+/// fetch aborts; an incoming reception is told to cancel.
+fn chunk_or_cancel(runtime: &mut ShellRuntime, app: &App, payload: &[u8]) -> Option<Vec<u8>> {
+    match decode_chunk(payload) {
+        Ok(bytes) => Some(bytes),
         Err(error) => {
             runtime.dnd.log(&format!("chunk did not decode: {error}"));
-            Vec::new()
+            if runtime.dnd.incoming().is_fetching() {
+                feed(runtime, app, DndEvent::Fetch(remote::Event::Abort));
+            } else {
+                write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+                feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
+            }
+            None
         }
     }
 }
@@ -295,6 +309,7 @@ pub(super) fn timer(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, token: u64) {
 
 /// Disable the protocol and stop any live session before the app ends.
 pub(super) fn shutdown(runtime: &mut ShellRuntime, app: &App) {
+    super::dnd_remote::cancel_serve(runtime);
     for frame in protocol::disable_frames() {
         write_frame(runtime, app, &frame, "disable");
     }
@@ -328,7 +343,7 @@ pub(super) fn serve(runtime: &mut ShellRuntime, app: &App, index: u32) {
     let path = item.path.clone();
     let meta = format!("t=k:x={}", index.saturating_add(1));
     runtime.dnd.log(&format!("serve {index} {}", path.display()));
-    serve_path(runtime, app, &path, &meta, "serve");
+    super::dnd_remote::serve_path(runtime, app, &path, &meta, "serve");
 }
 
 /// Route one finished self-drop to its target.
@@ -529,108 +544,6 @@ fn target_label(target: &Target) -> &str {
     }
 }
 
-/// Classify one path and serve it, or answer its errno name.
-fn serve_path(runtime: &mut ShellRuntime, app: &App, path: &Path, meta: &str, label: &str) {
-    match sys::stat::lstat(path) {
-        Ok(stat) if sys::stat::is_symlink(&stat) => match sys::dir::readlinkat(&rustix::fs::CWD, path) {
-            Ok(target) => {
-                serve_bytes(runtime, app, &format!("{meta}:X=1"), &target.into_bytes(), &format!("{label} symlink"));
-            }
-            Err(error) => serve_failure(runtime, app, error, label),
-        },
-        Ok(stat) if sys::stat::is_dir(&stat) => serve_dir(runtime, app, path.to_path_buf(), meta, label),
-        Ok(stat) if sys::stat::is_file(&stat) => match sys::file::open_read(path) {
-            Ok(fd) => match sys::file::read_capped(&fd, SERVE_MAX) {
-                Ok(read) if read.truncated => {
-                    runtime.dnd.log(&format!("{label} too large"));
-                    write_frame(runtime, app, &protocol::serve_error("EFBIG"), &format!("{label} EFBIG"));
-                }
-                Ok(read) => serve_bytes(runtime, app, meta, &read.bytes, &format!("{label} file")),
-                Err(error) => serve_failure(runtime, app, error, label),
-            },
-            Err(error) => serve_failure(runtime, app, error, label),
-        },
-        Ok(_) => {
-            runtime.dnd.log(&format!("{label} is neither file nor directory"));
-            write_frame(runtime, app, &protocol::serve_error("EIO"), &format!("{label} EIO"));
-        }
-        Err(error) => serve_failure(runtime, app, error, label),
-    }
-}
-
-/// Serve one directory breadth-first, with fresh handles from two upward.
-fn serve_dir(runtime: &mut ShellRuntime, app: &App, root: PathBuf, meta: &str, label: &str) {
-    let mut queue: VecDeque<(PathBuf, String, u32)> = VecDeque::new();
-    queue.push_back((root, meta.to_owned(), 2));
-    let mut next = 3_u32;
-    let mut buffer = Vec::new();
-    while let Some((directory, meta, handle)) = queue.pop_front() {
-        let fd = match sys::dir::open_dir(&directory) {
-            Ok(fd) => fd,
-            Err(error) => {
-                serve_failure(runtime, app, error, label);
-                return;
-            }
-        };
-        let mut names = Vec::new();
-        if let Err(error) = sys::dir::read_names(&fd, &mut buffer, &mut names) {
-            serve_failure(runtime, app, error, label);
-            return;
-        }
-        let mut children: Vec<(OsString, PathBuf, Kind)> = Vec::with_capacity(names.len());
-        for entry in &names {
-            let name = OsStr::from_bytes(entry.name().as_bytes()).to_os_string();
-            let child = directory.join(&name);
-            let kind = match sys::stat::lstat(&child) {
-                Ok(stat) if sys::stat::is_symlink(&stat) => Kind::Path,
-                Ok(stat) if sys::stat::is_dir(&stat) => Kind::Directory,
-                Ok(stat) if sys::stat::is_file(&stat) => Kind::Path,
-                Ok(_) | Err(_) => continue,
-            };
-            children.push((name, child, kind));
-        }
-        let mut joined = Vec::new();
-        for (index, (name, _, _)) in children.iter().enumerate() {
-            if index > 0 {
-                joined.push(b'\0');
-            }
-            joined.extend_from_slice(name.as_bytes());
-        }
-        serve_bytes(runtime, app, &format!("{meta}:X={handle}"), &joined, &format!("{label} dir"));
-        for (index, (_, child, kind)) in children.into_iter().enumerate() {
-            let child_meta = format!("{meta}:Y={handle}:y={}", index.saturating_add(1));
-            match kind {
-                Kind::Directory => {
-                    queue.push_back((child, child_meta, next));
-                    next = next.saturating_add(1);
-                }
-                Kind::Path => serve_path(runtime, app, &child, &child_meta, label),
-            }
-        }
-    }
-}
-
-/// What one served child is: a queued directory or a directly served path.
-#[derive(Clone, Copy)]
-enum Kind {
-    Directory,
-    Path,
-}
-
-/// Write every frame one payload produces, logging each.
-fn serve_bytes(runtime: &mut ShellRuntime, app: &App, meta: &str, bytes: &[u8], label: &str) {
-    for (index, frame) in protocol::serve_data(meta, bytes).into_iter().enumerate() {
-        write_frame(runtime, app, &frame, &format!("{label} frame {}", index.saturating_add(1)));
-    }
-}
-
-/// Answer one failed serve with its errno name.
-fn serve_failure(runtime: &mut ShellRuntime, app: &App, error: rustix::io::Errno, label: &str) {
-    let name = errno_name(error);
-    runtime.dnd.log(&format!("{label} failed {name}"));
-    write_frame(runtime, app, &protocol::serve_error(name), &format!("{label} {name}"));
-}
-
 /// Write one frame and log its label.
 pub(super) fn write_frame(runtime: &mut ShellRuntime, app: &App, frame: &[u8], label: &str) {
     emit(&mut runtime.dnd, app, frame, label);
@@ -669,32 +582,16 @@ fn frame_label(frame: &[u8]) -> &'static str {
     }
 }
 
-/// The POSIX name of one errno.
-fn errno_name(error: rustix::io::Errno) -> &'static str {
-    use rustix::io::Errno;
-    if error == Errno::NOENT {
-        "ENOENT"
-    } else if error == Errno::ACCESS {
-        "EACCES"
-    } else if error == Errno::PERM {
-        "EPERM"
-    } else if error == Errno::NOTDIR {
-        "ENOTDIR"
-    } else if error == Errno::ISDIR {
-        "EISDIR"
-    } else if error == Errno::LOOP {
-        "ELOOP"
-    } else if error == Errno::NAMETOOLONG {
-        "ENAMETOOLONG"
-    } else if error == Errno::MFILE {
-        "EMFILE"
-    } else if error == Errno::NFILE {
-        "ENFILE"
-    } else if error == Errno::NOMEM {
-        "ENOMEM"
-    } else if error == Errno::FBIG {
-        "EFBIG"
-    } else {
-        "EIO"
+#[cfg(test)]
+mod tests {
+    use super::decode_chunk;
+
+    #[test]
+    fn a_base64_chunk_decodes_or_names_its_error() {
+        assert_eq!(decode_chunk(b"YWJj"), Ok(b"abc".to_vec()));
+        assert_eq!(decode_chunk(b"YWJj=="), Ok(b"abc".to_vec()), "padding is trimmed first");
+        assert_eq!(decode_chunk(b""), Ok(Vec::new()), "the empty terminator is valid");
+        assert!(decode_chunk(b"!!").is_err(), "an invalid alphabet is an error, not empty data");
+        assert!(decode_chunk(&[0xff]).is_err(), "non UTF-8 is an error");
     }
 }

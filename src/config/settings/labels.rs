@@ -49,10 +49,16 @@ pub(crate) fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-pub(super) fn next_index(current: usize, length: usize, direction: SettingDirection) -> usize {
+/// Step one choice index, wrapping at both ends.
+///
+/// Returns `None` for an empty choice list, so a caller cannot index into it.
+pub(super) fn next_index(current: usize, length: usize, direction: SettingDirection) -> Option<usize> {
+    if length == 0 {
+        return None;
+    }
     match direction {
-        SettingDirection::Previous => current.checked_sub(1).unwrap_or(length - 1),
-        SettingDirection::Next => (current + 1) % length,
+        SettingDirection::Previous => Some(current.checked_sub(1).unwrap_or(length - 1)),
+        SettingDirection::Next => Some((current + 1) % length),
     }
 }
 
@@ -70,5 +76,24 @@ pub(super) fn mode_label(mode: ThemeMode) -> String {
         ThemeMode::Dark => "Dark".to_owned(),
         ThemeMode::Light => "Light".to_owned(),
         ThemeMode::System => "System".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_index;
+    use crate::config::settings::SettingDirection;
+
+    #[test]
+    fn an_empty_choice_list_has_no_next_index() {
+        assert_eq!(next_index(0, 0, SettingDirection::Next), None);
+        assert_eq!(next_index(0, 0, SettingDirection::Previous), None);
+    }
+
+    #[test]
+    fn stepping_wraps_at_both_ends() {
+        assert_eq!(next_index(2, 3, SettingDirection::Next), Some(0));
+        assert_eq!(next_index(0, 3, SettingDirection::Previous), Some(2));
+        assert_eq!(next_index(1, 3, SettingDirection::Next), Some(2));
     }
 }

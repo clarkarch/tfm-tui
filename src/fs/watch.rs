@@ -92,8 +92,10 @@ impl Ignored {
     /// Whether `directory/name` is one of the ignored sinks.
     #[must_use]
     pub fn is_ignored(&self, directory: &Path, name: &OsStr) -> bool {
-        let path = directory.join(name);
-        self.paths.contains(&path)
+        // Compare components instead of joining: one watch poll asks this for
+        // every event, and the join allocated a path each time.
+        !self.paths.is_empty()
+            && self.paths.iter().any(|path| path.file_name() == Some(name) && path.parent() == Some(directory))
     }
 }
 
@@ -156,6 +158,16 @@ impl ChangeSet {
     /// Drops every mark after they were applied or the watch was disarmed.
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Folds another set in with the same strength rules as one event stream.
+    pub fn merge(&mut self, other: Self) {
+        if self.pending == Some(RefreshKind::Full) || other.pending == Some(RefreshKind::Full) {
+            self.pending = Some(RefreshKind::Full);
+        } else if self.pending.is_some() || other.pending.is_some() {
+            self.pending = Some(RefreshKind::Stats);
+        }
+        self.invalidated |= other.invalidated;
     }
 }
 
@@ -259,5 +271,23 @@ mod tests {
         assert!(!changes.is_empty());
         changes.reset();
         assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn a_carried_set_merges_by_strength() {
+        let mut carried = ChangeSet::default();
+        assert!(carried.observe(EventKind::Metadata));
+        let mut later = ChangeSet::default();
+        assert!(later.observe(EventKind::Structural));
+        carried.merge(later);
+        assert_eq!(carried.pending(), Some(RefreshKind::Full), "a full mark subsumes a stats one");
+
+        let mut carried = ChangeSet::default();
+        assert!(carried.observe(EventKind::Metadata));
+        let mut later = ChangeSet::default();
+        assert!(later.observe(EventKind::Invalidated));
+        carried.merge(later);
+        assert_eq!(carried.pending(), Some(RefreshKind::Stats));
+        assert!(carried.is_invalidated(), "an invalidation survives the merge");
     }
 }

@@ -31,13 +31,8 @@ impl ShellState {
         let return_to = self.capture_suspend_return();
         // The overlay that owned the screen must hide itself; the inline editor
         // supersedes it and would otherwise leave its panel painted behind.
-        let mut effects = match &self.mode {
-            ShellMode::Menu { .. } => vec![ShellEffect::MenuChanged],
-            ShellMode::ContextMenu { .. } => vec![ShellEffect::ContextMenuClosed],
-            ShellMode::Dialog { .. } => vec![ShellEffect::DialogClosed],
-            ShellMode::Toolbar { .. } => vec![ShellEffect::ToolbarChanged],
-            ShellMode::Workspace { .. } | ShellMode::Terminal { .. } | ShellMode::InlineEdit { .. } => Vec::new(),
-        };
+        let mut effects: Vec<ShellEffect> =
+            self.superseded_effect(super::workspace::Layer::InlineEdit).into_iter().collect();
         self.mode = ShellMode::InlineEdit { return_to, edit, path };
         effects.push(ShellEffect::InlineEditChanged);
         effects.push(ShellEffect::Focus(FocusTarget::InlineEdit));
@@ -51,8 +46,9 @@ impl ShellState {
         let ShellMode::InlineEdit { edit, .. } = &mut self.mode else {
             return Vec::new();
         };
+        let before = edit.clone();
         action(edit);
-        vec![ShellEffect::InlineEditChanged]
+        if *edit == before { Vec::new() } else { vec![ShellEffect::InlineEditChanged] }
     }
 
     pub(super) fn submit_inline(&mut self) -> Vec<ShellEffect> {
@@ -88,9 +84,7 @@ impl ShellState {
         };
         let placeholder = edit.cancel();
         let return_to = return_to.clone();
-        let edit = edit.clone();
         let focus = self.apply_restore(return_to);
-        let _ = edit;
         let mut effects = Vec::new();
         if let Some(placeholder) = placeholder {
             effects.push(ShellEffect::InlineCancelled { placeholder });

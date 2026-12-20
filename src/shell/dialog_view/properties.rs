@@ -8,6 +8,7 @@ use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::shell::theme_adapter;
+use crate::text::truncate_chars as truncate;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{
     Alignment, App, AppProxy, Color as OpenColor, Container, Justify, Length, MousePointer, Text, View, Widget,
@@ -32,14 +33,6 @@ pub(crate) struct PropertiesBody {
     rows: View,
     perm_panel: View,
     signature: Vec<String>,
-}
-
-fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() > width {
-        format!("{}…", text.chars().take(width.saturating_sub(1)).collect::<String>())
-    } else {
-        text.to_owned()
-    }
 }
 
 /// The rows the body will paint, for the panel height.
@@ -129,9 +122,7 @@ impl PropertiesBody {
     ) {
         let multi = properties.target().multi();
         let (title, role) = match (multi, properties.target().single()) {
-            (Some(paths), _) => {
-                (format!("{} item{} selected", paths.len(), if paths.len() == 1 { "" } else { "s" }), "select-all")
-            }
+            (Some(paths), _) => (format!("{} selected", crate::text::plural(paths.len(), "item")), "select-all"),
             (None, Some(path)) => {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), path_display::encode);
                 (truncate(&name, 44), if properties.target_is_dir() { "folder" } else { "generic-file" })
@@ -157,7 +148,12 @@ impl PropertiesBody {
         let size_text = if multi.is_some() {
             match properties.size() {
                 Some(stats) => {
-                    format!("{} · {} files · {} folders", props::format_bytes(stats.bytes), stats.files, stats.folders)
+                    format!(
+                        "{} · {} files · {} folders",
+                        crate::text::human_size(stats.bytes),
+                        stats.files,
+                        stats.folders
+                    )
                 }
                 None if properties.capped() => "200k+ items · too large to scan".to_owned(),
                 None => "Finding size…".to_owned(),
@@ -170,17 +166,17 @@ impl PropertiesBody {
                     Some(stats) if properties.target_is_dir() => {
                         format!(
                             "{} · {} files · {} folders",
-                            props::format_bytes(stats.bytes),
+                            crate::text::human_size(stats.bytes),
                             stats.files,
                             stats.folders
                         )
                     }
-                    Some(stats) => format!("{} ({} bytes)", props::format_bytes(stats.bytes), stats.bytes),
+                    Some(stats) => format!("{} ({} bytes)", crate::text::human_size(stats.bytes), stats.bytes),
                     None if properties.capped() => "200k+ items · too large to scan".to_owned(),
                     None if properties.target_is_dir() => "Finding size…".to_owned(),
                     None => properties.facts().map_or_else(
                         || "—".to_owned(),
-                        |facts| format!("{} ({} bytes)", props::format_bytes(facts.size), facts.size),
+                        |facts| format!("{} ({} bytes)", crate::text::human_size(facts.size), facts.size),
                     ),
                 },
             }

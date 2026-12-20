@@ -154,11 +154,10 @@ fn cell_on_anchor_row(app: &TestApp, anchor: &str, needle: &str) -> (u16, u16) {
 fn build(app: &TestApp, tree: &Tree) -> tfm::shell::ShellHandle {
     support::no_open();
     let loaded = tree.loaded();
-    let handle = tfm::shell::build_with_loaded_config_and_places(
+    let handle = tfm::shell::build(
         app,
         &Target { directory: tree.0.clone(), selected: None, explicit: true },
-        &loaded,
-        Some(tree.places()),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
     );
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txt")));
     handle

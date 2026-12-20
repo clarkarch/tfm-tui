@@ -100,7 +100,10 @@ impl ShellRuntime {
         };
         match dialog.escape() {
             crate::shell::dialog::EscapeOutcome::PopupClosed => self.replace_dialog(cx, dialog),
-            crate::shell::dialog::EscapeOutcome::Closed => self.close_dialog(cx),
+            crate::shell::dialog::EscapeOutcome::Closed => {
+                self.state.clear_pending_insert();
+                self.close_dialog(cx);
+            }
         }
     }
 
@@ -294,7 +297,10 @@ impl ShellRuntime {
                     self.apply_effect(cx.app(), effect);
                 }
             }
-            _ => self.close_dialog(cx),
+            _ => {
+                self.state.clear_pending_insert();
+                self.close_dialog(cx);
+            }
         }
     }
 
@@ -356,10 +362,7 @@ impl ShellRuntime {
                 let effects =
                     self.state.apply_config_change(crate::config::writer::ConfigChange::ContextMenuDocument(document));
                 self.apply_shell_effects(cx, effects);
-                self.push_info(
-                    cx.app(),
-                    &format!("Menus reset; removed {count} command{}.", if count == 1 { "" } else { "s" }),
-                );
+                self.push_info(cx.app(), &format!("Menus reset; removed {}.", crate::text::plural(count, "command")));
             }
         }
     }
@@ -393,6 +396,15 @@ impl ShellRuntime {
             editor.test = Some(output);
         }
         self.replace_dialog(cx, dialog);
+    }
+
+    /// Opens the command editor for one command id.
+    ///
+    /// The dispatch and effect paths both resolve the id against the live
+    /// context document here, so they can never drift.
+    pub(super) fn open_command_editor_by_id(&mut self, app: &App, id: Option<crate::config::CustomCommandId>) {
+        let command = id.and_then(|id| self.state.context_settings().command(id).cloned());
+        self.open_command_editor(app, command);
     }
 
     /// Opens the command editor.

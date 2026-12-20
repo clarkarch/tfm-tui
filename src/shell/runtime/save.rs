@@ -290,7 +290,12 @@ impl SaveState {
         let pool = if let Some(pool) = &self.pool {
             Arc::clone(pool)
         } else {
-            let pool = Arc::new(WorkPool::new(1, processor));
+            let Ok(pool) = WorkPool::try_new(1, processor) else {
+                self.phase = SavePhase::Idle;
+                self.last_error = Some("couldn't start the save worker".to_owned());
+                return;
+            };
+            let pool = Arc::new(pool);
             self.pool = Some(Arc::clone(&pool));
             pool
         };
@@ -433,9 +438,15 @@ impl SaveState {
             self.phase = SavePhase::Idle;
             return;
         }
-        let mut pool = match self.pool.take() {
-            Some(pool) => pool,
-            None => Arc::new(WorkPool::new(1, Arc::clone(&self.processor))),
+        let mut pool = if let Some(pool) = self.pool.take() {
+            pool
+        } else {
+            let Ok(pool) = WorkPool::try_new(1, Arc::clone(&self.processor)) else {
+                self.phase = SavePhase::Idle;
+                self.last_error = Some("couldn't start the save worker".to_owned());
+                return;
+            };
+            Arc::new(pool)
         };
         if self.pending.iter().any(|entry| entry.needs_job) {
             self.enqueue_pending(&pool);

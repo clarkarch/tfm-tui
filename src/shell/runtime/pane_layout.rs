@@ -10,8 +10,8 @@
 //! - The layout is the only source of the active side.
 //! - A first enable seeds the second pane from the active one with a fresh
 //!   history; a later enable keeps wherever the user left it.
-//! - Closing the split while the second pane is active swaps the two pane
-//!   states so the visible pane is the one that had focus.
+//! - Closing the split while the second pane is the resolved active one swaps
+//!   the two pane states so the visible pane is the one that had focus.
 
 use super::ShellRuntime;
 use crate::panes::layout::{LayoutEffect, LayoutEvent, PaneSide};
@@ -25,10 +25,27 @@ impl ShellRuntime {
     /// the ordinary `Activate` transition, run the existing active-based body,
     /// then leave again for an asynchronous result. A pointer event passes
     /// `restore = false`, because the click itself makes that pane active. A
-    /// hidden second pane is never entered: its watch is disarmed and the next
-    /// show resyncs it.
+    /// hidden second pane still owns timers and settles: the body runs with the
+    /// split temporarily resolved while the stored shape is put back afterwards.
     pub(super) fn in_pane(&mut self, app: &App, side: PaneSide, restore: bool, run: impl FnOnce(&mut Self)) {
         if side == PaneSide::Second && !self.layout.split_visible() {
+            if !self.layout.is_split() {
+                return;
+            }
+            // A hidden pane still owns its timers, and their settles must run
+            // against it or its in-flight counters stay stuck. Give the body
+            // that pane's context by temporarily letting the split resolve,
+            // then put the viewport fact and the stored side back.
+            let stored = self.layout.stored_active();
+            self.layout.transition(LayoutEvent::Viewport { wide_enough: true });
+            if self.layout.resolved_active() != side {
+                self.layout.transition(LayoutEvent::Activate(side));
+            }
+            run(self);
+            self.layout.transition(LayoutEvent::Activate(stored));
+            self.layout.transition(LayoutEvent::Viewport { wide_enough: false });
+            self.pane_stops_gate.sync(self.layout.stops());
+            self.present_active(app);
             return;
         }
         let previous = self.layout.resolved_active();
@@ -105,6 +122,15 @@ impl ShellRuntime {
             LayoutEffect::SwapForSingle => {
                 self.panes.swap(0, 1);
                 self.view.swap_file_areas();
+                // The widget instances travelled with the swapped pane state,
+                // so every side-bound closure must follow the new slot index.
+                for side in [PaneSide::First, PaneSide::Second] {
+                    let pane = self.pane_mut(side);
+                    pane.grid.rebind_side(side);
+                    pane.list.rebind_side(side);
+                    pane.tab_strip.rebind_side(side);
+                    pane.watch.rebind_side(side);
+                }
             }
             LayoutEffect::None | LayoutEffect::Changed | LayoutEffect::FocusRepaired => {}
         }
@@ -127,5 +153,77 @@ impl ShellRuntime {
             self.apply_effect(app, ShellEffect::ActivatePane(restore));
         }
         self.present_active(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{TempTree, thumbnail_runtime};
+    use crate::fs::location::Location;
+    use crate::panes::layout::{LayoutEvent, PaneSide};
+    use crate::shell::state::ShellEffect;
+    use opentui::prelude::Widget;
+    use opentui::testing::TestApp;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[test]
+    fn closing_the_split_rebinds_the_surviving_pane_widgets() {
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        std::fs::write(sub.join("inside.txt"), b"x").expect("the inner file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(sub.clone()), None);
+        });
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+
+        // Closing the split while the right pane is active swaps the states:
+        // the right pane's widgets now paint on the left.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::First).tabs.browser().location().as_path(),
+            Some(sub.as_path()),
+            "the focused pane survives the swap"
+        );
+
+        let seen = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::FilePress { side, .. } = event {
+                sink.set(Some(*side));
+            }
+        });
+        let _ = app.render();
+        let rect = runtime.borrow().pane(PaneSide::First).grid.widget().rect();
+        let column = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(2);
+        let row = crate::shell::layout::screen_cell(rect.screen_y).saturating_add(1);
+        app.click(column, row);
+
+        assert_eq!(seen.get(), Some(PaneSide::First), "the swapped row reports its new side");
+    }
+
+    #[test]
+    fn a_hidden_panes_settle_runs_in_its_own_context() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        // Narrow the viewport: the split is stored but the second pane is hidden.
+        runtime.borrow_mut().layout.transition(LayoutEvent::Viewport { wide_enough: false });
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.active_pane_mut().hovered = Some(7);
+        });
+
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).hovered, Some(7), "the settle reached its pane");
+        assert_eq!(runtime.borrow().pane(PaneSide::First).hovered, None, "it did not leak into the visible pane");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "the viewport fact is restored");
     }
 }

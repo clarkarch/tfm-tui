@@ -302,7 +302,7 @@ impl Dialog {
             DialogKind::Confirm { title, .. } => title.clone(),
             DialogKind::Conflict { .. } => "Replace this item?".to_owned(),
             DialogKind::BulkRename { paths, .. } => {
-                format!("Rename {} item{}", paths.len(), if paths.len() == 1 { "" } else { "s" })
+                format!("Rename {}", crate::text::plural(paths.len(), "item"))
             }
             DialogKind::Command(editor) => if editor.existing { "Edit command" } else { "New command" }.to_owned(),
             DialogKind::Picker(_) => "Open With".to_owned(),
@@ -311,7 +311,7 @@ impl Dialog {
             DialogKind::Properties(properties) => match properties.target() {
                 crate::shell::properties::PropsTarget::Single(_) => "Properties".to_owned(),
                 crate::shell::properties::PropsTarget::Multi(paths) => {
-                    format!("{} item{} selected", paths.len(), if paths.len() == 1 { "" } else { "s" })
+                    format!("{} selected", crate::text::plural(paths.len(), "item"))
                 }
             },
         }

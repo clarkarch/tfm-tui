@@ -31,6 +31,7 @@ pub mod syntax;
 
 use crate::config::preview::InfoMode;
 use crate::fs::filetype;
+use crate::fs::name::extension_key;
 use rustix::fs::Stat;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -172,12 +173,6 @@ pub enum PreviewContent {
 }
 
 impl PreviewContent {
-    /// Whether this answer is an image handoff.
-    #[must_use]
-    pub const fn is_image(&self) -> bool {
-        matches!(self, Self::Image)
-    }
-
     /// The one honest line a message state shows, if this answer is not a body.
     #[must_use]
     pub fn message(&self) -> Option<&str> {
@@ -213,7 +208,7 @@ pub enum MediaKind {
 /// The media kind one path names by extension, if any.
 #[must_use]
 pub fn media_kind(path: &Path) -> Option<MediaKind> {
-    let extension = thumbs_extension(path)?;
+    let extension = extension_key(path)?;
     crate::thumbs::ThumbnailKind::for_extension(&extension)?;
     match filetype::mime_category(&extension)? {
         "video/*" => Some(MediaKind::Video),
@@ -221,15 +216,10 @@ pub fn media_kind(path: &Path) -> Option<MediaKind> {
     }
 }
 
-/// The lowercase extension of one path.
-fn thumbs_extension(path: &Path) -> Option<String> {
-    path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase())
-}
-
 /// Whether one path is a Markdown document, by extension only.
 #[must_use]
 pub fn is_markdown(path: &Path) -> bool {
-    matches!(thumbs_extension(path).as_deref(), Some("md" | "markdown" | "mdx"))
+    matches!(extension_key(path).as_deref(), Some("md" | "markdown" | "mdx"))
 }
 
 /// Whether one path is likely text, so it deserves a text read.
@@ -241,7 +231,7 @@ pub fn is_text_like(path: &Path) -> bool {
     if is_markdown(path) {
         return true;
     }
-    let Some(extension) = thumbs_extension(path) else {
+    let Some(extension) = extension_key(path) else {
         return true;
     };
     !matches!(
@@ -306,7 +296,7 @@ pub fn kind_label(path: &Path, folder: bool) -> &'static str {
     if media_kind(path).is_some() {
         return "Media";
     }
-    match thumbs_extension(path).as_deref().and_then(filetype::mime_category) {
+    match extension_key(path).as_deref().and_then(filetype::mime_category) {
         Some("code") => "Code",
         Some("document") => "Document",
         Some("image/*") => "Image",

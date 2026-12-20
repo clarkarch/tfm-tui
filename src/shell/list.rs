@@ -20,26 +20,8 @@ pub(crate) fn format_size(entry: &Entry) -> String {
         return String::new();
     }
     match entry.size {
-        Some(bytes) => human_bytes(bytes),
+        Some(bytes) => crate::text::human_size(bytes),
         None => String::new(),
-    }
-}
-
-/// Human-readable byte size with binary units and one decimal place.
-pub(crate) fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes;
-    let mut unit = 0;
-    let mut tenths = 0;
-    while value >= 1024 && unit + 1 < UNITS.len() {
-        tenths = (value % 1024) * 10 / 1024;
-        value /= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{value} B")
-    } else {
-        format!("{value}.{tenths} {}", UNITS.get(unit).copied().unwrap_or("B"))
     }
 }
 
@@ -65,7 +47,7 @@ pub(crate) fn format_modified(modified: Option<SystemTime>, now: SystemTime) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_modified, format_size, human_bytes};
+    use super::{format_modified, format_size};
     use crate::fs::listing::{Entry, EntryAccess, EntryKind};
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -88,16 +70,6 @@ mod tests {
         assert_eq!(format_size(&entry(EntryKind::Directory, Some(4096))), "", "folders show no size");
         assert_eq!(format_size(&entry(EntryKind::File, Some(2_048))), "2.0 KiB");
         assert_eq!(format_size(&entry(EntryKind::File, None)), "");
-    }
-
-    #[test]
-    fn byte_sizes_use_binary_units_with_one_decimal() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(999), "999 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1536), "1.5 KiB");
-        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
     }
 
     #[test]

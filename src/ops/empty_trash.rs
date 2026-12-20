@@ -13,17 +13,31 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
+/// Entries one directory page carries.
+const PAGE: usize = 256;
+
 pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &EmptyTrashJob) -> Result<(), Fault> {
     let mut removed = 0_u64;
     let mut first_error: Option<String> = None;
     for root in &job.roots {
         controls.checkpoint()?;
-        let _ = root.ensure();
-        let Ok(files) = dir::open_dir(&root.files) else {
+        if let Err(error) = root.ensure() {
+            first_error.get_or_insert_with(|| format!("{}: {error}", root.files.display()));
             continue;
+        }
+        let files = match dir::open_dir(&root.files) {
+            Ok(files) => files,
+            Err(error) => {
+                first_error.get_or_insert_with(|| format!("{}: {error}", root.files.display()));
+                continue;
+            }
         };
-        let Ok(info) = dir::open_dir(&root.info) else {
-            continue;
+        let info = match dir::open_dir(&root.info) {
+            Ok(info) => info,
+            Err(error) => {
+                first_error.get_or_insert_with(|| format!("{}: {error}", root.info.display()));
+                continue;
+            }
         };
         let mut survivors = Vec::new();
         match empty_files(&files, controls, sink, job.id, &mut removed, &mut first_error, &mut survivors) {
@@ -51,26 +65,33 @@ fn empty_files(
     first_error: &mut Option<String>,
     survivors: &mut Vec<std::ffi::OsString>,
 ) -> Result<(), Fault> {
-    let mut buffer = Vec::new();
-    let mut names = Vec::new();
-    dir::read_names(files, &mut buffer, &mut names)?;
-    for entry in &names {
-        controls.checkpoint()?;
-        let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-        let result = match entry.file_type() {
-            FileType::Directory => delete::remove_tree_at(files, name),
-            _ => dir::remove_file_at(files, name).map_err(Fault::from),
-        };
-        match result {
-            Ok(()) => {
-                *removed = 1_u64.saturating_add(*removed);
-                progress(sink, id, *removed);
+    let mut stream =
+        dir::DirectoryStream::from_fd(files.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+    let mut page = Vec::new();
+    loop {
+        page.clear();
+        let exhausted = stream.next_page(PAGE, &mut page)?;
+        for entry in &page {
+            controls.checkpoint()?;
+            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            let result = match entry.file_type() {
+                FileType::Directory => delete::remove_tree_at(stream.as_fd(), name),
+                _ => dir::remove_file_at(stream.as_fd(), name).map_err(Fault::from),
+            };
+            match result {
+                Ok(()) => {
+                    *removed = 1_u64.saturating_add(*removed);
+                    progress(sink, id, *removed);
+                }
+                Err(Fault::Failed(message)) => {
+                    first_error.get_or_insert(message);
+                    survivors.push(std::ffi::OsString::from_vec(entry.name().to_bytes().to_vec()));
+                }
+                Err(error) => return Err(error),
             }
-            Err(Fault::Failed(message)) => {
-                first_error.get_or_insert(message);
-                survivors.push(std::ffi::OsString::from_vec(entry.name().to_bytes().to_vec()));
-            }
-            Err(error) => return Err(error),
+        }
+        if exhausted {
+            break;
         }
     }
     Ok(())

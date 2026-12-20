@@ -116,57 +116,86 @@ use crate::theme::ThemeSettings;
 use opentui::prelude::App;
 use std::sync::Arc;
 
-/// Build the persistent app shell for a launch target.
+/// Every startup input one shell build can vary.
+///
+/// `Default` builds the plain shell: the default theme, no loaded config, the
+/// process places environment, the real device probe, and the machine root
+/// label. Set only the fields a caller actually owns.
+#[derive(Default)]
+pub struct ShellOptions<'a> {
+    /// The validated theme settings; `None` keeps the default snapshot.
+    pub settings: Option<&'a ThemeSettings>,
+    /// A complete loaded config to apply.
+    pub loaded: Option<&'a LoadedConfig>,
+    /// Startup warnings, in display order.
+    pub startup_warnings: Vec<String>,
+    /// The config location retained for atomic Settings autosave.
+    pub config_location: Option<ConfigLocation>,
+    /// The injected places environment; `None` reads the process.
+    pub places: Option<crate::places::PlacesEnvironment>,
+    /// The listing backend, when a test injects one.
+    pub listing_backend: Option<Arc<dyn ListingBackend>>,
+    /// A fixed root crumb label; `None` derives it from the places injection.
+    pub root_label: Option<String>,
+    /// The device-probe override; `None` probes only without injected places.
+    pub devices_probe: Option<bool>,
+}
+
+impl std::fmt::Debug for ShellOptions<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ShellOptions")
+            .field("startup_warnings", &self.startup_warnings)
+            .field("root_label", &self.root_label)
+            .field("devices_probe", &self.devices_probe)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Build the persistent app shell from one complete option set.
 ///
 /// The returned handle can apply a theme or show a startup notice after the
-/// shell is mounted.
+/// shell is mounted, and keeps the complete startup warning list.
 #[must_use]
-pub fn build(app: &App, target: &Target) -> ShellHandle {
-    build_with_settings(app, target, &ThemeSettings::default())
-}
-
-/// Build the persistent app shell with validated theme settings.
-///
-/// The returned handle can apply another theme or show a startup notice after
-/// the shell is mounted.
-#[must_use]
-pub fn build_with_settings(app: &App, target: &Target, settings: &ThemeSettings) -> ShellHandle {
-    build_with_settings_and_warnings(app, target, settings, Vec::new())
-}
-
-/// Build the persistent app shell with theme settings and startup warnings.
-///
-/// The first warning appears in the shell notice region. The complete list
-/// remains available through [`ShellHandle::startup_warnings`].
-#[must_use]
-pub fn build_with_settings_and_warnings(
-    app: &App,
-    target: &Target,
-    settings: &ThemeSettings,
-    startup_warnings: Vec<String>,
-) -> ShellHandle {
-    runtime::install(
-        app,
-        target,
-        runtime::ShellInstall { settings, startup_warnings, ..runtime::ShellInstall::default() },
-    )
-}
-
-/// Build the persistent app shell from a complete loaded config.
-///
-/// The selected config location is retained for atomic Settings autosave.
-/// The complete startup warning list remains available through
-/// [`ShellHandle::startup_warnings`].
-#[must_use]
-pub fn build_with_loaded_config(app: &App, target: &Target, loaded: &LoadedConfig) -> ShellHandle {
-    build_with_loaded_config_and_places(app, target, loaded, None)
+pub fn build(app: &App, target: &Target, options: ShellOptions<'_>) -> ShellHandle {
+    let ShellOptions {
+        settings,
+        loaded,
+        startup_warnings,
+        config_location,
+        places,
+        listing_backend,
+        root_label,
+        devices_probe,
+    } = options;
+    let mut install = if let Some(loaded) = loaded {
+        let warnings = if startup_warnings.is_empty() {
+            loaded.warnings.iter().map(ToString::to_string).collect()
+        } else {
+            startup_warnings
+        };
+        install_from_loaded(loaded, warnings)
+    } else {
+        let mut install = runtime::ShellInstall { startup_warnings, ..runtime::ShellInstall::default() };
+        if let Some(settings) = settings {
+            install.settings = settings;
+        }
+        install
+    };
+    install.config_location = config_location.or(install.config_location);
+    install.listing_backend = listing_backend.or(install.listing_backend);
+    install.places = places.or(install.places);
+    let injected = install.places.is_some();
+    install.devices_probe = devices_probe.unwrap_or(!injected);
+    install.root_label = root_label.map_or_else(|| root_label_for(injected), runtime::RootLabel::Fixed);
+    runtime::install(app, target, install)
 }
 
 /// Build the persistent app shell from a loaded config and an optional
 /// injected places environment.
 ///
-/// `None` reads the place sources from the process environment. Tests inject
-/// an environment so they never render the machine's real places.
+/// The example programs under `scripts/` still call this; the application and
+/// the tests build [`ShellOptions`] directly.
 #[must_use]
 pub fn build_with_loaded_config_and_places(
     app: &App,
@@ -174,118 +203,20 @@ pub fn build_with_loaded_config_and_places(
     loaded: &LoadedConfig,
     places: Option<crate::places::PlacesEnvironment>,
 ) -> ShellHandle {
-    let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
-    let mut install = install_from_loaded(loaded, startup_warnings);
-    install.devices_probe = places.is_none();
-    install.root_label = root_label_for(places.is_some());
-    install.places = places;
-    runtime::install(app, target, install)
+    build(app, target, ShellOptions { loaded: Some(loaded), places, ..ShellOptions::default() })
 }
 
-/// Build the persistent app shell with default settings and an injected
-/// places environment.
+/// Build the persistent app shell with an injected places environment.
 ///
-/// Tests use this so the sidebar renders deterministic places instead of the
-/// machine's real home directories. The root crumb keeps its `Root` label.
+/// The example programs under `scripts/` still call this; the application and
+/// the tests build [`ShellOptions`] directly. The root crumb keeps its `Root`
+/// label.
 #[must_use]
 pub fn build_with_places(app: &App, target: &Target, places: crate::places::PlacesEnvironment) -> ShellHandle {
-    build_with_places_and_root_label(app, target, places, "Root")
-}
-
-/// Build the persistent app shell with an injected places environment and an
-/// injected root crumb label.
-///
-/// Tests use this so the root crumb never reads the machine's real hostname.
-#[must_use]
-pub fn build_with_places_and_root_label(
-    app: &App,
-    target: &Target,
-    places: crate::places::PlacesEnvironment,
-    root_label: &str,
-) -> ShellHandle {
-    runtime::install(
+    build(
         app,
         target,
-        runtime::ShellInstall {
-            places: Some(places),
-            root_label: runtime::RootLabel::Fixed(root_label.to_owned()),
-            devices_probe: false,
-            ..runtime::ShellInstall::default()
-        },
-    )
-}
-
-/// Build the persistent app shell with an injected places environment and an
-/// injected listing backend.
-///
-/// Tests use this to hold or script a scan.
-#[must_use]
-pub fn build_with_places_and_backend(
-    app: &App,
-    target: &Target,
-    places: crate::places::PlacesEnvironment,
-    backend: Arc<dyn ListingBackend>,
-) -> ShellHandle {
-    runtime::install(
-        app,
-        target,
-        runtime::ShellInstall {
-            places: Some(places),
-            root_label: runtime::RootLabel::Fixed("Root".to_owned()),
-            devices_probe: false,
-            listing_backend: Some(backend),
-            ..runtime::ShellInstall::default()
-        },
-    )
-}
-
-/// Build the persistent app shell from a loaded config, an injected places
-/// environment, and an injected listing backend.
-///
-/// Tests use this to hold or script a scan.
-#[must_use]
-pub fn build_with_loaded_config_and_places_and_backend(
-    app: &App,
-    target: &Target,
-    loaded: &LoadedConfig,
-    places: crate::places::PlacesEnvironment,
-    backend: Arc<dyn ListingBackend>,
-) -> ShellHandle {
-    let startup_warnings = loaded.warnings.iter().map(ToString::to_string).collect();
-    let mut install = install_from_loaded(loaded, startup_warnings);
-    install.places = Some(places);
-    install.root_label = runtime::RootLabel::Fixed("Root".to_owned());
-    install.devices_probe = false;
-    install.listing_backend = Some(backend);
-    runtime::install(app, target, install)
-}
-
-/// Build the persistent app shell with a selected config location.
-///
-/// This lower-level builder is useful when the caller already owns the
-/// startup warnings and location separately. `places` injects the place
-/// source environment; `None` reads it from the process.
-#[must_use]
-pub fn build_with_settings_and_warnings_and_location(
-    app: &App,
-    target: &Target,
-    settings: &ThemeSettings,
-    startup_warnings: Vec<String>,
-    config_location: ConfigLocation,
-    places: Option<crate::places::PlacesEnvironment>,
-) -> ShellHandle {
-    runtime::install(
-        app,
-        target,
-        runtime::ShellInstall {
-            settings,
-            startup_warnings,
-            config_location: Some(config_location),
-            devices_probe: places.is_none(),
-            root_label: root_label_for(places.is_some()),
-            places,
-            ..runtime::ShellInstall::default()
-        },
+        ShellOptions { places: Some(places), root_label: Some("Root".to_owned()), ..ShellOptions::default() },
     )
 }
 

@@ -265,7 +265,10 @@ impl ShellRuntime {
                     self.dnd_hover = target;
                     self.view.set_terminal_drop(matches!(self.dnd_hover, Some(Target::Terminal)));
                     let crumb = self.dnd_hover.as_ref().and(self.dnd_hover_crumb);
-                    self.active_pane_mut().top_bar.set_drop_crumb(crumb);
+                    for side in [PaneSide::First, PaneSide::Second] {
+                        let index = crumb.filter(|(hovered, _)| *hovered == side).map(|(_, index)| index);
+                        self.pane_mut(side).top_bar.set_drop_crumb(index);
+                    }
                     sync = true;
                 }
                 DndEffect::Freeze(frozen) => {
@@ -425,7 +428,7 @@ impl ShellRuntime {
         if !self.dnd.is_live() {
             return;
         }
-        self.dnd_hover_crumb = self.active_pane_mut().top_bar.droppable_crumb(column, row).map(|(index, _)| index);
+        self.dnd_hover_crumb = self.crumb_hover(column, row);
         let target = self.drop_target(column, row);
         self.feed_dnd(app, DndEvent::Hover(target));
         self.follow_edge(app, column, row);
@@ -563,7 +566,7 @@ impl ShellRuntime {
             self.stop_edge_scroll(app);
             return;
         }
-        self.dnd_hover_crumb = self.active_pane_mut().top_bar.droppable_crumb(column, row).map(|(index, _)| index);
+        self.dnd_hover_crumb = self.crumb_hover(column, row);
         let target = self.drop_target(column, row);
         if self.dnd.is_live() {
             self.feed_dnd(app, DndEvent::Hover(target));
@@ -572,6 +575,21 @@ impl ShellRuntime {
             super::dnd::self_hover(self, app, target, Some((column, row)));
         }
         self.follow_edge(app, column, row);
+    }
+
+    /// The pane and crumb index under one cell, checked in both visible panes.
+    ///
+    /// A split paints one top bar per pane, so the hit is resolved by cell
+    /// against each pane's own bar instead of only the active pane's.
+    pub(super) fn crumb_hover(&mut self, column: u16, row: u16) -> Option<(PaneSide, usize)> {
+        let active = self.active_side();
+        let mut sides = vec![active];
+        if self.layout.split_visible() {
+            sides.push(active.other());
+        }
+        sides
+            .into_iter()
+            .find_map(|side| self.pane_mut(side).top_bar.droppable_crumb(column, row).map(|(index, _)| (side, index)))
     }
 }
 /// The archive and member behind one synthetic member URI.

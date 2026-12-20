@@ -330,3 +330,19 @@ impl BuiltinCommand {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BuiltinCommand;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_listed_builtin_has_one_unique_round_tripping_token() {
+        let mut tokens = BTreeSet::new();
+        for command in BuiltinCommand::ALL {
+            assert!(tokens.insert(command.name()), "{} is listed twice", command.name());
+            assert_eq!(BuiltinCommand::parse(command.name()), Some(command), "{} round-trips", command.name());
+        }
+        assert_eq!(tokens.len(), BuiltinCommand::ALL.len());
+    }
+}

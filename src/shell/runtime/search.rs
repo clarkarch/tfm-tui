@@ -1,9 +1,10 @@
 //! The debounced search query, its directory work pool, and cancellation.
 //!
 //! The browser owns the query and the results. This module only schedules the
-//! debounce, builds the bounded hit sink, enqueues one job per directory, and
-//! settles the walk. The generation is the identity of every timer and walk, so
-//! a stale one can never land. Closing or replacing a query cancels both.
+//! debounce, builds the bounded hit sink, drains one bounded directory queue,
+//! and settles the walk. The generation is the identity of every timer and
+//! walk, so a stale one can never land. Closing or replacing a query cancels
+//! both.
 //!
 //! ## Completion protocol
 //!
@@ -11,8 +12,8 @@
 //! `Running { remaining: 1 }` for the root job and becomes `Finished` once:
 //! either the cancel flag or a read failure settles it, or the last job
 //! decrements `remaining` to zero. A job increments `remaining` for each child
-//! before it enqueues that child, then decrements once for itself, so a zero
-//! means no job is queued or in flight. The single settle sends exactly one
+//! before it queues or walks that child, then decrements once for itself, so a
+//! zero means no job is queued or in flight. The single settle sends exactly one
 //! [`RuntimeEvent::SearchSettled`]; a job that finds the walk finished drops.
 //!
 //! ## Invariants
@@ -48,6 +49,18 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 /// keeps a deep tree moving without starving the UI.
 fn search_workers() -> usize {
     std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get).min(4)
+}
+
+/// The most directory jobs a walk may leave waiting in the pool.
+///
+/// A deep tree would otherwise queue one job per directory, holding every
+/// pending path in memory at once. At the cap the worker walks the next
+/// directory itself, so a walk keeps a bounded queue plus one local stack.
+const SEARCH_QUEUE_CAP: usize = 256;
+
+/// Whether the pool may take one more directory job.
+fn search_queue_admits<J: Send + 'static>(pool: &WorkPool<J>) -> bool {
+    pool.queued() < SEARCH_QUEUE_CAP
 }
 
 /// One directory handed to a search worker.
@@ -183,29 +196,40 @@ fn process_rank_job(job: RankJob) {
 }
 
 /// Process one directory job on a pool worker.
+///
+/// The walk keeps the pool queue bounded: once it is full, the remaining
+/// children are walked right here on the same worker instead of being queued,
+/// so a deep tree costs a bounded queue plus this worker's local stack.
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_search_job(job: SearchDirJob) {
-    if job.completion.is_finished() {
-        return;
+    let mut pending = vec![job.dir];
+    while let Some(dir) = pending.pop() {
+        if job.completion.is_finished() {
+            return;
+        }
+        if job.session.is_canceled() {
+            job.completion.settle(SearchOutcome::Canceled);
+            return;
+        }
+        let children = job.session.run(&dir);
+        if let Some(error) = job.session.failure() {
+            job.completion.settle(SearchOutcome::Failed(error));
+            return;
+        }
+        if job.session.is_canceled() {
+            job.completion.settle(SearchOutcome::Canceled);
+            return;
+        }
+        job.completion.add(children.len());
+        for child in children {
+            if search_queue_admits(&job.completion.pool) {
+                job.completion.enqueue(child, &job.session);
+            } else {
+                pending.push(child);
+            }
+        }
+        job.completion.complete_one(&job.session);
     }
-    if job.session.is_canceled() {
-        job.completion.settle(SearchOutcome::Canceled);
-        return;
-    }
-    let children = job.session.run(&job.dir);
-    if let Some(error) = job.session.failure() {
-        job.completion.settle(SearchOutcome::Failed(error));
-        return;
-    }
-    if job.session.is_canceled() {
-        job.completion.settle(SearchOutcome::Canceled);
-        return;
-    }
-    job.completion.add(children.len());
-    for dir in children {
-        job.completion.enqueue(dir, &job.session);
-    }
-    job.completion.complete_one(&job.session);
 }
 
 impl ShellRuntime {
@@ -302,7 +326,16 @@ impl ShellRuntime {
 
     fn spawn_search(&mut self, app: &App, root: &std::path::Path, query: &str, generation: u64, hidden: bool) {
         self.cancel_search_work(app);
-        let pool = self.ensure_search_pool();
+        let Some(pool) = self.ensure_search_pool() else {
+            let side = self.active_side();
+            let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
+                crate::notify::Level::Error,
+                "Search unavailable",
+                "Couldn't start the search worker.",
+            )));
+            let _ = self.proxy.send(RuntimeEvent::SearchSettled { side, generation, outcome: SearchOutcome::Canceled });
+            return;
+        };
         let side = self.active_side();
         let dir = match open_root(root) {
             Ok(dir) => dir,
@@ -366,7 +399,9 @@ impl ShellRuntime {
             return;
         };
         let preferences = *self.active_pane_mut().tabs.browser().preferences();
-        let pool = self.ensure_search_pool();
+        let Some(pool) = self.ensure_search_pool() else {
+            return;
+        };
         pool.enqueue(
             SearchJob::Rank(RankJob {
                 side: self.active_side(),
@@ -383,11 +418,12 @@ impl ShellRuntime {
     }
 
     /// The one long-lived search pool, spawned on the first walk or rank.
-    fn ensure_search_pool(&mut self) -> Arc<WorkPool<SearchJob>> {
-        self.active_pane_mut()
-            .search_pool
-            .get_or_insert_with(|| Arc::new(WorkPool::new(search_workers(), Arc::new(process_search_pool_job))))
-            .clone()
+    fn ensure_search_pool(&mut self) -> Option<Arc<WorkPool<SearchJob>>> {
+        if self.active_pane().search_pool.is_none() {
+            let pool = WorkPool::try_new(search_workers(), Arc::new(process_search_pool_job)).ok().map(Arc::new);
+            self.active_pane_mut().search_pool = pool;
+        }
+        self.active_pane().search_pool.clone()
     }
 
     /// The centered state for the current search phase.
@@ -448,5 +484,43 @@ impl ShellRuntime {
             }),
             SearchScope::Filter(FilterPhase::Ready) | SearchScope::Recursive(SearchPhase::Ready { .. }) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SEARCH_QUEUE_CAP, search_queue_admits};
+    use crate::work::{Priority, WorkPool};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    #[test]
+    fn the_walk_queue_stops_admitting_at_its_cap_and_resumes_after_draining() {
+        let (started, started_rx) = channel::<()>();
+        let (release, release_rx) = channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let first = AtomicBool::new(true);
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |_| {
+            if first.swap(false, Ordering::SeqCst) {
+                let _ = started.send(());
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv();
+                }
+            }
+        });
+        let mut pool = WorkPool::try_new(1, processor).expect("a worker starts");
+        assert!(search_queue_admits(&pool), "an idle queue admits");
+        pool.enqueue(0, Priority::Visible(0), Duration::ZERO);
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the worker starts");
+        for index in 1..=SEARCH_QUEUE_CAP {
+            pool.enqueue(u64::try_from(index).expect("small"), Priority::Backlog, Duration::ZERO);
+        }
+        assert!(!search_queue_admits(&pool), "a full queue stops admitting and the worker walks inline");
+        release.send(()).expect("release the worker");
+        pool.wait_idle();
+        assert!(search_queue_admits(&pool), "a drained queue admits again");
+        pool.shutdown();
     }
 }

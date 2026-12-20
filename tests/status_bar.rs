@@ -94,7 +94,11 @@ fn build_config(
 ) -> Result<tfm::shell::ShellHandle, Box<dyn Error>> {
     support::no_open();
     let loaded = tfm::config::load_startup(Some(config))?;
-    let shell = tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(app, &shell);
     Ok(shell)
 }

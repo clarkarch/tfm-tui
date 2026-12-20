@@ -4,11 +4,30 @@
 //! page with an insert slot. Invariants: the page document is the live config
 //! document, and Escape clears the filter before closing.
 
-use super::{FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
+use super::{FocusTarget, MenuView, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
+use crate::config::schema::SettingsCategory;
 use crate::config::writer::ConfigChange;
 use crate::shell::context_menu::MenuRow;
 
 impl ShellState {
+    /// Whether the Right-click Settings page is the visible menu view.
+    ///
+    /// A queued click or hover can arrive after the menu closed or the user
+    /// picked another category. Only a live page may edit the document or
+    /// persist a change.
+    pub(super) fn context_page_live(&self) -> bool {
+        if self.context_page.is_none() {
+            return false;
+        }
+        match &self.mode {
+            ShellMode::Menu { view: MenuView::Settings { category: SettingsCategory::ContextMenu, .. }, .. } => true,
+            // The command editor suspends the page without leaving it: the
+            // save path edits the page while the dialog still owns the screen.
+            ShellMode::Dialog { return_to, .. } => super::workspace::restore_is_context_menu(return_to),
+            _ => false,
+        }
+    }
+
     /// The live context menu document.
     #[must_use]
     pub(crate) const fn context_settings(&self) -> &crate::config::ContextMenuSettings {
@@ -20,30 +39,10 @@ impl ShellState {
         &mut self.context_menu
     }
     pub(super) fn open_context_menu(&mut self, menu: crate::shell::context_menu::ContextMenu) -> Vec<ShellEffect> {
-        let mut effects = Vec::new();
-        match &self.mode {
-            ShellMode::Dialog { return_to, .. } => {
-                let return_to = return_to.clone();
-                self.mode = ShellMode::ContextMenu { return_to, menu };
-                // The dialog scrim would otherwise stay above the new menu.
-                effects.push(ShellEffect::DialogClosed);
-            }
-            ShellMode::InlineEdit { return_to, .. }
-            | ShellMode::ContextMenu { return_to, .. }
-            | ShellMode::Menu { return_to, .. }
-            | ShellMode::Toolbar { return_to, .. } => {
-                let return_to = return_to.clone();
-                self.mode = ShellMode::ContextMenu { return_to, menu };
-            }
-            ShellMode::Workspace { focus, terminal } => {
-                let return_to = RestoreFocus::Workspace { region: *focus, terminal: *terminal };
-                self.mode = ShellMode::ContextMenu { return_to, menu };
-            }
-            ShellMode::Terminal { return_to } => {
-                self.mode =
-                    ShellMode::ContextMenu { return_to: RestoreFocus::Terminal { return_to: *return_to }, menu };
-            }
-        }
+        let return_to = self.capture_suspend_return();
+        let mut effects: Vec<ShellEffect> =
+            self.superseded_effect(super::workspace::Layer::ContextMenu).into_iter().collect();
+        self.mode = ShellMode::ContextMenu { return_to, menu };
         effects.push(ShellEffect::ContextMenuChanged);
         effects.push(ShellEffect::Focus(FocusTarget::ContextMenu));
         effects
@@ -65,8 +64,9 @@ impl ShellState {
         let ShellMode::ContextMenu { menu, .. } = &mut self.mode else {
             return Vec::new();
         };
+        let before = menu.clone();
         action(menu);
-        vec![ShellEffect::ContextMenuChanged]
+        if *menu == before { Vec::new() } else { vec![ShellEffect::ContextMenuChanged] }
     }
 
     pub(super) fn context_submenu(&mut self, index: usize) -> Vec<ShellEffect> {
@@ -82,7 +82,11 @@ impl ShellState {
     }
 
     pub(super) fn toggle_context_extra(&mut self, index: u8) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         let document = &mut self.context_menu;
+        let before = document.clone();
         match index {
             0 => document.set_enabled(!document.enabled()),
             1 => document.set_show_icons(!document.show_icons()),
@@ -97,6 +101,9 @@ impl ShellState {
                 document.set_reorder_ms(value);
             }
         }
+        if *document == before {
+            return Vec::new();
+        }
         vec![
             ShellEffect::ContextPageChanged,
             ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(document.clone())),
@@ -104,6 +111,9 @@ impl ShellState {
     }
 
     pub(super) fn reset_all_confirm(&mut self) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         let count = self.context_menu.commands().len();
         let commands = match count {
             1 => "1 custom command is removed".to_owned(),
@@ -118,7 +128,11 @@ impl ShellState {
     }
 
     pub(super) fn adjust_context_extra(&mut self, index: u8, up: bool) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         let document = &mut self.context_menu;
+        let before = document.clone();
         match index {
             0 => document.set_enabled(up),
             1 => document.set_show_icons(up),
@@ -137,6 +151,9 @@ impl ShellState {
                 document.set_reorder_ms(next);
             }
         }
+        if *document == before {
+            return Vec::new();
+        }
         vec![
             ShellEffect::ContextPageChanged,
             ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(document.clone())),
@@ -148,6 +165,9 @@ impl ShellState {
     }
 
     pub(super) fn context_page_effects(&self) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         vec![
             ShellEffect::ContextPageChanged,
             ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())),
@@ -174,6 +194,9 @@ impl ShellState {
         &mut self,
         action: impl FnOnce(&mut crate::shell::context_settings::ContextPage, &crate::config::ContextMenuSettings),
     ) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
         action(page, &self.context_menu);
         vec![ShellEffect::ContextPageChanged]
@@ -186,11 +209,17 @@ impl ShellState {
             &mut crate::config::ContextMenuSettings,
         ) -> crate::shell::context_settings::PageChange,
     ) -> Vec<ShellEffect> {
+        if !self.context_page_live() {
+            return Vec::new();
+        }
         let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+        let before = self.context_menu.clone();
         let change = edit(page, &mut self.context_menu);
         self.context_menu = change.document;
         let mut effects = vec![ShellEffect::ContextPageChanged];
-        effects.push(ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())));
+        if self.context_menu != before {
+            effects.push(ShellEffect::ConfigChanged(ConfigChange::ContextMenuDocument(self.context_menu.clone())));
+        }
         if let Some(notice) = change.notice {
             effects.push(ShellEffect::Notice(Some(ShellNotice { message: notice, kind: ShellNoticeKind::Operation })));
         }
@@ -212,12 +241,19 @@ impl ShellState {
     pub(crate) fn reset_context_settings(&mut self) {
         self.context_menu = crate::config::ContextMenuSettings::default();
         self.context_page = None;
-        self.pending_insert_slot = None;
     }
 
-    /// Take the pending insert slot.
+    /// Take the pending insert slot of the live page.
     pub(crate) fn take_pending_insert(&mut self) -> Option<usize> {
-        self.pending_insert_slot.take()
+        self.context_page.as_mut().and_then(crate::shell::context_settings::ContextPage::take_pending_insert)
+    }
+
+    /// Drop a pending insert slot when its editor is cancelled, so a later
+    /// save cannot land on a stale slot.
+    pub(crate) fn clear_pending_insert(&mut self) {
+        if let Some(page) = &mut self.context_page {
+            page.clear_pending_insert();
+        }
     }
 
     /// The live context document.

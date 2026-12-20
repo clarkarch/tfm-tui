@@ -36,7 +36,10 @@ pub mod catalog;
 
 pub use catalog::BuiltinCommand;
 
+mod access;
 mod expand;
+mod parse;
+mod serialize;
 mod submenus;
 pub use expand::{
     ExpandError, ExpandTarget, ExpandedCommand, expand_argv, expand_shell, is_placeholder, placeholders, tokenize,
@@ -419,12 +422,6 @@ impl CustomCommand {
         }
         None
     }
-
-    /// The surfaces as tokens.
-    #[must_use]
-    pub fn surface_tokens(&self) -> Vec<String> {
-        self.surfaces.iter().map(|surface| surface.key().to_owned()).collect()
-    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -639,112 +636,7 @@ impl ContextMenuSettings {
         }
     }
 
-    /// Whether menus are enabled.
-    #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.enabled
-    }
-
-    /// Whether rows show icons.
-    #[must_use]
-    pub const fn show_icons(&self) -> bool {
-        self.show_icons
-    }
-
-    /// Whether labels carry the item count.
-    #[must_use]
-    pub const fn label_counts(&self) -> bool {
-        self.label_counts
-    }
-
-    /// Whether shortcut hints show.
-    #[must_use]
-    pub const fn show_shortcuts(&self) -> bool {
-        self.show_shortcuts
-    }
-
-    /// Whether the target header shows.
-    #[must_use]
-    pub const fn show_header(&self) -> bool {
-        self.show_header
-    }
-
-    /// Whether the customize row shows.
-    #[must_use]
-    pub const fn show_customize_row(&self) -> bool {
-        self.show_customize_row
-    }
-
-    /// Whether type-ahead filters.
-    #[must_use]
-    pub const fn type_ahead(&self) -> bool {
-        self.type_ahead
-    }
-
-    /// Whether reordering animates.
-    #[must_use]
-    pub const fn animate_reorder(&self) -> bool {
-        self.animate_reorder
-    }
-
-    /// The reorder duration.
-    #[must_use]
-    pub const fn reorder_ms(&self) -> u16 {
-        self.reorder_ms
-    }
-
-    /// The layout.
-    #[must_use]
-    pub const fn layout(&self) -> &MenuLayout {
-        &self.layout
-    }
-
-    /// The layout for mutation.
-    pub fn layout_mut(&mut self) -> &mut MenuLayout {
-        &mut self.layout
-    }
-
-    /// The submenus.
-    #[must_use]
-    pub fn submenus(&self) -> &[Submenu] {
-        &self.submenus
-    }
-
-    /// The submenus for mutation.
-    pub fn submenus_mut(&mut self) -> &mut [Submenu] {
-        &mut self.submenus
-    }
-
-    /// Removes every submenu.
-    pub fn clear_submenus(&mut self) {
-        self.submenus.clear();
-    }
-
-    /// The custom commands.
-    #[must_use]
-    pub fn commands(&self) -> &[CustomCommand] {
-        &self.commands
-    }
-
-    /// One command by session id.
-    #[must_use]
-    pub fn command(&self, id: CustomCommandId) -> Option<&CustomCommand> {
-        self.commands.iter().find(|command| command.session == id)
-    }
-
-    /// One submenu by session id.
-    #[must_use]
-    pub fn submenu(&self, id: SubmenuId) -> Option<&Submenu> {
-        self.submenus.iter().find(|submenu| submenu.session == id)
-    }
-
-    /// The parse warnings.
-    #[must_use]
-    pub fn warnings(&self) -> &[ContextWarning] {
-        &self.warnings
-    }
-
-    /// Sets one behavior flag.
+    /// Sets the enabled flag.
     pub fn set_enabled(&mut self, value: bool) {
         self.enabled = value;
     }
@@ -857,382 +749,6 @@ impl ContextMenuSettings {
         }
         true
     }
-
-    /// Parses the `[context-menu]` table.
-    ///
-    /// Bad tokens become warnings and are skipped. A missing surface uses its
-    /// default list.
-    #[must_use]
-    pub fn from_toml(table: &Value) -> Self {
-        let mut settings = Self::default();
-        let Some(table) = table.as_table() else {
-            settings.warn("context-menu", "the section", "a table", "the default menu");
-            return settings;
-        };
-        settings.enabled = boolean(table, "enabled", true);
-        settings.show_icons = boolean(table, "show-icons", true);
-        settings.show_shortcuts = boolean(table, "show-shortcuts", false);
-        settings.label_counts = boolean(table, "label-counts", true);
-        settings.show_header = boolean(table, "show-header", false);
-        settings.show_customize_row = boolean(table, "show-customize-row", false);
-        settings.type_ahead = boolean(table, "type-ahead", true);
-        settings.animate_reorder = boolean(table, "animate-reorder", true);
-        if let Some(value) = table.get("reorder-ms").and_then(Value::as_integer) {
-            settings.reorder_ms =
-                u16::try_from(value.clamp(0, i64::from(REORDER_MS_MAX))).unwrap_or(REORDER_MS_DEFAULT);
-        }
-        settings.parse_commands(table);
-        settings.parse_submenus(table);
-        settings.parse_layout(table);
-        settings
-    }
-
-    fn parse_commands(&mut self, table: &toml::Table) {
-        let Some(commands) = table.get("command").and_then(Value::as_array) else {
-            return;
-        };
-        for value in commands {
-            let Some(command) = value.as_table() else {
-                self.warn("context-menu.command", display(value), "a table", "no command");
-                continue;
-            };
-            let Some(id) = command.get("id").and_then(Value::as_str) else {
-                self.warn("context-menu.command", "a row", "an id", "no command");
-                continue;
-            };
-            if !valid_id(id) || self.commands.iter().any(|command| command.id == id) {
-                let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.command.{id}"), id, expected, "no command");
-                continue;
-            }
-            let label = command.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
-            let run = command.get("run").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let mut parsed = CustomCommand::new(id.to_owned(), label, run);
-            if let Some(surfaces) = command.get("surfaces")
-                && let Some(surfaces) =
-                    parse_surfaces(Some(surfaces), "context-menu.command.surfaces", &mut self.warnings)
-            {
-                parsed.surfaces = surfaces;
-            }
-            if let Some(icon) = command.get("icon").and_then(Value::as_str) {
-                icon.clone_into(&mut parsed.icon);
-            }
-            if let Some(targets) = command.get("targets") {
-                if let Some(targets) = targets.as_str().and_then(CommandTargets::parse) {
-                    parsed.targets = targets;
-                } else {
-                    self.warn(
-                        format!("context-menu.command.{id}.targets"),
-                        display(targets),
-                        "one of each, all, folder, none",
-                        "each",
-                    );
-                }
-            }
-            if let Some(folder) = command.get("folder") {
-                if let Some(folder) = folder.as_str().and_then(CommandFolder::parse) {
-                    parsed.folder = folder;
-                } else {
-                    self.warn(
-                        format!("context-menu.command.{id}.folder"),
-                        display(folder),
-                        "one of cwd, parent, home",
-                        "parent",
-                    );
-                }
-            }
-            if let Some(mode) = command.get("mode") {
-                if let Some(mode) = mode.as_str().and_then(CommandMode::parse) {
-                    parsed.mode = mode;
-                } else {
-                    self.warn(
-                        format!("context-menu.command.{id}.mode"),
-                        display(mode),
-                        "one of background, capture, detached",
-                        "background",
-                    );
-                }
-            }
-            parsed.confirm = boolean(command, "confirm", false);
-            parsed.refresh = boolean(command, "refresh", true);
-            parsed.shell = boolean(command, "shell", false);
-            if let Some(timeout) = command.get("timeout-ms").and_then(Value::as_integer) {
-                parsed.timeout_ms = u32::try_from(timeout.clamp(i64::from(TIMEOUT_MS_MIN), i64::from(TIMEOUT_MS_MAX)))
-                    .unwrap_or(TIMEOUT_MS_DEFAULT);
-            }
-            if let Some(problem) = parsed.validate() {
-                self.warn(
-                    format!("context-menu.command.{id}"),
-                    "the row",
-                    "a valid command",
-                    &format!("no command ({problem})"),
-                );
-                continue;
-            }
-            self.commands.push(parsed);
-        }
-    }
-
-    fn parse_submenus(&mut self, table: &toml::Table) {
-        let Some(submenus) = table.get("submenu").and_then(Value::as_array) else {
-            return;
-        };
-        let mut seen: Vec<String> = Vec::new();
-        for value in submenus {
-            let Some(submenu) = value.as_table() else {
-                self.warn("context-menu.submenu", display(value), "a table", "no submenu");
-                continue;
-            };
-            let Some(id) = submenu.get("id").and_then(Value::as_str) else {
-                self.warn("context-menu.submenu", "a row", "an id", "no submenu");
-                continue;
-            };
-            if !valid_id(id) || seen.iter().any(|seen_id| seen_id == id) {
-                let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.submenu.{id}"), id, expected, "no submenu");
-                continue;
-            }
-            seen.push(id.to_owned());
-            // A built-in id replaces its row in place, so the session id and
-            // every `menu:` reference keep working.
-            let replace_at = self.submenus.iter().position(|submenu| submenu.id == id);
-            let label = submenu.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
-            let mut parsed = Submenu::new(id.to_owned(), label);
-            if let Some(icon) = submenu.get("icon").and_then(Value::as_str) {
-                icon.clone_into(&mut parsed.icon);
-            }
-            if let Some(action) = submenu.get("action") {
-                let valid = action
-                    .as_str()
-                    .and_then(BuiltinCommand::parse)
-                    .filter(|command| command.available() && *command != BuiltinCommand::Customize);
-                if let Some(action) = valid {
-                    parsed.set_action(Some(action));
-                } else {
-                    self.warn(
-                        format!("context-menu.submenu.{id}.action"),
-                        display(action),
-                        "an available command other than Customize",
-                        "no primary action",
-                    );
-                }
-            }
-            if let Some(surfaces) = submenu.get("surfaces")
-                && let Some(surfaces) =
-                    parse_surfaces(Some(surfaces), &format!("context-menu.submenu.{id}.surfaces"), &mut self.warnings)
-            {
-                parsed.surfaces = surfaces;
-            }
-            if let Some(entries) = submenu.get("entries").and_then(Value::as_array) {
-                parsed.entries = self.parse_tokens(entries, MAX_SUBMENU_ENTRIES, &format!("submenu.{id}"));
-            }
-            match replace_at {
-                Some(index) => {
-                    parsed.session = self.submenus[index].session;
-                    self.submenus[index] = parsed;
-                }
-                None => self.submenus.push(parsed),
-            }
-        }
-    }
-
-    fn parse_layout(&mut self, table: &toml::Table) {
-        let Some(layout) = table.get("layout") else {
-            return;
-        };
-        let Some(layout) = layout.as_table() else {
-            self.warn("context-menu.layout", display(layout), "a table of surface arrays", "the default layout");
-            return;
-        };
-        for surface in MenuSurface::ALL {
-            let Some(values) = layout.get(surface.key()) else {
-                continue;
-            };
-            let Some(values) = values.as_array() else {
-                self.warn(
-                    format!("context-menu.layout.{}", surface.key()),
-                    display(values),
-                    "an array of command tokens",
-                    "the default surface",
-                );
-                continue;
-            };
-            let parsed = self.parse_tokens(values, MAX_SURFACE_ENTRIES, &format!("layout.{}", surface.key()));
-            *self.layout.surface_mut(surface) = parsed;
-        }
-    }
-
-    fn parse_tokens(&mut self, values: &[Value], max: usize, where_: &str) -> Vec<MenuEntry> {
-        let mut entries = Vec::new();
-        let mut commands: Vec<MenuCommand> = Vec::new();
-        for value in values.iter().take(max) {
-            let Some(token) = value.as_str() else {
-                let setting = format!("context-menu.{where_}");
-                self.warn(setting, display(value), "a command token", "nothing");
-                continue;
-            };
-            let entry = if token == "sep" {
-                Some(MenuEntry::divider())
-            } else if token == "blank" {
-                Some(MenuEntry::blank())
-            } else if let Some(slug) = token.strip_prefix("cmd:") {
-                self.command_by_slug(slug).map(|command| MenuEntry::custom(command.session))
-            } else if let Some(slug) = token.strip_prefix("menu:") {
-                self.submenu_slug(slug).map(MenuEntry::Submenu)
-            } else {
-                BuiltinCommand::parse(token).map(MenuEntry::builtin)
-            };
-            let Some(entry) = entry else {
-                let setting = format!("context-menu.{where_}");
-                self.warn(setting, format!("'{token}'"), "a known command token", "nothing");
-                continue;
-            };
-            if let Some(command) = entry.command()
-                && commands.contains(&command)
-            {
-                continue;
-            }
-            if let Some(command) = entry.command() {
-                commands.push(command);
-            }
-            entries.push(entry);
-        }
-        entries
-    }
-
-    fn warn(&mut self, setting: impl Into<String>, value: impl Into<String>, expected: &str, fallback: &str) {
-        self.warnings.push(ContextWarning {
-            setting: setting.into(),
-            value: value.into(),
-            expected: expected.to_owned(),
-            fallback: fallback.to_owned(),
-        });
-    }
-
-    fn command_by_slug(&self, slug: &str) -> Option<&CustomCommand> {
-        self.commands.iter().find(|command| command.id == slug)
-    }
-
-    fn submenu_slug(&self, slug: &str) -> Option<SubmenuId> {
-        self.submenus.iter().find(|submenu| submenu.id == slug).map(|submenu| submenu.session)
-    }
-
-    /// Serializes the layout for one surface.
-    #[must_use]
-    pub fn layout_tokens(&self, surface: MenuSurface) -> Vec<String> {
-        self.layout.surface(surface).iter().map(|entry| entry.token(self)).collect()
-    }
-
-    /// Serializes the document back to a TOML table.
-    #[must_use]
-    pub fn to_toml(&self) -> toml::Table {
-        let mut table = toml::Table::new();
-        table.insert("enabled".to_owned(), Value::Boolean(self.enabled));
-        table.insert("show-icons".to_owned(), Value::Boolean(self.show_icons));
-        table.insert("show-shortcuts".to_owned(), Value::Boolean(self.show_shortcuts));
-        table.insert("label-counts".to_owned(), Value::Boolean(self.label_counts));
-        table.insert("show-header".to_owned(), Value::Boolean(self.show_header));
-        table.insert("show-customize-row".to_owned(), Value::Boolean(self.show_customize_row));
-        table.insert("type-ahead".to_owned(), Value::Boolean(self.type_ahead));
-        table.insert("animate-reorder".to_owned(), Value::Boolean(self.animate_reorder));
-        table.insert("reorder-ms".to_owned(), Value::Integer(i64::from(self.reorder_ms)));
-        let mut layout = toml::Table::new();
-        for surface in MenuSurface::ALL {
-            layout.insert(
-                surface.key().to_owned(),
-                Value::Array(self.layout_tokens(surface).into_iter().map(Value::String).collect()),
-            );
-        }
-        table.insert("layout".to_owned(), Value::Table(layout));
-        let rows = self
-            .submenus
-            .iter()
-            .map(|submenu| {
-                let mut row = toml::Table::new();
-                row.insert("id".to_owned(), Value::String(submenu.id.clone()));
-                row.insert("label".to_owned(), Value::String(submenu.label.clone()));
-                row.insert("icon".to_owned(), Value::String(submenu.icon.clone()));
-                if let Some(action) = submenu.action {
-                    row.insert("action".to_owned(), Value::String(action.name().to_owned()));
-                }
-                row.insert("surfaces".to_owned(), Value::Array(surface_values(&submenu.surfaces)));
-                row.insert(
-                    "entries".to_owned(),
-                    Value::Array(submenu.entries.iter().map(|entry| Value::String(entry.token(self))).collect()),
-                );
-                Value::Table(row)
-            })
-            .collect();
-        table.insert("submenu".to_owned(), Value::Array(rows));
-        let rows = self
-            .commands
-            .iter()
-            .map(|command| {
-                let mut row = toml::Table::new();
-                row.insert("id".to_owned(), Value::String(command.id.clone()));
-                row.insert("label".to_owned(), Value::String(command.label.clone()));
-                row.insert("icon".to_owned(), Value::String(command.icon.clone()));
-                row.insert("surfaces".to_owned(), Value::Array(surface_values(&command.surfaces)));
-                row.insert("targets".to_owned(), Value::String(command.targets.as_str().to_owned()));
-                row.insert("folder".to_owned(), Value::String(command.folder.as_str().to_owned()));
-                row.insert("mode".to_owned(), Value::String(command.mode.as_str().to_owned()));
-                row.insert("confirm".to_owned(), Value::Boolean(command.confirm));
-                row.insert("refresh".to_owned(), Value::Boolean(command.refresh));
-                row.insert("shell".to_owned(), Value::Boolean(command.shell));
-                row.insert("timeout-ms".to_owned(), Value::Integer(i64::from(command.timeout_ms)));
-                row.insert("run".to_owned(), Value::String(command.run.clone()));
-                Value::Table(row)
-            })
-            .collect();
-        table.insert("command".to_owned(), Value::Array(rows));
-        table
-    }
-}
-
-fn boolean(table: &toml::Table, key: &str, fallback: bool) -> bool {
-    table.get(key).and_then(Value::as_bool).unwrap_or(fallback)
-}
-
-fn parse_surfaces(
-    value: Option<&Value>,
-    setting: &str,
-    warnings: &mut Vec<ContextWarning>,
-) -> Option<Vec<MenuSurface>> {
-    let value = value?;
-    let list = value.as_array().or_else(|| {
-        warnings.push(ContextWarning {
-            setting: setting.to_owned(),
-            value: display(value),
-            expected: "an array of files, background, trash, sidebar".to_owned(),
-            fallback: "the default surface".to_owned(),
-        });
-        None
-    })?;
-    let mut surfaces = Vec::new();
-    for item in list {
-        let Some(token) = item.as_str() else {
-            warnings.push(ContextWarning {
-                setting: setting.to_owned(),
-                value: display(item),
-                expected: "one of files, background, trash, sidebar".to_owned(),
-                fallback: "nothing".to_owned(),
-            });
-            continue;
-        };
-        let Some(surface) = MenuSurface::parse(token) else {
-            warnings.push(ContextWarning {
-                setting: setting.to_owned(),
-                value: format!("'{token}'"),
-                expected: "one of files, background, trash, sidebar".to_owned(),
-                fallback: "nothing".to_owned(),
-            });
-            continue;
-        };
-        if !surfaces.contains(&surface) {
-            surfaces.push(surface);
-        }
-    }
-    if surfaces.is_empty() { None } else { Some(surfaces) }
 }
 
 fn display(value: &Value) -> String {
@@ -1240,10 +756,6 @@ fn display(value: &Value) -> String {
         Value::String(text) => format!("'{text}'"),
         other => other.to_string(),
     }
-}
-
-fn surface_values(surfaces: &[MenuSurface]) -> Vec<Value> {
-    surfaces.iter().map(|surface| Value::String(surface.key().to_owned())).collect()
 }
 
 /// The icon role of a file menu entry.
@@ -1356,6 +868,35 @@ mod tests {
         let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
         assert!(parsed.commands().is_empty());
         assert!(!parsed.warnings().is_empty());
+    }
+
+    #[test]
+    fn reorder_ms_round_trips_through_toml() {
+        let mut document = ContextMenuSettings::default();
+        document.set_reorder_ms(250);
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(document.to_toml()));
+
+        assert_eq!(parsed.reorder_ms(), 250);
+    }
+
+    #[test]
+    fn an_out_of_range_command_timeout_warns_and_falls_back() {
+        let mut table = toml::Table::new();
+        let mut row = toml::Table::new();
+        row.insert("id".to_owned(), Value::String("slow".to_owned()));
+        row.insert("run".to_owned(), Value::String("true".to_owned()));
+        row.insert("timeout-ms".to_owned(), Value::Integer(999_999));
+        table.insert("command".to_owned(), Value::Array(vec![Value::Table(row)]));
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        let command = parsed.commands().first().expect("the command still loads");
+        assert_eq!(command.timeout_ms, super::TIMEOUT_MS_DEFAULT);
+        assert!(
+            parsed.warnings().iter().any(|warning| warning.setting.ends_with(".timeout-ms")),
+            "the clamp is reported instead of silent: {:?}",
+            parsed.warnings()
+        );
     }
 
     #[test]
@@ -1601,6 +1142,30 @@ mod tests {
         assert_eq!(Some(submenu.session), listed, "the layout reference keeps targeting it");
         assert_eq!(submenu.label, "Ouvrir");
         assert_eq!(submenu.entries.len(), 1);
+    }
+
+    #[test]
+    fn a_submenu_entry_may_reference_a_later_submenu() {
+        let row = |id: &str, entries: Vec<Value>| {
+            let mut row = toml::Table::new();
+            row.insert("id".to_owned(), Value::String(id.to_owned()));
+            row.insert("entries".to_owned(), Value::Array(entries));
+            Value::Table(row)
+        };
+        let mut table = toml::Table::new();
+        table.insert(
+            "submenu".to_owned(),
+            Value::Array(vec![
+                row("first", vec![Value::String("menu:second".to_owned())]),
+                row("second", vec![Value::String("preview".to_owned())]),
+            ]),
+        );
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        let first = parsed.submenus().iter().find(|submenu| submenu.id == "first").expect("first submenu");
+        let second = parsed.submenus().iter().find(|submenu| submenu.id == "second").expect("second submenu");
+        assert_eq!(entry_id(*first.entries.first().expect("the forward entry")), Some(second.session));
+        assert!(parsed.warnings().is_empty(), "{:?}", parsed.warnings());
     }
 
     fn entry_id(entry: MenuEntry) -> Option<super::SubmenuId> {

@@ -37,11 +37,6 @@ pub(crate) fn progress_start(
     runtime.apply_toast_effects(app, effects);
 }
 
-pub(crate) fn dismiss(runtime: &mut ShellRuntime, app: &App, id: ToastId) {
-    let effects = runtime.notify.dismiss(id);
-    runtime.apply_toast_effects(app, effects);
-}
-
 pub(crate) fn dismiss_all(runtime: &mut ShellRuntime, app: &App) {
     let effects = runtime.notify.dismiss_all();
     runtime.apply_toast_effects(app, effects);

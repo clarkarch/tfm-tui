@@ -45,6 +45,10 @@ pub const TIMEOUT_MS: u64 = 30_000;
 /// The staged byte ceiling: 512 MiB counted from decoded lengths.
 pub const CAP: usize = 512 * 1024 * 1024;
 
+/// The staged entry ceiling for one fetch, so a far machine listing cannot
+/// grow the walk without bound.
+pub const ENTRY_CAP: usize = 100_000;
+
 /// The keys one response carries, once the frame is split.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Keys {
@@ -266,6 +270,8 @@ pub struct Fetch {
     next: u32,
     /// The decoded bytes already staged.
     staged: usize,
+    /// The entries handed out so far.
+    entries: usize,
     /// The pending request, if any.
     pending: Option<Pending>,
     /// The last request token, monotonic.
@@ -283,6 +289,7 @@ impl Fetch {
             roots: Vec::new(),
             next: 1,
             staged: 0,
+            entries: 0,
             pending: None,
             token: 0,
         }
@@ -326,6 +333,9 @@ impl Fetch {
     fn start(&mut self, uri_list: &[String]) -> Vec<Effect> {
         if !matches!(self.phase, Phase::Idle) {
             return Vec::new();
+        }
+        if over_cap(0, uri_list.len()) {
+            return self.abort(over_entries());
         }
         let mut names = Vec::with_capacity(uri_list.len());
         for uri in uri_list {
@@ -377,6 +387,10 @@ impl Fetch {
         let Some(served) = pending.served else {
             return self.abort("a remote entry arrived without a kind".to_owned());
         };
+        if over_cap(self.entries, 1) {
+            return self.abort(over_entries());
+        }
+        self.entries = self.entries.saturating_add(1);
         match served {
             Served::File | Served::Symlink => {
                 let kind = if served == Served::File { EntryKind::File } else { EntryKind::Symlink };
@@ -389,6 +403,7 @@ impl Fetch {
                 let Some(names) = child_names(&bytes) else {
                     return self.abort("a remote folder held an unsafe name".to_owned());
                 };
+                let overflow = over_cap(self.entries, names.len());
                 let mut effects = vec![Effect::Entry {
                     name: pending.name.clone(),
                     directory: true,
@@ -405,6 +420,11 @@ impl Fetch {
                     next: 1,
                     prefix: pending.name,
                 });
+                // The handle is registered first, so the abort releases it.
+                if overflow {
+                    effects.extend(self.abort(over_entries()));
+                    return effects;
+                }
                 effects.extend(self.drive());
                 effects
             }
@@ -512,6 +532,16 @@ impl Fetch {
             }
         }
     }
+}
+
+/// Whether `adding` more entries would pass [`ENTRY_CAP`].
+fn over_cap(entries: usize, adding: usize) -> bool {
+    entries.saturating_add(adding) > ENTRY_CAP
+}
+
+/// The abort message for the entry ceiling.
+fn over_entries() -> String {
+    format!("the remote drop is over {ENTRY_CAP} entries")
 }
 
 /// The key a response frame names, or `None` when it names none.
@@ -836,5 +866,44 @@ mod tests {
         let mut fetch = Fetch::new(1);
         let _ = start(&mut fetch, &["file:///a/x"]);
         assert_eq!(start(&mut fetch, &["file:///a/y"]), Vec::new());
+    }
+
+    #[test]
+    fn the_entry_ceiling_boundary_saturates() {
+        assert!(!super::over_cap(0, 0));
+        assert!(!super::over_cap(super::ENTRY_CAP - 1, 1), "exactly the ceiling fits");
+        assert!(super::over_cap(super::ENTRY_CAP, 1));
+        assert!(super::over_cap(0, super::ENTRY_CAP + 1));
+        assert!(super::over_cap(usize::MAX, 1));
+    }
+
+    #[test]
+    fn a_directory_listing_over_the_entry_cap_aborts_and_releases_its_handle() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/dir"]);
+        let names: String = (0..=super::ENTRY_CAP).map(|index| format!("n{index}")).collect::<Vec<_>>().join("\0");
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::Directory(3), names.as_bytes(), true);
+        assert_eq!(
+            eof(&mut fetch, uri_keys(1, 1)),
+            [
+                vec![dir_entry("dir")],
+                vec![Effect::ReleaseHandle(3)],
+                vec![Effect::Abort(format!("the remote drop is over {} entries", super::ENTRY_CAP))],
+            ]
+            .concat(),
+            "the abort comes with the handle it opened"
+        );
+        assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn a_uri_list_over_the_entry_cap_aborts_before_requesting_anything() {
+        let mut fetch = Fetch::new(1);
+        let uris: Vec<String> = (0..=super::ENTRY_CAP).map(|index| format!("file:///a/{index}")).collect();
+        assert_eq!(
+            fetch.transition(Event::Start { uri_list: uris }),
+            vec![Effect::Abort(format!("the remote drop is over {} entries", super::ENTRY_CAP))]
+        );
+        assert!(fetch.is_idle());
     }
 }

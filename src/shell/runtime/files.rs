@@ -291,6 +291,13 @@ impl ShellRuntime {
                 );
             }
         }
+        // The window is the only paintable set: an owner outside it holds a
+        // decode that can never show, so prune on every sync that moved it.
+        let mounted = match mode {
+            ViewMode::Grid => pane.grid.mounted_indices(),
+            ViewMode::List => pane.list.mounted_indices(),
+        };
+        self.thumbs.prune(side, mode, &mounted);
         if inline.is_some() {
             self.focus_inline();
         }

@@ -31,6 +31,9 @@
 //! - `Live::Ending` holds the payload and the announced op after `Live` stops
 //!   accepting hovers, so the epilogue can still trash the sources.
 //! - Only one incoming drop and one remote fetch may be non-idle, ever.
+//! - The incoming assembly and the remote walk are bounded: a payload, a
+//!   request, an entry count, and a staged byte total all have ceilings, and
+//!   passing one cancels instead of growing.
 //! - The staging directory is removed on finish, error, leave, abort, and
 //!   shutdown; a batch that copies out of staging keeps it until the last of its
 //!   jobs settles.

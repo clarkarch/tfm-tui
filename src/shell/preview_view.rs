@@ -600,7 +600,7 @@ impl PreviewView {
 fn widest_line(app: &App, text: &str, tab_width: u32) -> u16 {
     let context = app.session().context();
     let method = app.width_method();
-    let measure = |value: &str| context.text_width(value, method).unwrap_or(0);
+    let measure = crate::text::measure_with(|value| context.text_width(value, method).ok());
     let widest = text.split('\n').map(|line| measure(&expand_tabs(line, tab_width, &measure))).max().unwrap_or(0);
     u16::try_from(widest).unwrap_or(u16::MAX)
 }
@@ -698,6 +698,7 @@ mod tests {
     use super::{FolderRowSpec, FolderTone, InfoPaint, PreviewView};
     use crate::browser::geometry::WrapMode;
     use crate::icons::IconRecipe;
+    use crate::shell::layout::screen_cell;
     use crate::theme::{TerminalThemeInput, ThemeOverrides, ThemeSettings, resolve};
     use opentui::prelude::{Container, ScrollAction, Widget};
     use opentui::testing::{Capture, TestApp};
@@ -788,7 +789,8 @@ mod tests {
         app.root().add(view.root());
         let _ = app.render();
         let rect = view.bar.widget().rect();
-        let (left, top, width) = (rect.screen_x as u16, rect.screen_y as u16, rect.width as u16);
+        let (left, top, width) =
+            (screen_cell(rect.screen_x), screen_cell(rect.screen_y), screen_cell(f64::from(rect.width)));
         let max = view.scroll_widget().content_view().rect().width - rect.width;
 
         app.click(left + width - 2, top);
@@ -811,7 +813,8 @@ mod tests {
         app.root().add(view.root());
         let _ = app.render();
         let rect = view.bar.widget().rect();
-        let (left, top, width) = (rect.screen_x as u16, rect.screen_y as u16, rect.width as u16);
+        let (left, top, width) =
+            (screen_cell(rect.screen_x), screen_cell(rect.screen_y), screen_cell(f64::from(rect.width)));
 
         app.click(left + 1, top);
         assert_eq!(view.scroll_widget().scroll_position().0, 0.0, "pressing the thumb only grabs it");
@@ -834,7 +837,7 @@ mod tests {
         app.root().add(view.root());
         let _ = app.render();
         let rect = view.bar.widget().rect();
-        let (left, top) = (rect.screen_x as u16, rect.screen_y as u16);
+        let (left, top) = (screen_cell(rect.screen_x), screen_cell(rect.screen_y));
 
         app.drag((left + 1, top), (left + 20, top));
         let dragged = view.scroll_widget().scroll_position().0;

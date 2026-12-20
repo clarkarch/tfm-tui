@@ -1,6 +1,12 @@
 //! `OpenTUI` widgets for the app shell.
 
+mod build;
+mod focus;
 mod pointer;
+mod status;
+
+use build::{build_files, build_sidebar, terminal_close_background};
+pub(crate) use focus::ShellFocusAdapter;
 
 use super::layout::ShellLayout;
 use super::preview_view::PreviewView;
@@ -96,41 +102,6 @@ struct MessageMounted {
     tint: Color,
     flatten: Color,
     generation: u64,
-}
-
-/// Framework-owned focus state for global input routing.
-#[derive(Debug, Clone)]
-pub(crate) struct ShellFocusAdapter {
-    target: Rc<Cell<FocusTarget>>,
-    inline_focused: Rc<Cell<bool>>,
-}
-
-impl ShellFocusAdapter {
-    fn new() -> Self {
-        Self {
-            target: Rc::new(Cell::new(FocusTarget::Workspace(WorkspaceRegion::Files))),
-            inline_focused: Rc::new(Cell::new(false)),
-        }
-    }
-
-    /// The current focus target.
-    pub(crate) fn target(&self) -> FocusTarget {
-        self.target.get()
-    }
-
-    fn set(&self, target: FocusTarget) {
-        self.target.set(target);
-    }
-
-    /// Whether a mounted row editor actually holds native focus.
-    pub(crate) fn inline_focused(&self) -> bool {
-        self.inline_focused.get()
-    }
-
-    /// Record whether a row editor is mounted and focused.
-    pub(crate) fn set_inline_focused(&self, focused: bool) {
-        self.inline_focused.set(focused);
-    }
 }
 
 /// The mounted widgets that make up the app shell.
@@ -680,123 +651,9 @@ impl ShellView {
         self.file_area(side).tab_strip.visible(visible);
     }
 
-    /// Update one file pane's status text.
-    pub(crate) fn set_status(
-        &mut self,
-        side: PaneSide,
-        text: String,
-        align: crate::config::Alignment,
-        tone: StatusTone,
-    ) {
-        let color = Self::status_fg(tone, self.status_text_color, self.status_muted_color);
-        let files = self.file_area_mut(side);
-        files.status_tone = tone;
-        files.status_text.set_text(text);
-        files.status_text.align(match align {
-            crate::config::Alignment::Left => Alignment::Left,
-            crate::config::Alignment::Center => Alignment::Center,
-            crate::config::Alignment::Right => Alignment::Right,
-        });
-        files.status_text.fg(color);
-    }
-
-    fn status_fg(tone: StatusTone, text: OpenColor, muted: OpenColor) -> OpenColor {
-        match tone {
-            StatusTone::Summary => muted,
-            StatusTone::Transient => text,
-        }
-    }
-
-    /// Apply the full status bar settings to the mounted widgets.
-    pub(crate) fn apply_status(&mut self, settings: StatusBarSettings, file_surface: OpenColor) {
-        self.status = settings;
-        let (background, text, muted) =
-            super::surfaces::status_colors(settings.surface(), &self.resolved, file_surface);
-        self.status_text_color = text;
-        self.status_muted_color = muted;
-        for files in &self.files {
-            files.status.bg(background);
-            files.status.padding_x(settings.padding());
-            files.status.visible(settings.enabled());
-            files.status.mouse_pointer(if settings.click() == crate::config::StatusClick::None {
-                MousePointer::DEFAULT
-            } else {
-                MousePointer::POINTER
-            });
-            files.status_text.fg(Self::status_fg(files.status_tone, text, muted));
-        }
-        self.apply_status_order(settings.position());
-    }
-
-    fn apply_status_style(&mut self) {
-        let file_surface = if self.transparent_bg == TransparentBg::Force {
-            OpenColor::TRANSPARENT
-        } else {
-            match self.ui_style {
-                UiStyle::Solid => self.theme.background,
-                UiStyle::Outline => OpenColor::TRANSPARENT,
-            }
-        };
-        let (background, text, muted) =
-            super::surfaces::status_colors(self.status.surface(), &self.resolved, file_surface);
-        self.status_text_color = text;
-        self.status_muted_color = muted;
-        for files in &self.files {
-            files.status.bg(background);
-            files.status_text.fg(Self::status_fg(files.status_tone, text, muted));
-        }
-    }
-
     /// Store the published resolved theme used for status contrast repair.
     pub(crate) fn set_resolved_theme(&mut self, resolved: ResolvedTheme) {
         self.resolved = resolved;
-    }
-
-    /// Adopt new status settings and repaint the bar.
-    pub(crate) fn apply_status_settings(&mut self, settings: StatusBarSettings) {
-        self.status = settings;
-        self.refresh_status();
-    }
-
-    /// Repaint the status bar from its current settings and theme.
-    pub(crate) fn refresh_status(&mut self) {
-        let file_surface = if self.transparent_bg == TransparentBg::Force {
-            OpenColor::TRANSPARENT
-        } else {
-            match self.ui_style {
-                UiStyle::Solid => self.theme.background,
-                UiStyle::Outline => OpenColor::TRANSPARENT,
-            }
-        };
-        let status = self.status;
-        self.apply_status(status, file_surface);
-    }
-
-    /// Reorder the file-region children for the bar position.
-    fn apply_status_order(&self, position: BarPosition) {
-        for (index, files) in self.files.iter().enumerate() {
-            files.root.clear();
-            // The tab strip is above the directory bar in both orders; the
-            // status bar is the only child that moves.
-            files.root.add(&files.tab_strip);
-            match position {
-                BarPosition::Bottom => {
-                    files.root.add(&files.directory_bar);
-                    files.root.add(&files.body);
-                    files.root.add(&files.status);
-                }
-                BarPosition::Top => {
-                    files.root.add(&files.status);
-                    files.root.add(&files.directory_bar);
-                    files.root.add(&files.body);
-                }
-            }
-            // The drawer is the last row of the file column, below the status
-            // bar, so it never splits the bars from the rows they describe.
-            if self.terminal_inside && index == self.terminal_side.index() {
-                files.root.add(&self.terminal);
-            }
-        }
     }
 
     /// Show or clear the shell notice.
@@ -853,119 +710,6 @@ impl ShellView {
             self.terminal.border_color(self.theme.border);
             self.terminal_title.fg(self.theme.muted);
         }
-    }
-}
-
-fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarWidgets {
-    let title = SidebarTitleView::new(app, resolved);
-    let header = title.widget().clone().bg(theme.surface);
-    let body = View::new(app).column().grow(1.0).bg(theme.surface);
-    let root = View::new(app).column().width(24).bg(theme.surface).focusable(true).child(&header).child(&body);
-
-    SidebarWidgets { root, header, body, title }
-}
-
-fn build_files(app: &App, _target: &Target, theme: &Theme, resolved: &ResolvedTheme, proxy: &AppProxy) -> FileWidgets {
-    let tab_strip =
-        View::new(app).row().height(1).min_height(1).bg(theme.background).padding_x(TAB_STRIP_PAD_X).visible(false);
-    let directory_bar = View::new(app).row().height(1).bg(theme.background).padding_x(1);
-    let title = Text::new(app, "Files").fg(theme.muted).selectable(false);
-    let empty = Text::new(app, "Files can't be shown yet.").fg(theme.muted).selectable(false);
-    let message = build_message(app, theme);
-    // A border and no fill: any box fill, even a fully transparent one,
-    // unreserves the image cells it covers, so a filled marquee blanks every
-    // icon and thumbnail inside it. Turning the fill off leaves only the
-    // accent border painting.
-    let band = View::new(app)
-        .absolute()
-        .position(Edge::Left, 0u32)
-        .position(Edge::Top, 0u32)
-        .size(1u32, 1u32)
-        .border(BorderStyle::Rounded)
-        .border_color(super::theme_adapter::to_open_color(resolved.accent))
-        .fill(false)
-        .z_index(10)
-        .visible(false);
-    let body = View::new(app)
-        .column()
-        .grow(1.0)
-        .bg(theme.background)
-        .padding_x(1)
-        .gap(1)
-        .child(&title)
-        .child(&empty)
-        .child(&band);
-    let status_text =
-        Text::new(app, "0 selected").fg(theme.muted).wrap(WrapMode::None).truncate(true).selectable(false);
-    status_text.grow(1.0);
-    let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
-    let status_proxy = proxy.clone();
-    status.on_click(move |_, _| {
-        let _ = status_proxy.send(RuntimeEvent::StatusBarClick);
-    });
-    let root = View::new(app)
-        .column()
-        .grow(1.0)
-        .bg(theme.background)
-        .focusable(true)
-        .child(&tab_strip)
-        .child(&directory_bar)
-        .child(&body)
-        .child(&status);
-
-    FileWidgets {
-        root,
-        tab_strip,
-        directory_bar,
-        body,
-        band,
-        title,
-        message,
-        grid: None,
-        list: None,
-        status,
-        status_text,
-        status_tone: StatusTone::Summary,
-    }
-}
-
-fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
-    let icon = IconView::new(app, MESSAGE_ICON_SLOT.width(), MESSAGE_ICON_SLOT.height());
-    let caption = Text::new(app, "")
-        .fg(theme.muted)
-        .wrap(WrapMode::Word)
-        .max_width(60)
-        .align(Alignment::Center)
-        .selectable(false);
-    let detail = Text::new(app, "")
-        .fg(theme.muted)
-        .wrap(WrapMode::Word)
-        .max_width(60)
-        .align(Alignment::Center)
-        .selectable(false)
-        .visible(false);
-    let root = View::new(app)
-        .column()
-        .grow(1.0)
-        .justify(Justify::Center)
-        .align_items(Align::Center)
-        .child(icon.slot())
-        .child(&View::new(app).height(1))
-        .child(&caption)
-        .child(&detail);
-    MessageWidgets { root, icon, caption, detail, mounted: None }
-}
-
-/// The fill behind the terminal header's close glyph.
-///
-/// The drawer is chrome, not a floating panel: under Force (or Outline, which
-/// has no rest fill) the glyph keeps straight alpha instead of painting an
-/// opaque square on the transparent bar.
-fn terminal_close_background(transparent_bg: TransparentBg, ui_style: UiStyle, surface: Color) -> Color {
-    if transparent_bg == TransparentBg::Force || ui_style == UiStyle::Outline {
-        Color::from_rgba(0, 0, 0, 0)
-    } else {
-        surface
     }
 }
 

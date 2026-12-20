@@ -89,20 +89,6 @@ pub fn memfd(name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC)
 }
 
-/// Allocates a memfd and a matching [`Stdio`] for a spawned child.
-///
-/// The returned descriptor stays open in the parent for a capped read after the
-/// child exits, so a full pipe buffer can never wedge the child.
-///
-/// # Errors
-///
-/// The error of the failing create or duplicate.
-pub fn memfd_stdio(name: &str) -> Result<(rustix::fd::OwnedFd, Stdio), Errno> {
-    let fd = memfd(name)?;
-    let child = rustix::io::dup(&fd)?;
-    Ok((fd, Stdio::from(child)))
-}
-
 /// Duplicates `fd`.
 ///
 /// # Errors

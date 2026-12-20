@@ -97,22 +97,13 @@ fn percent_decode(value: &str) -> Result<Vec<u8>, UriError> {
         let low_index = index.checked_add(2).ok_or(UriError::MalformedEscape)?;
         let high = bytes.get(high_index).ok_or(UriError::MalformedEscape)?;
         let low = bytes.get(low_index).ok_or(UriError::MalformedEscape)?;
-        let high_value = hex_value(*high).ok_or(UriError::MalformedEscape)?;
-        let low_value = hex_value(*low).ok_or(UriError::MalformedEscape)?;
+        let high_value = crate::text::hex_nibble(char::from(*high)).ok_or(UriError::MalformedEscape)?;
+        let low_value = crate::text::hex_nibble(char::from(*low)).ok_or(UriError::MalformedEscape)?;
         decoded.push((high_value << 4) | low_value);
         index = low_index + 1;
     }
 
     Ok(decoded)
-}
-
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(unix)]

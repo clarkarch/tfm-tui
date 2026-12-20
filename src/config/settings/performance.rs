@@ -93,7 +93,7 @@ fn next_archive_cache_mode(
 ) -> Option<crate::thumbs::CacheMode> {
     let choices = [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory];
     let current_index = choices.iter().position(|choice| *choice == current)?;
-    let next_index = next_index(current_index, choices.len(), direction);
+    let next_index = next_index(current_index, choices.len(), direction)?;
     choices.get(next_index).copied()
 }
 
@@ -101,6 +101,6 @@ fn next_archive_cache_mode(
 fn next_cache_mode(current: crate::thumbs::CacheMode, direction: SettingDirection) -> Option<crate::thumbs::CacheMode> {
     let choices = [crate::thumbs::CacheMode::Off, crate::thumbs::CacheMode::Memory, crate::thumbs::CacheMode::Disk];
     let current_index = choices.iter().position(|choice| *choice == current)?;
-    let next_index = next_index(current_index, choices.len(), direction);
+    let next_index = next_index(current_index, choices.len(), direction)?;
     choices.get(next_index).copied()
 }

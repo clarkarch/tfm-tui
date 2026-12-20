@@ -1,0 +1,355 @@
+//! Inline create and rename, trash actions, and undo/redo replay.
+
+#![allow(clippy::indexing_slicing, reason = "path lists are checked non-empty before indexing")]
+
+use super::super::ShellRuntime;
+use super::batch::{BatchKind, OperationPlace};
+use crate::fs::location::Location;
+use crate::notify::ProgressUnit;
+use crate::notify::text::items;
+use crate::ops::{
+    Conflict, CopyJob, CreateJob, CreateKind as OpCreateKind, DeleteJob, Guard, Job, Landing, MoveJob, RestoreJob,
+    TrashJob, UndoStep,
+};
+use crate::shell::inline_edit::{CreateKind, InlineEdit};
+use crate::shell::state::ShellEvent;
+use crate::sys;
+use crate::work::Priority;
+use opentui::prelude::{App, Cx};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+impl ShellRuntime {
+    /// Classify the current location once for action guards.
+    pub(in crate::shell::runtime) fn operation_place(&self) -> OperationPlace {
+        match self.active_pane().tabs.browser().location() {
+            // An archive is read-only like a virtual place: no operation may
+            // target a synthetic member URI.
+            Location::Recent | Location::Starred | Location::Archive { .. } => OperationPlace::Virtual,
+            Location::Directory(path) if self.is_trash_path(path) => OperationPlace::Trash,
+            Location::Directory(_) => OperationPlace::Real,
+        }
+    }
+
+    pub(in crate::shell::runtime) fn require_real(&mut self, app: &App, verb: &str) -> bool {
+        if self.operation_place() == OperationPlace::Real {
+            return true;
+        }
+        let verb = verb.to_lowercase();
+        let text = if self.operation_place() == OperationPlace::Trash {
+            format!("Can't {verb}: leave the Trash first.")
+        } else {
+            format!("Can't {verb}: open a folder first.")
+        };
+        self.push_info(app, &text);
+        false
+    }
+
+    /// Confirm and start a permanent delete for the selection.
+    pub(in crate::shell::runtime) fn delete_forever_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.refuse_archive_write(cx.app(), "Delete") {
+            return;
+        }
+        if self.operation_place() != OperationPlace::Trash {
+            self.push_info(cx.app(), "Can't delete permanently: open the Trash first.");
+            return;
+        }
+        let paths = self.operation_paths(cx.app());
+        if paths.is_empty() {
+            self.push_info(cx.app(), "Select a file or folder first.");
+            return;
+        }
+        let body = if paths.len() == 1 {
+            format!("'{}' can't be recovered.", paths[0].display())
+        } else {
+            format!("{} can't be recovered.", items(paths.len()))
+        };
+        self.open_confirm(
+            cx,
+            "Delete forever?",
+            &body,
+            crate::shell::dialog::Consequence::Destructive,
+            "Delete",
+            super::super::dialogs::DialogFollowup::DeleteForever(paths),
+        );
+    }
+
+    /// Confirm and empty the Trash.
+    pub(in crate::shell::runtime) fn empty_trash_confirm(&mut self, cx: &mut Cx<'_>) {
+        let body = self.places_environment.as_ref().map_or_else(String::new, |environment| {
+            let table = sys::mounts::MountTable::read().unwrap_or_default();
+            let roots = crate::fs::trash::all_roots(environment.home(), environment.data_home(), &table);
+            format!("This removes {} from every Trash.", items(crate::fs::trash::count_entries(&roots)))
+        });
+        self.open_confirm(
+            cx,
+            "Empty Trash?",
+            &body,
+            crate::shell::dialog::Consequence::Destructive,
+            "Empty",
+            super::super::dialogs::DialogFollowup::EmptyTrash,
+        );
+    }
+
+    /// Restore the trashed selection.
+    pub(in crate::shell::runtime) fn restore_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.operation_place() != OperationPlace::Trash {
+            self.push_info(cx.app(), "Can't restore: open the Trash first.");
+            return;
+        }
+        let paths = self.operation_paths(cx.app());
+        if paths.is_empty() {
+            self.push_info(cx.app(), "Select a trashed item first.");
+            return;
+        }
+        self.restore_entries(cx, paths);
+    }
+
+    /// Rename one item or open the bulk dialog for a multi-selection.
+    pub(in crate::shell::runtime) fn rename_selection(&mut self, cx: &mut Cx<'_>) {
+        if self.refuse_archive_write(cx.app(), "Rename") {
+            return;
+        }
+        if self.operation_place() == OperationPlace::Virtual {
+            self.push_info(cx.app(), "Can't rename: Recent and Starred are read-only.");
+            return;
+        }
+        let paths = self.operation_paths(cx.app());
+        if paths.is_empty() {
+            self.push_info(cx.app(), "Select a file or folder first.");
+            return;
+        }
+        if paths.len() > 1 {
+            self.open_bulk_rename(cx, paths);
+        } else if let Some(path) = paths.first() {
+            self.open_inline_rename(cx, path.clone());
+        }
+    }
+
+    /// Starts inline creation with a unique placeholder.
+    pub(in crate::shell::runtime) fn create_inline(&mut self, cx: &mut Cx<'_>, kind: CreateKind) {
+        if self.refuse_archive_write(cx.app(), "Create") {
+            return;
+        }
+        if !self.require_real(cx.app(), "Create") {
+            return;
+        }
+        let Some(parent) = self.directory() else {
+            self.push_info(cx.app(), "Can't create: open a folder first.");
+            return;
+        };
+        let base = match kind {
+            CreateKind::File => "Untitled.txt",
+            CreateKind::Folder => "Untitled folder",
+        };
+        // A quick second press while the placeholder or its job is pending
+        // reuses the editor already running, so a stray placeholder can never
+        // be orphaned.
+        if self.pending_create.is_some() {
+            return;
+        }
+        if self.state.inline_edit().is_some() {
+            if self.state.inline_edit().and_then(InlineEdit::placeholder).is_some() {
+                return;
+            }
+            self.cancel_inline(cx.app());
+        }
+        let mut candidate = parent.join(base);
+        let mut index = 1_u32;
+        while sys::stat::lstat(&candidate).is_ok() {
+            candidate = parent.join(crate::fs::name::copy_name(OsStr::new(base), index));
+            index = index.saturating_add(1);
+        }
+        let job = CreateJob::new(
+            candidate.clone(),
+            match kind {
+                CreateKind::File => OpCreateKind::File,
+                CreateKind::Folder => OpCreateKind::Folder,
+            },
+        );
+        let handle = self.ops.submit(Job::Create(job), Priority::Visible(0));
+        self.pending_create = Some((handle.id(), candidate, kind));
+    }
+
+    /// Opens the rename editor.
+    pub(in crate::shell::runtime) fn open_inline_rename(&mut self, cx: &mut Cx<'_>, path: PathBuf) {
+        let edit = InlineEdit::rename(path.clone());
+        self.open_inline(cx, edit, path);
+    }
+
+    fn open_inline(&mut self, cx: &mut Cx<'_>, edit: InlineEdit, path: PathBuf) {
+        for effect in self.state.transition(ShellEvent::OpenInlineEdit { edit, path }) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Undo one batch.
+    pub(in crate::shell::runtime) fn undo_batch(&mut self, cx: &mut Cx<'_>) {
+        let Some((batch, redo_epoch)) = self.undo_history.undo() else {
+            self.push_info(cx.app(), "Nothing to undo.");
+            return;
+        };
+        let generation = self.undo_history.generation();
+        let mut jobs = Vec::new();
+        // The redo plan stays in lockstep with `jobs`: a step with no resolved
+        // root pushes neither, so the plan index always names the same twin.
+        let mut pending = Vec::new();
+        for step in batch.steps.into_iter().rev() {
+            match &step {
+                UndoStep::CopyLanded { path, identity, .. }
+                | UndoStep::Created { path, identity, .. }
+                | UndoStep::Extracted { path, identity } => {
+                    jobs.push(Self::delete_job(path.clone(), *identity));
+                }
+                UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
+                    jobs.push(Self::move_job(to.clone(), from.clone(), *identity, false));
+                }
+                UndoStep::Trashed { trash_name, identity, .. }
+                | UndoStep::VictimStashed { trash_name, original: _, identity } => {
+                    let Some((root, name)) = Self::trash_root_of(trash_name) else {
+                        continue;
+                    };
+                    let mut job = RestoreJob::new(root, name);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Restore(job), trash_name.clone(), trash_name.clone()));
+                }
+                UndoStep::Restored { original, identity, .. } => {
+                    let Some(root) = self.root_for(original) else {
+                        continue;
+                    };
+                    let mut job = TrashJob::new(original.clone(), root);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Trash(job), original.clone(), original.clone()));
+                }
+            }
+            pending.push(step);
+        }
+        self.finish_replay(cx, "Undo", jobs, &pending, generation, BatchKind::Undo, redo_epoch);
+    }
+
+    /// Redo one batch.
+    pub(in crate::shell::runtime) fn redo_batch(&mut self, cx: &mut Cx<'_>) {
+        let Some(batch) = self.undo_history.redo() else {
+            self.push_info(cx.app(), "Nothing to redo.");
+            return;
+        };
+        let generation = self.undo_history.generation();
+        let mut jobs = Vec::new();
+        // The new undo plan stays in lockstep with `jobs`: a step with no
+        // resolved root pushes neither, so a skipped step cannot shift the
+        // refreshed twin for every later job.
+        let mut pending = Vec::new();
+        for step in batch.steps {
+            match &step {
+                UndoStep::CopyLanded { from, path, identity: _, source_identity } => {
+                    // Undo restored the victim first, so redo replaces it again.
+                    let mut job = CopyJob::new(from.clone(), path.clone(), false, Landing::Exact, Conflict::Replace);
+                    job.guard = source_identity.map_or(Guard::None, Guard::Same);
+                    job.trash_root = self
+                        .places_environment
+                        .as_ref()
+                        .map(|environment| crate::fs::trash::TrashRoot::home(environment.data_home()));
+                    jobs.push((Job::Copy(job), path.clone(), path.clone()));
+                }
+                UndoStep::Created { path, kind, .. } => {
+                    jobs.push((Job::Create(CreateJob::new(path.clone(), *kind)), path.clone(), path.clone()));
+                }
+                UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
+                    jobs.push(Self::move_job(from.clone(), to.clone(), *identity, false));
+                }
+                // A redo of a trash (or of a stashed replacement victim) trashes
+                // again through the trash writer, so its info file is recreated.
+                UndoStep::Trashed { original, identity, .. } | UndoStep::VictimStashed { original, identity, .. } => {
+                    let Some(root) = self.root_for(original) else {
+                        continue;
+                    };
+                    let mut job = TrashJob::new(original.clone(), root);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Trash(job), original.clone(), original.clone()));
+                }
+                UndoStep::Extracted { .. } => continue,
+                UndoStep::Restored { original, trash_name, identity } => {
+                    let Some((root, name)) = Self::trash_root_of(trash_name) else {
+                        continue;
+                    };
+                    let mut job = RestoreJob::new(root, name);
+                    job.guard = Guard::Same(*identity);
+                    jobs.push((Job::Restore(job), trash_name.clone(), original.clone()));
+                }
+            }
+            pending.push(step);
+        }
+        self.finish_replay(cx, "Redo", jobs, &pending, generation, BatchKind::Redo, 0);
+    }
+
+    fn delete_job(path: PathBuf, identity: crate::fs::identity::FileId) -> (Job, PathBuf, PathBuf) {
+        let mut job = DeleteJob::new(path.clone());
+        job.guard = Guard::Same(identity);
+        (Job::Delete(job), path.clone(), path)
+    }
+
+    fn move_job(
+        from: PathBuf,
+        to: PathBuf,
+        identity: crate::fs::identity::FileId,
+        force: bool,
+    ) -> (Job, PathBuf, PathBuf) {
+        let _ = force;
+        let mut job = MoveJob::new(from.clone(), to.clone(), false, Landing::Unique, Conflict::Fail);
+        job.guard = Guard::Same(identity);
+        (Job::Move(job), from, to)
+    }
+
+    fn trash_root_of(trash_path: &Path) -> Option<(crate::fs::trash::TrashRoot, PathBuf)> {
+        let files = trash_path.parent()?.to_path_buf();
+        let info = files.parent()?.join("info");
+        let name = trash_path.file_name().map(PathBuf::from)?;
+        Some((crate::fs::trash::TrashRoot { files, info }, name))
+    }
+
+    fn root_for(&self, original: &Path) -> Option<crate::fs::trash::TrashRoot> {
+        let environment = self.places_environment.as_ref()?;
+        let table = sys::mounts::MountTable::read().unwrap_or_default();
+        let place = crate::fs::trash::resolve_place(environment.home(), &table, original);
+        Some(crate::fs::trash::resolve_root(environment.data_home(), &place))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one replay carries its batch, steps, epoch, and label")]
+    fn finish_replay(
+        &mut self,
+        cx: &mut Cx<'_>,
+        label: &str,
+        jobs: Vec<(Job, PathBuf, PathBuf)>,
+        pending: &[UndoStep],
+        generation: u64,
+        kind: BatchKind,
+        redo_epoch: u64,
+    ) {
+        if jobs.is_empty() {
+            self.push_info(cx.app(), "Nothing to replay: no step can be undone.");
+            return;
+        }
+        let count = jobs.len();
+        let batch_id = self.next_batch;
+        self.start_job_batch(
+            cx.app(),
+            label,
+            label,
+            ProgressUnit::Members,
+            true,
+            jobs,
+            pending,
+            false,
+            false,
+            kind,
+            false,
+        );
+        if let Some(batch) = self.batches.get_mut(&batch_id) {
+            batch.history_generation = generation;
+            batch.redo_epoch = redo_epoch;
+        }
+        let steps = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
+        let gerund = if label == "Undo" { "Undoing" } else { "Redoing" };
+        self.push_success(cx.app(), &format!("{gerund} {steps}."));
+    }
+}

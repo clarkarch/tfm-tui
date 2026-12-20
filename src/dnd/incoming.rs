@@ -33,10 +33,21 @@
 //! - The finish frame is written when the data is ours: at once for a decoded
 //!   local payload, and only after the last remote byte is staged.
 //! - A fetch is aborted on leave and on shutdown, and its staging is cancelled.
+//! - The assembled payload is bounded by [`PAYLOAD_MAX`] bytes and
+//!   [`CHUNKS_MAX`] chunks. An overflow cancels the drop instead of growing the
+//!   assembly without limit.
 
 use super::protocol;
 use super::remote;
 use std::path::PathBuf;
+
+/// The assembled payload ceiling: a URI list, not file content, so 64 MiB is
+/// already hundreds of thousands of paths.
+pub const PAYLOAD_MAX: usize = 64 * 1024 * 1024;
+
+/// The chunk ceiling for one reception, so a flood of tiny frames cannot grow
+/// the chunk vector without bound.
+pub const CHUNKS_MAX: usize = 65_536;
 
 /// One effect the runtime applies after a transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +142,8 @@ enum State {
         remote: bool,
         /// The chunks received so far.
         chunks: Vec<Vec<u8>>,
+        /// The decoded bytes received so far.
+        received: usize,
     },
     /// The payload named remote files and they are being staged.
     Fetching {
@@ -225,7 +238,7 @@ impl Incoming {
             self.state = State::Idle;
             return vec![Effect::Write(protocol::cancel_drop())];
         };
-        self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new() };
+        self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new(), received: 0 };
         let mut effects = Vec::new();
         if idle {
             effects.push(Effect::Write(protocol::agree_incoming()));
@@ -247,20 +260,35 @@ impl Incoming {
     }
 
     /// Store one chunk and end the reception on the empty terminator.
+    ///
+    /// A chunk that would pass the byte or chunk ceiling cancels the drop and
+    /// clears it, so the terminal's remaining chunks are ignored.
     #[allow(clippy::fn_params_excessive_bools, reason = "the two flags are independent wire facts: remote and chunked")]
     fn chunk(&mut self, remote: bool, more: bool, bytes: Vec<u8>) -> Vec<Effect> {
-        let State::Receiving { remote: marked, chunks, .. } = &mut self.state else {
+        let State::Receiving { remote: marked, chunks, received, .. } = &mut self.state else {
             return Vec::new();
         };
         *marked |= remote;
         let end = !more && bytes.is_empty();
+        // The empty terminator is always let through: at exactly the chunk
+        // ceiling it is what finishes the payload instead of cancelling it.
+        if !end && (chunks.len() >= CHUNKS_MAX || received.saturating_add(bytes.len()) > PAYLOAD_MAX) {
+            return self.overflowed();
+        }
+        *received = received.saturating_add(bytes.len());
         chunks.push(bytes);
         if end { self.finish() } else { Vec::new() }
     }
 
+    /// Cancel a reception that outgrew its ceiling.
+    fn overflowed(&mut self) -> Vec<Effect> {
+        self.state = State::Idle;
+        vec![Effect::Write(protocol::cancel_drop()), Effect::Cancel]
+    }
+
     /// The payload is ours: decode it, or hand a remote list to the fetch.
     fn finish(&mut self) -> Vec<Effect> {
-        let State::Receiving { mime_index, remote, chunks } = std::mem::take(&mut self.state) else {
+        let State::Receiving { mime_index, remote, chunks, .. } = std::mem::take(&mut self.state) else {
             return Vec::new();
         };
         let mut payload = Vec::new();
@@ -272,7 +300,10 @@ impl Incoming {
             let uri_list = String::from_utf8_lossy(&payload).lines().map(str::to_owned).collect();
             let effects = fetch.transition(remote::Event::Start { uri_list });
             self.state = State::Fetching { fetch };
-            return effects.into_iter().map(Effect::Fetch).collect();
+            // The first fetch answer can already be an ending: an empty URI
+            // list finishes and an unsafe one aborts. Both must settle the
+            // handshake instead of leaving it stuck in `Fetching`.
+            return self.settle(effects);
         }
         let mut effects = vec![Effect::Write(protocol::finish_incoming())];
         effects.push(Effect::Drop(protocol::decode_uri_list(&payload)));
@@ -336,20 +367,30 @@ impl Incoming {
         let State::Fetching { fetch } = &mut self.state else {
             return Vec::new();
         };
-        let mut effects = Vec::new();
+        let effects = fetch.transition(event);
+        self.settle(effects)
+    }
+
+    /// Pass fetch effects on and land the handshake on an ending.
+    ///
+    /// Exactly one of `Finish` or `Abort` ends the fetch; anything else is data
+    /// the runtime applies. Both endings leave the machine `Idle`, so no first
+    /// answer can strand the drop in `Fetching`.
+    fn settle(&mut self, effects: Vec<remote::Effect>) -> Vec<Effect> {
+        let mut passed = Vec::new();
         let mut toast = None;
         let mut finished = false;
-        for effect in fetch.transition(event) {
+        for effect in effects {
             match effect {
                 remote::Effect::Finish => finished = true,
                 remote::Effect::Abort(message) => toast = Some(message),
-                other => effects.push(Effect::Fetch(other)),
+                other => passed.push(Effect::Fetch(other)),
             }
         }
         if finished {
             self.state = State::Idle;
             let mut all = vec![Effect::Write(protocol::finish_incoming())];
-            all.extend(effects);
+            all.extend(passed);
             all.push(Effect::Staged);
             all.push(Effect::Finish);
             return all;
@@ -357,11 +398,11 @@ impl Incoming {
         if let Some(message) = toast {
             self.state = State::Idle;
             let mut all = vec![Effect::Write(protocol::cancel_drop()), Effect::Cancel];
-            all.extend(effects);
+            all.extend(passed);
             all.push(Effect::ReportToast(message));
             return all;
         }
-        effects
+        passed
     }
 }
 
@@ -529,6 +570,59 @@ mod tests {
         );
         assert!(machine.is_fetching());
         assert!(!effects.contains(&write(FINISH)), "the finish waits for the staging");
+    }
+
+    #[test]
+    fn an_empty_remote_list_finishes_instead_of_sticking_in_fetching() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
+        assert_eq!(
+            data(&mut machine, Some(1), true, false, b""),
+            vec![write(FINISH), Effect::Staged, Effect::Finish],
+            "the first fetch answer is already an ending"
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn an_unsafe_remote_name_cancels_instead_of_sticking_in_fetching() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), true, true, b"file:///a/..");
+        assert_eq!(
+            data(&mut machine, Some(1), true, false, b""),
+            vec![write(CANCEL), Effect::Cancel, Effect::ReportToast("unsafe remote name: file:///a/..".to_owned())]
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_payload_over_the_byte_cap_cancels_the_drop() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), false, true, &vec![0; super::PAYLOAD_MAX]);
+        assert_eq!(
+            data(&mut machine, Some(1), false, true, b"x"),
+            vec![write(CANCEL), Effect::Cancel],
+            "one byte over the ceiling cancels instead of growing the assembly"
+        );
+        assert!(!machine.is_live());
+        assert_eq!(entered(&mut machine, Some(1)), vec![write(AGREE)], "the next drop is accepted again");
+    }
+
+    #[test]
+    fn a_chunk_flood_over_the_chunk_cap_cancels_the_drop() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
+        for _ in 0..super::CHUNKS_MAX {
+            assert_eq!(continued(&mut machine, true, b"x"), Vec::new());
+        }
+        assert_eq!(continued(&mut machine, true, b"x"), vec![write(CANCEL), Effect::Cancel]);
+        assert!(!machine.is_live());
     }
 
     #[test]

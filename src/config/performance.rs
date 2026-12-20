@@ -64,10 +64,10 @@ impl Default for PerformanceSettings {
 }
 
 impl PerformanceSettings {
-    /// Build one validated snapshot.
+    /// Build one validated snapshot, clamping the cap into range.
     #[must_use]
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent toggles")]
-    pub const fn new(
+    pub fn new(
         windowed_rendering: bool,
         streamed_loading: bool,
         thumbnails: bool,
@@ -80,7 +80,7 @@ impl PerformanceSettings {
             windowed_rendering,
             streamed_loading,
             thumbnails,
-            thumbnail_file_cap,
+            thumbnail_file_cap: Self::clamp_cap(thumbnail_file_cap),
             thumbnail_cache,
             icon_cache,
             archive_index_cache,
@@ -129,12 +129,6 @@ impl PerformanceSettings {
         self.archive_index_cache
     }
 
-    /// The largest eligible thumbnail source in bytes.
-    #[must_use]
-    pub fn thumbnail_file_cap_bytes(self) -> u64 {
-        u64::from(self.thumbnail_file_cap).saturating_mul(1024 * 1024)
-    }
-
     /// Clamp one cap value into the accepted range.
     #[must_use]
     pub fn clamp_cap(value: u16) -> u16 {
@@ -167,5 +161,13 @@ mod tests {
         assert_eq!(PerformanceSettings::clamp_cap(0), THUMBNAIL_FILE_CAP_RANGE.0);
         assert_eq!(PerformanceSettings::clamp_cap(999), THUMBNAIL_FILE_CAP_RANGE.1);
         assert_eq!(PerformanceSettings::clamp_cap(64), 64);
+    }
+
+    #[test]
+    fn new_clamps_the_cap_like_every_other_constructor() {
+        let under = PerformanceSettings::new(true, true, true, 0, CacheMode::Disk, CacheMode::Disk, CacheMode::Memory);
+        assert_eq!(under.thumbnail_file_cap(), THUMBNAIL_FILE_CAP_RANGE.0);
+        let over = PerformanceSettings::new(true, true, true, 999, CacheMode::Disk, CacheMode::Disk, CacheMode::Memory);
+        assert_eq!(over.thumbnail_file_cap(), THUMBNAIL_FILE_CAP_RANGE.1);
     }
 }

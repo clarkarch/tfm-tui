@@ -1034,17 +1034,36 @@ pub(super) fn stash_victim(
             );
             copy.id = id;
             let devices = Mutex::new(HashMap::new());
-            copy::run(sink, &devices, controls, &copy)?;
-            let _ = delete::run(sink, controls, &DeleteJob::new(original.to_path_buf()));
+            // The stash is one detail of the caller's job, so its internal
+            // copy and delete report no landing or progress of their own.
+            let quiet: EventSink = Arc::new(|_| {});
+            if let Err(error) = copy::run(&quiet, &devices, controls, &copy) {
+                // Nothing landed in the trash, so its info is an orphan.
+                let _ = crate::fs::trash::remove_info(root, &claim.files_name);
+                return Err(error);
+            }
+            // A failed source delete keeps the complete trash copy and its
+            // info: the source may be partial, and the copy is restorable.
+            if let Err(error) = delete::run(&quiet, controls, &DeleteJob::new(original.to_path_buf())) {
+                (sink)(OpEvent::VictimStashed {
+                    id,
+                    original: original.to_path_buf(),
+                    trashed: root.files.join(&claim.files_name),
+                });
+                return Err(error);
+            }
         }
-        Err(error) => return Err(Fault::from(error)),
+        Err(error) => {
+            let _ = crate::fs::trash::remove_info(root, &claim.files_name);
+            return Err(Fault::from(error));
+        }
     }
-    crate::sys::file::fsync_dir(&files)?;
     (sink)(OpEvent::VictimStashed {
         id,
         original: original.to_path_buf(),
         trashed: root.files.join(&claim.files_name),
     });
+    crate::sys::file::fsync_dir(&files)?;
     Ok(())
 }
 
@@ -1114,26 +1133,6 @@ pub(super) fn land(
     };
     crate::sys::file::fsync_dir(dirfd)?;
     Ok(landed_name)
-}
-
-/// Renames with `RENAME_NOREPLACE`, falling back to a check-then-rename on a
-/// kernel that rejects the flag.
-pub(super) fn rename_noreplace(
-    from_parent: &rustix::fd::OwnedFd,
-    from: &std::path::Path,
-    to_parent: &rustix::fd::OwnedFd,
-    to: &std::path::Path,
-) -> Result<(), Fault> {
-    match crate::sys::dir::rename_noreplace_at(from_parent, from, to_parent, to) {
-        Ok(()) => Ok(()),
-        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {
-            if crate::sys::stat::stat_at(to_parent, to).is_ok() {
-                return Err(Fault::Failed(format!("That name is taken: {}", to.display())));
-            }
-            crate::sys::dir::rename_at(from_parent, from, to_parent, to).map_err(Fault::from)
-        }
-        Err(error) => Err(Fault::from(error)),
-    }
 }
 
 /// Removes a temp file, link, or tree below `dirfd`, best effort.

@@ -141,7 +141,7 @@ pub trait MemberData {
 #[derive(Debug, Default)]
 pub struct Pass {
     report: ReadReport,
-    remaining: Option<usize>,
+    remaining: Option<BTreeSet<PathBuf>>,
 }
 
 impl Pass {
@@ -151,7 +151,7 @@ impl Pass {
     pub fn new(selection: &Selection) -> Self {
         let remaining = match selection {
             Selection::All => None,
-            Selection::Only(paths) => Some(paths.len()),
+            Selection::Only(paths) => Some(paths.clone()),
         };
         Self { report: ReadReport::default(), remaining }
     }
@@ -159,7 +159,7 @@ impl Pass {
     /// Whether every wanted member was already delivered.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.remaining == Some(0)
+        self.remaining.as_ref().is_some_and(BTreeSet::is_empty)
     }
 
     /// The counts so far.
@@ -174,10 +174,13 @@ impl Pass {
     }
 
     /// Counts one delivered member header.
-    pub fn member(&mut self) {
+    ///
+    /// The path leaves the wanted set, so a container with a duplicate name
+    /// cannot spend another member's turn.
+    pub fn member(&mut self, path: &Path) {
         self.report.members = self.report.members.saturating_add(1);
         if let Some(remaining) = &mut self.remaining {
-            *remaining = remaining.saturating_sub(1);
+            let _ = remaining.remove(path);
         }
     }
 
@@ -372,7 +375,7 @@ impl MemberData for ZipSource {
                 MemberKind::File
             };
             let member = MemberEntry { path, kind, link, size, mode, modified };
-            pass.member();
+            pass.member(&member.path);
             emit_member(sink, &member)?;
             stream_member(&mut entry, cancel, &mut pass, sink)?;
             emit_end(sink)?;
@@ -430,7 +433,7 @@ impl MemberData for TarSource {
                 continue;
             }
             let member = MemberEntry { path, kind, link, size: None, mode, modified };
-            pass.member();
+            pass.member(&member.path);
             emit_member(sink, &member)?;
             match target {
                 Some(target) => emit_data(&mut pass, sink, &target)?,
@@ -490,7 +493,7 @@ impl MemberData for SevenZSource {
                 mode: None,
                 modified: nt_time(u64::from(entry.last_modified_date())),
             };
-            pass.member();
+            pass.member(&member.path);
             emit_member(sink, &member).map_err(|error| sevenz_stop(&mut failure, error))?;
             stream_member(data, cancel, &mut pass, sink).map_err(|error| sevenz_stop(&mut failure, error))?;
             emit_end(sink).map_err(|error| sevenz_stop(&mut failure, error))?;
@@ -608,7 +611,7 @@ impl MemberData for RarSource {
                 mode,
                 modified,
             };
-            pass.member();
+            pass.member(&member.path);
             emit_member(sink, &member)?;
             match target {
                 Some(target) => emit_data(&mut pass, sink, &target)?,
@@ -771,6 +774,28 @@ mod tests {
             .expect("the members read");
         assert_eq!(report.members, 1);
         assert_eq!(report.bytes, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_duplicate_name_does_not_hide_a_later_selected_member() {
+        let dir = temp_dir("duplicate");
+        let path = dir.join("a.tar");
+        let file = std::fs::File::create(&path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        for name in ["dup", "dup", "later"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, &b"x"[..]).expect("the member");
+        }
+        builder.finish().expect("the tar finishes");
+
+        let members = read(&path, &only(&["dup", "later"]));
+
+        assert!(members.contains_key(Path::new("dup")));
+        assert!(members.contains_key(Path::new("later")), "the second duplicate must not spend later's turn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -308,7 +308,7 @@ impl ThinBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{BarHit, BarMetrics};
+    use super::{BarHit, BarMetrics, cells};
 
     #[test]
     fn the_thumb_hit_range_is_the_painted_thumb() {
@@ -349,7 +349,7 @@ mod tests {
         let travel = metrics.travel();
         assert_eq!(metrics.offset_for_thumb_start(0), 0.0);
         let middle = metrics.offset_for_thumb_start(travel / 2);
-        let one_cell = metrics.max_scroll / travel as f64;
+        let one_cell = metrics.max_scroll / cells(travel);
         assert!((middle - metrics.max_scroll / 2.0).abs() <= one_cell, "the midpoint lands within one cell");
         assert_eq!(metrics.offset_for_thumb_start(travel), metrics.max_scroll);
         assert_eq!(metrics.offset_for_thumb_start(travel + 10), metrics.max_scroll, "a drag past the end clamps");

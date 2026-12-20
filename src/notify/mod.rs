@@ -36,8 +36,8 @@ pub use model::{
 };
 pub use progress::{ProgressSnapshot, ProgressStart, SimpleControl};
 
+use crate::config::NotificationSettings;
 use crate::config::notification::NotificationVerbosity;
-use crate::config::{DesktopNoticePolicy, NotificationSettings};
 use desktop::DesktopPolicyState;
 use std::time::Instant;
 
@@ -196,12 +196,6 @@ impl NotificationApi {
     pub fn focus_changed(&mut self, focused: bool, remaining: &dyn Fn(ToastId) -> u64) -> Vec<Effect> {
         self.focused = focused;
         self.model.focus_changed(focused, remaining)
-    }
-
-    /// The current desktop policy.
-    #[must_use]
-    pub const fn desktop_policy(&self) -> DesktopNoticePolicy {
-        self.settings.desktop()
     }
 
     /// Start one progress toast.

@@ -158,13 +158,23 @@ fn processor(job: StampedJob) {
 }
 
 impl ShellRuntime {
-    fn props_pool(&mut self) -> Arc<WorkPool<StampedJob>> {
-        self.props_jobs.get_or_insert_with(|| Arc::new(WorkPool::new(1, Arc::new(processor)))).clone()
+    fn props_pool(&mut self) -> Option<Arc<WorkPool<StampedJob>>> {
+        if self.props_jobs.is_none() {
+            self.props_jobs = WorkPool::try_new(1, Arc::new(processor)).ok().map(Arc::new);
+        }
+        self.props_jobs.clone()
     }
 
     fn enqueue_props(&mut self, generation: u64, job: PropsJob) {
         let proxy = self.proxy.clone();
-        let pool = self.props_pool();
+        let Some(pool) = self.props_pool() else {
+            let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
+                crate::notify::Level::Error,
+                "Properties unavailable",
+                "Couldn't start the worker.",
+            )));
+            return;
+        };
         pool.enqueue(StampedJob { generation, job, proxy }, Priority::Visible(0), Duration::ZERO);
     }
 

@@ -22,8 +22,7 @@ pub(crate) fn closed(runtime: &mut ShellRuntime, app: &App) {
 }
 
 pub(crate) fn open_command_editor(runtime: &mut ShellRuntime, app: &App, id: Option<CustomCommandId>) {
-    let command = id.and_then(|id| runtime.state.context_settings().command(id).cloned());
-    runtime.open_command_editor(app, command);
+    runtime.open_command_editor_by_id(app, id);
 }
 
 pub(crate) fn open(runtime: &mut ShellRuntime, app: &App, dialog: Dialog) {

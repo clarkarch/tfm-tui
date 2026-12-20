@@ -52,7 +52,7 @@ impl SettingsModel {
             SettingsRowId::Wrap => {
                 let choices = [WrapMode::None, WrapMode::Char, WrapMode::Word];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().wrap())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment {
                     settings: self.settings.clone(),
@@ -127,7 +127,7 @@ impl SettingsModel {
             SettingsRowId::PreviewWrap => {
                 let choices = [WrapMode::None, WrapMode::Char, WrapMode::Word];
                 let current_index = choices.iter().position(|choice| *choice == context.preview_wrap())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::PreviewWrap(mode) })
             }
@@ -221,7 +221,7 @@ impl SettingsModel {
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let position = *choices.get(next_index)?;
                 Some(SettingsAdjustment {
                     settings: self.settings.clone(),

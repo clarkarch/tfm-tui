@@ -19,9 +19,14 @@ impl ShellRuntime {
             }
         }
 
-        let preferences = self.active_pane_mut().tabs.browser().preferences();
-        if *preferences != config.browser.preferences() {
-            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(config.browser.preferences(), true));
+        // Diff the file against the config it had last time, not against the
+        // live browser: a hidden-file toggle or a sort the user just changed
+        // must survive an unrelated external edit.
+        let live = *self.active_pane_mut().tabs.browser().preferences();
+        let previous = self.config_signature.as_ref().map(|config| config.browser.preferences());
+        let target = merged_preferences(live, previous, config.browser.preferences());
+        if target != live {
+            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(target, true));
         }
         let layout = self.state.browser_layout();
         let target = config.browser.layout();
@@ -43,6 +48,9 @@ impl ShellRuntime {
         }
         if self.state.icons().style() != config.icons.style() {
             changes.push(ConfigChange::IconStyle(config.icons.style()));
+        }
+        if self.state.icons().transparency() != config.icons.transparency() {
+            changes.push(ConfigChange::IconTransparency(config.icons.transparency()));
         }
         if self.state.icons().mode() != config.icons.mode() {
             changes.push(ConfigChange::IconMode(config.icons.mode()));
@@ -159,6 +167,32 @@ impl ShellRuntime {
         }
         if self.state.restore_session() != config.behavior.restore_session() {
             changes.push(ConfigChange::RestoreSession(config.behavior.restore_session()));
+        }
+
+        let terminal = self.state.terminal().clone();
+        if terminal.height() != config.terminal.height() {
+            changes.push(ConfigChange::TerminalHeight(config.terminal.height()));
+        }
+        if terminal.inside_file_view() != config.terminal.inside_file_view() {
+            changes.push(ConfigChange::TerminalInsideFileView(config.terminal.inside_file_view()));
+        }
+        if terminal.scrollback_mb() != config.terminal.scrollback_mb() {
+            changes.push(ConfigChange::TerminalScrollbackMb(config.terminal.scrollback_mb()));
+        }
+        if terminal.theme_sync() != config.terminal.theme_sync() {
+            changes.push(ConfigChange::TerminalThemeSync(config.terminal.theme_sync()));
+        }
+        if terminal.keep_open_on_exit() != config.terminal.keep_open_on_exit() {
+            changes.push(ConfigChange::TerminalKeepOpenOnExit(config.terminal.keep_open_on_exit()));
+        }
+        if terminal.paste_on_drop() != config.terminal.paste_on_drop() {
+            changes.push(ConfigChange::TerminalPasteOnDrop(config.terminal.paste_on_drop()));
+        }
+        if terminal.open_at_home() != config.terminal.open_at_home() {
+            changes.push(ConfigChange::TerminalOpenAtHome(config.terminal.open_at_home()));
+        }
+        if terminal.shell() != config.terminal.shell() {
+            changes.push(ConfigChange::TerminalShell(config.terminal.shell().to_owned()));
         }
 
         changes.extend(super::preview::config_changes(&self.state, config));
@@ -281,10 +315,7 @@ impl ShellRuntime {
         }
 
         if !changes.is_empty() {
-            self.push_info(
-                cx.app(),
-                &format!("Updated {} setting{}.", changes.len(), if changes.len() == 1 { "" } else { "s" }),
-            );
+            self.push_info(cx.app(), &format!("Updated {}.", crate::text::plural(changes.len(), "setting")));
         }
         for change in changes {
             self.apply_reloaded_change(cx, &change);
@@ -311,5 +342,106 @@ impl ShellRuntime {
         // fresh live values here or they keep the previous file's behavior.
         self.type_search_gate.sync(self.state.type_to_search());
         self.search_arrow_gate.sync(self.state.search_arrow_navigation());
+    }
+}
+
+/// Overlay only the preferences the config file changed onto the live values.
+///
+/// The live browser owns interactive changes (a hidden-file toggle, a sort the
+/// user picked). A reload must apply what the file changed and keep the rest,
+/// so it compares the new file against the one loaded last, not against the
+/// live state.
+fn merged_preferences(
+    live: crate::browser::Preferences,
+    previous: Option<crate::browser::Preferences>,
+    wanted: crate::browser::Preferences,
+) -> crate::browser::Preferences {
+    let Some(previous) = previous else {
+        return wanted;
+    };
+    if previous == wanted {
+        return live;
+    }
+    let mut merged = live;
+    if previous.show_hidden != wanted.show_hidden {
+        merged.show_hidden = wanted.show_hidden;
+    }
+    if previous.sort != wanted.sort {
+        merged.sort = wanted.sort;
+    }
+    if previous.direction != wanted.direction {
+        merged.direction = wanted.direction;
+    }
+    if previous.zoom != wanted.zoom {
+        merged.zoom = wanted.zoom;
+    }
+    if previous.view != wanted.view {
+        merged.view = wanted.view;
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merged_preferences;
+    use crate::browser::{Preferences, SortDirection, SortMode, ViewMode};
+    use crate::config::writer::ConfigWriter;
+    use crate::config::{ConfigLocation, ConfigOrigin};
+    use crate::icons::IconTransparency;
+    use opentui::testing::TestApp;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn preferences(show_hidden: bool, sort: SortMode, zoom: i8, view: ViewMode) -> Preferences {
+        Preferences { show_hidden, sort, direction: SortDirection::Ascending, zoom, view }
+    }
+
+    #[test]
+    fn a_reload_applies_only_the_preferences_the_file_changed() {
+        let previous = preferences(false, SortMode::Name, 0, ViewMode::Grid);
+        let wanted = preferences(false, SortMode::Size, 0, ViewMode::Grid);
+        let live = preferences(true, SortMode::Name, 2, ViewMode::List);
+
+        let merged = merged_preferences(live, Some(previous), wanted);
+
+        assert_eq!(merged.sort, SortMode::Size, "the file's sort change applies");
+        assert!(merged.show_hidden, "the interactive hidden-file toggle survives");
+        assert_eq!(merged.zoom, 2, "the interactive zoom survives");
+        assert_eq!(merged.view, ViewMode::List, "the interactive view survives");
+    }
+
+    #[test]
+    fn an_unchanged_file_keeps_every_interactive_preference() {
+        let previous = preferences(false, SortMode::Name, 0, ViewMode::Grid);
+        let live = preferences(true, SortMode::Modified, 3, ViewMode::List);
+
+        assert_eq!(merged_preferences(live, Some(previous), previous), live);
+    }
+
+    #[test]
+    fn an_external_terminal_and_transparency_change_reloads_live() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[terminal]\nheight = 12\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        std::fs::write(&path, "[terminal]\nheight = 8\n[appearance]\nicon-transparency = \"alpha-except-floating\"\n")
+            .expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                let runtime = runtime.borrow();
+                runtime.state.terminal().height() == 8
+                    && runtime.state.icons().transparency() == IconTransparency::AlphaExceptFloating
+            }),
+            "the external terminal and transparency changes apply without a restart"
+        );
     }
 }

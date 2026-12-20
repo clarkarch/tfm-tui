@@ -20,7 +20,7 @@ impl SettingsModel {
                     crate::config::sidebar::SidebarTitle::None,
                 ];
                 let current_index = choices.iter().position(|choice| *choice == context.sidebar().title())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let title = *choices.get(next_index)?;
                 return Some(SettingsAdjustment {
                     settings: self.settings.clone(),
@@ -36,7 +36,7 @@ impl SettingsModel {
                     crate::config::sidebar::TitlePosition::Right,
                 ];
                 let current_index = choices.iter().position(|choice| *choice == context.sidebar().title_position())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let position = *choices.get(next_index)?;
                 return Some(SettingsAdjustment {
                     settings: self.settings.clone(),

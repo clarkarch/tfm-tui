@@ -90,7 +90,15 @@ fn build(label: &str) -> Result<Fixture, Box<dyn Error>> {
     fs::write(tree.home.join("one.txt"), b"x")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     settle_listing(&app, &shell);
     Ok((tree, app, shell))
 }

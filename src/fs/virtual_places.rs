@@ -18,8 +18,10 @@
 //!   operation subsystems that do not exist yet.
 
 use super::listing::{Entry, virtual_entry};
+use super::path_display;
 use super::uri::file_uri_to_path;
 use crate::sys;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -59,18 +61,33 @@ pub fn read_starred(state_home: &Path) -> Vec<Entry> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .filter_map(|line| virtual_entry(Path::new(line), None))
+        .filter_map(|line| virtual_entry(Path::new(&starred_path(line)), None))
         .collect()
 }
 
+/// Decode one starred line back into path bytes.
+///
+/// New lines are the injective display encoding. An old store wrote the path
+/// lossily, so a line that is not canonical encoded text (a lone backslash, a
+/// raw control byte) is read as the literal text it is.
+fn starred_path(line: &str) -> OsString {
+    match path_display::decode_os_string(line) {
+        Ok(path) if path_display::encode(&path) == line => path,
+        _ => OsString::from(line),
+    }
+}
+
 /// Adds or removes one path in `tfm/starred.list` under the state home.
+///
+/// The line is the injective path encoding, so a non-UTF-8 path survives the
+/// round trip instead of collapsing onto a replacement-character name.
 ///
 /// # Errors
 ///
 /// The error of the failing store write.
 pub fn set_starred(state_home: &Path, path: &Path, on: bool) -> Result<(), rustix::io::Errno> {
     let store = state_home.join("tfm").join("starred.list");
-    let target = path.to_string_lossy().into_owned();
+    let target = path_display::encode_path(path);
     crate::fs::line_store::set_line(&store, |line| line == target, on.then_some(target.as_str()))
 }
 
@@ -282,6 +299,36 @@ mod tests {
         let tree = TempTree::new();
         assert_eq!(read_recent(&tree.root), Vec::new());
         assert_eq!(read_starred(&tree.root), Vec::new());
+    }
+
+    #[test]
+    fn a_starred_non_utf8_path_round_trips() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let tree = TempTree::new();
+        let state = tree.root.join("state");
+        let name = std::ffi::OsString::from_vec(vec![b's', 0xff, b'.', b't']);
+        let path = tree.root.join(&name);
+        fs::write(&path, b"x").expect("the file should be written");
+
+        super::set_starred(&state, &path, true).expect("the star should be written");
+        let entries = read_starred(&state);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, path, "the raw bytes survive the store");
+    }
+
+    #[test]
+    fn a_legacy_starred_line_still_reads() {
+        let tree = TempTree::new();
+        let file = tree.file("legacy.txt");
+        let state = tree.root.join("state");
+        fs::create_dir_all(state.join("tfm")).expect("the state dir should exist");
+        fs::write(state.join("tfm/starred.list"), format!("{}\n", file.display())).expect("the list should be written");
+
+        let entries = read_starred(&state);
+
+        assert_eq!(entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(), [file]);
     }
 
     #[test]

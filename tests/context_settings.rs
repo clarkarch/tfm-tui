@@ -97,11 +97,10 @@ fn open_page_with(
     support::no_open();
     let mut loaded = tree.loaded_style(style);
     tweak(&mut loaded.config.context_menu);
-    let handle = tfm::shell::build_with_loaded_config_and_places(
+    let handle = tfm::shell::build(
         app,
         &Target { directory: tree.root.clone(), selected: None, explicit: true },
-        &loaded,
-        Some(tree.places()),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
     );
     app.press("escape");
     app.press("down");

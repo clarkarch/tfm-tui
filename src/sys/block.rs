@@ -122,12 +122,19 @@ pub fn read_block_devices(sys_block: &Path, udev_data: &Path) -> Result<Vec<Bloc
             fstype: record.as_ref().map_or_else(String::new, |record| record.fstype.clone()),
             label: record.as_ref().map_or_else(String::new, UdevRecord::label),
         };
-        let mut partitions = Vec::new();
-        push_partitions(&disk_fd, &disk, udev_data, &mut partitions)?;
-        devices.push(disk);
-        devices.extend(partitions);
+        push_disk(&disk_fd, disk, udev_data, &mut devices);
     }
     Ok(devices)
+}
+
+/// Appends one disk row and whatever partitions its listing yields.
+///
+/// A partition listing failure drops only the partitions, never the disk row.
+fn push_disk(disk_fd: &rustix::fd::OwnedFd, disk: BlockDevice, udev_data: &Path, devices: &mut Vec<BlockDevice>) {
+    let mut partitions = Vec::new();
+    let _ = push_partitions(disk_fd, &disk, udev_data, &mut partitions);
+    devices.push(disk);
+    devices.extend(partitions);
 }
 
 /// Appends every partition of `disk`, inheriting its removable and USB flags.
@@ -324,7 +331,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockDevice, read_block_devices};
+    use super::{BlockDevice, push_disk, read_block_devices};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -544,5 +551,34 @@ mod tests {
         let devices = fixture.read();
         let names: Vec<_> = devices.iter().map(|device| device.name.as_str()).collect();
         assert_eq!(names, ["sda"]);
+    }
+
+    #[test]
+    fn an_unreadable_disk_loses_only_its_partitions() {
+        let fixture = Fixture::new();
+        fixture.disk("sda", "8:0\n", "0\n");
+        fixture.partition("sda", "sda1", "8:1\n", "1\n");
+        // An O_PATH handle opens without read permission, so its listing fails
+        // even though the disk row is already known.
+        let fd = rustix::fs::open(
+            fixture.sys_block().join("sda"),
+            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .expect("the path handle should open");
+        let disk = BlockDevice {
+            name: "sda".to_owned(),
+            disk: "sda".to_owned(),
+            device: "/dev/sda".to_owned(),
+            major: 8,
+            minor: 0,
+            removable: false,
+            usb: false,
+            fstype: String::new(),
+            label: String::new(),
+        };
+        let mut devices = Vec::new();
+        push_disk(&fd, disk.clone(), &fixture.udev_data(), &mut devices);
+        assert_eq!(devices, [disk], "the disk row survives a partition listing failure");
     }
 }

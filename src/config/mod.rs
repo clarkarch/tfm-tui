@@ -21,18 +21,13 @@
 //! - Unknown settings and unsupported sections produce non-fatal warnings.
 //! - Warnings are sorted by their exact setting path.
 //!
-//! The theme section supports the theme name, theme mode, and all 35 existing
-//! flat color overrides. The UI section supports the solid or outline
-//! interface style, the off or force transparent background, the modal scrim
-//! style and strength, filled or outline
-//! icons, three icon transparency modes, and explicit forced terminal glyphs.
-//! The advanced section carries the debug overlay toggle and its corner.
-//! The performance section carries the windowed-rendering, streamed-loading,
-//! and thumbnail toggles, the thumbnail file cap, the thumbnail and icon cache
-//! modes, and the archive index cache mode. The notification section carries
-//! the toast duration, desktop-notice
-//! policy, and toast motion.
-//! Other settings remain deferred and produce exact warnings.
+//! `[appearance]` carries the theme name, mode, every flat color override, the
+//! interface style, the transparent-background mode, the scrim style and
+//! strength, and the icon style, transparency, and presentation mode.
+//! `[file-view]`, `[sidebar]`, `[behavior]`, `[preview]`, `[terminal]`,
+//! `[status-bar]`, `[advanced]`, `[performance]`, `[notifications]`, `[keys]`,
+//! and `[context-menu]` each have their own schema rows. A setting with no row
+//! produces an exact warning instead of being silently dropped.
 
 pub mod advanced;
 pub mod behavior;

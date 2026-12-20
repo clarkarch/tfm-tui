@@ -83,7 +83,6 @@ impl ShellState {
             archive_index_cache: performance.archive_index_cache(),
             context_menu,
             context_page: None,
-            pending_insert_slot: None,
         }
     }
 }

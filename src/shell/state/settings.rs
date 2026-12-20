@@ -5,10 +5,7 @@
 //! leaves the state machine, and a failed save stays visible without reverting
 //! the live change.
 
-use super::menu_settings::{
-    selected_settings_row, set_selected_settings_row, settings_category_of, settings_row_filter, settings_search,
-};
-use super::{MenuView, SettingsPane, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
+use super::{MenuView, ShellEffect, ShellMode, ShellNotice, ShellNoticeKind, ShellState};
 use crate::config::settings::{SettingsContext, settings_getters};
 use crate::config::writer::ConfigChange;
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
@@ -215,6 +212,7 @@ impl ShellState {
             ConfigChange::ScrimStrength(strength) => self.scrim = self.scrim.with_strength(*strength),
             ConfigChange::ThumbnailFit(fit) => self.thumbnail_fit = *fit,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
+            ConfigChange::IconTransparency(transparency) => self.icons = self.icons.with_transparency(*transparency),
             ConfigChange::IconMode(mode) => self.icons = self.icons.with_mode(*mode),
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(_)
@@ -559,18 +557,18 @@ impl ShellState {
             return Vec::new();
         };
         model.replace_theme_settings(settings);
-        let Some(search) = settings_search(view).cloned() else {
+        let MenuView::Settings { focus, category } = view else {
             return vec![ShellEffect::MenuChanged];
         };
-        let rows = model.rows(search.query(), &context, settings_row_filter(view));
+        let query = focus.query().to_owned();
+        let filter = if query.trim().is_empty() { Some(*category) } else { None };
+        let rows = model.rows(&query, &context, filter);
         if let Some(first) = rows.first() {
-            let selected = selected_settings_row(view)
-                .filter(|selected| rows.iter().any(|row| row.id == *selected))
-                .unwrap_or(first.id);
-            set_selected_settings_row(view, selected);
-        } else if search.is_open() {
-            let category = settings_category_of(view);
-            *view = MenuView::Settings { pane: SettingsPane::NoResults, search, category };
+            let selected =
+                focus.selected().filter(|selected| rows.iter().any(|row| row.id == *selected)).unwrap_or(first.id);
+            focus.set_selected(selected);
+        } else if focus.is_open() {
+            *focus = super::SettingsFocus::Open { query, cursor: super::SettingsCursor::NoResults };
         }
         vec![ShellEffect::MenuChanged]
     }

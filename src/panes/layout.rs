@@ -42,7 +42,8 @@
 //!    is `NeverShown`, then marks it remembered.
 //! 4. A request that does not change the variant is a no-op (`None`).
 //! 5. Toggle from `Split` to `Single` requests a swap exactly when the second
-//!    pane is active.
+//!    pane is the resolved active one: a pane hidden by a narrow viewport never
+//!    swaps the pane the user is looking at.
 //! 6. When the viewport is too narrow, the resolved active pane is the first
 //!    while the stored active side is kept for when the split returns.
 //! 7. Restore forces the first pane when `split` is false.
@@ -157,11 +158,15 @@ pub enum LayoutEvent {
         /// Whether both panes fit at the minimum width.
         wide_enough: bool,
     },
-    /// Adopt a saved session layout.
+    /// Adopt a stored layout shape in one step.
+    ///
+    /// Not the session restore path: that keeps the saved second-pane record
+    /// with `Remember`, toggles the split, then activates a side. This event is
+    /// for a caller that already holds the shape as a layout fact.
     Restore {
-        /// Whether the saved session stored a split.
+        /// Whether the stored layout is a split.
         split: bool,
-        /// The saved active side.
+        /// The stored active side; ignored when not split.
         active: PaneSide,
     },
     /// A restored second-pane record exists.
@@ -269,9 +274,12 @@ impl PaneLayoutState {
                     PanePresence::Remembered => LayoutEffect::Changed,
                 }
             }
-            PaneLayout::Split { active } => {
+            PaneLayout::Split { .. } => {
+                // Only a pane the user can actually see may swap: with a narrow
+                // viewport the second pane is hidden and the first is on screen.
+                let swap = self.resolved_active() == PaneSide::Second;
                 self.layout = PaneLayout::Single;
-                if active == PaneSide::Second { LayoutEffect::SwapForSingle } else { LayoutEffect::Changed }
+                if swap { LayoutEffect::SwapForSingle } else { LayoutEffect::Changed }
             }
         }
     }
@@ -365,6 +373,18 @@ mod tests {
 
         let mut first = split(PaneSide::First);
         assert_eq!(first.transition(LayoutEvent::Toggle), LayoutEffect::Changed);
+    }
+
+    #[test]
+    fn disabling_on_a_narrow_viewport_does_not_swap_the_visible_pane() {
+        let mut state = split(PaneSide::Second);
+        assert_eq!(state.transition(LayoutEvent::Viewport { wide_enough: false }), LayoutEffect::FocusRepaired);
+        assert_eq!(state.resolved_active(), PaneSide::First, "the user is looking at the first pane");
+        assert_eq!(
+            state.transition(LayoutEvent::Toggle),
+            LayoutEffect::Changed,
+            "the hidden second pane must not swap the visible first one"
+        );
     }
 
     #[test]

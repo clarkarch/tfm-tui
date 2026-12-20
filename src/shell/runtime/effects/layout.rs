@@ -20,6 +20,7 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     // The viewport fact is part of the layout state: below the minimum pane
     // width the split collapses visually but is not destroyed.
     let wide_enough = matches!(layout.file_columns(viewport, true), PaneColumns::Split { .. });
+    let was_split = runtime.layout.split_visible();
     let effect = runtime.layout.transition(LayoutEvent::Viewport { wide_enough });
     runtime.pane_stops_gate.sync(runtime.layout.stops());
     if effect == LayoutEffect::FocusRepaired {
@@ -31,6 +32,10 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     if !split {
         // The second pane is hidden: its watch must not keep firing.
         runtime.pane_mut(PaneSide::Second).watch.shutdown(app);
+    } else if !was_split {
+        // The pane is visible again, so its stood-down watch re-arms from the
+        // browser's current location instead of waiting for the next event.
+        runtime.in_pane(app, PaneSide::Second, true, |this| this.sync_watch(app));
     }
     runtime.view.apply_layout(layout, viewport, split);
     runtime.menu.apply_layout(viewport, menu_panel_kind(runtime.state.menu_view()));
@@ -69,15 +74,30 @@ pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible
         let cwd = terminal_cwd(runtime);
         runtime.terminal.open(cwd)
     } else {
-        runtime.terminal.close()
+        Vec::new()
     };
-    let title = if visible { "Couldn't open the terminal" } else { "Couldn't close the terminal" };
+    let title = "Couldn't open the terminal";
     for notice in notices {
         runtime.push_error(app, &format!("{title}: {}", super::super::notify_ops::ended(&notice.message)));
     }
     runtime.view.set_terminal_title(&runtime.terminal.title());
     // The drawer changes the workspace height, so every scroll
     // viewport must re-derive its explicit height.
+    runtime.sync_file_area(app);
+}
+
+/// Hide the drawer and tear its session down, for an explicit close.
+pub(crate) fn terminal_close(runtime: &mut ShellRuntime, app: &App) {
+    runtime.view.set_terminal_visible(false);
+    runtime.terminal.set_visible(false);
+    let notices = runtime.terminal.close();
+    for notice in notices {
+        runtime.push_error(
+            app,
+            &format!("Couldn't close the terminal: {}", super::super::notify_ops::ended(&notice.message)),
+        );
+    }
+    runtime.view.set_terminal_title(&runtime.terminal.title());
     runtime.sync_file_area(app);
 }
 

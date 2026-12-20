@@ -5,11 +5,26 @@
 //! A same-device pair tries `copy_file_range` first, then `sendfile`, then a
 //! buffered loop; a rejection is cached per device pair.
 //!
+//! ## Kinds
+//!
+//! A symlink is copied as a link (or followed when the job says so), and a
+//! directory is walked. A regular file is streamed. Any other kind (a FIFO,
+//! socket, or device node) is never opened: opening a FIFO would block forever
+//! and a device can stream without end. A special top-level source fails the
+//! job with a message; a special member inside a tree is skipped and the rest
+//! of the tree still copies.
+//!
 //! ## Staging
 //!
 //! The top-level entry streams into an exact `.tfm-part-<pid>-<hex>` sibling and
 //! is renamed into place only when complete. A failure or cancellation removes
 //! the temp. Nested members are written directly inside the staged directory.
+//!
+//! ## Progress
+//!
+//! One job copies many members. Counters are cumulative over the whole job, so
+//! the total grows as members are discovered and the done count never resets
+//! when the next member starts.
 //!
 //! ## Replace
 //!
@@ -37,12 +52,19 @@ const RANGE_CHUNK: usize = 4 * 1024 * 1024;
 /// Buffered fallback chunk.
 const BUFFER_CHUNK: usize = 128 * 1024;
 
+/// Entries one directory page carries.
+const PAGE: usize = 256;
+
 struct Plan<'a> {
     id: OpId,
     follow: bool,
     controls: &'a OpControls,
     devices: &'a Mutex<HashMap<(u64, u64), bool>>,
     sink: &'a super::EventSink,
+    /// Bytes of every completed member.
+    done: u64,
+    /// Bytes of every member started, completed or not.
+    total: u64,
 }
 
 pub(super) fn run(
@@ -64,7 +86,7 @@ pub(super) fn run(
     if stat::is_dir(&metadata) {
         refuse_descendant(&job.from, &job.to)?;
     }
-    let plan = Plan { id: job.id, follow: job.follow, controls, devices, sink };
+    let mut plan = Plan { id: job.id, follow: job.follow, controls, devices, sink, done: 0, total: 0 };
     controls.checkpoint()?;
     let final_name = match job.landing {
         Landing::Unique => {
@@ -81,7 +103,7 @@ pub(super) fn run(
         }
     };
     let temp = Path::new(&temp_name(&final_name, proc::pid())).to_path_buf();
-    let result = stage(&plan, &src_parent, &src_name, &dst_parent, &temp, &metadata);
+    let result = stage(&mut plan, &src_parent, &src_name, &dst_parent, &temp, &metadata);
     if let Err(error) = result {
         remove_temp(&dst_parent, &temp);
         return Err(error);
@@ -113,7 +135,7 @@ pub(super) fn run(
 }
 
 fn stage(
-    plan: &Plan<'_>,
+    plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
     src_name: &Path,
     dst_parent: &OwnedFd,
@@ -126,6 +148,9 @@ fn stage(
     }
     if file_type.is_dir() {
         return stage_dir(plan, src_parent, src_name, dst_parent, temp, metadata);
+    }
+    if !file_type.is_file() {
+        return Err(Fault::Failed(format!("Can't copy a special file: {}", src_name.display())));
     }
     stage_file(plan, src_parent, src_name, dst_parent, temp, metadata)
 }
@@ -144,7 +169,7 @@ fn stage_link(
 }
 
 fn stage_dir(
-    plan: &Plan<'_>,
+    plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
     src_name: &Path,
     dst_parent: &OwnedFd,
@@ -156,14 +181,22 @@ fn stage_dir(
     dir::mkdir_exclusive_at(dst_parent, temp)?;
     let src_dir = dir::open_dir_at(src_parent, src_name)?;
     let dst_dir = dir::open_dir_at(dst_parent, temp)?;
-    let mut buffer = Vec::new();
-    let mut names = Vec::new();
-    dir::read_names(&src_dir, &mut buffer, &mut names)?;
-    for entry in &names {
-        plan.controls.checkpoint()?;
-        let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-        copy_entry(plan, &src_dir, child, &dst_dir, child)?;
+    let mut stream =
+        dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+    let mut page = Vec::new();
+    loop {
+        page.clear();
+        let exhausted = stream.next_page(PAGE, &mut page)?;
+        for entry in &page {
+            plan.controls.checkpoint()?;
+            let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            copy_entry(plan, stream.as_fd(), child, &dst_dir, child)?;
+        }
+        if exhausted {
+            break;
+        }
     }
+    drop(stream);
     copy_xattrs(&src_dir, &dst_dir);
     file::fchmod(&dst_dir, mode)?;
     file::futimens(&dst_dir, metadata)?;
@@ -171,7 +204,7 @@ fn stage_dir(
 }
 
 fn stage_file(
-    plan: &Plan<'_>,
+    plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
     src_name: &Path,
     dst_parent: &OwnedFd,
@@ -183,19 +216,21 @@ fn stage_file(
     let src = open_source(plan, src_parent, src_name)?;
     let dst = file::create_exclusive_at(dst_parent, temp)?;
     let total = u64::try_from(metadata.st_size).unwrap_or(0);
+    begin_member(plan, total);
     let dst_metadata = stat::stat_at(dst_parent, temp)?;
     let pair = (metadata.st_dev, dst_metadata.st_dev);
-    let copied = copy_bytes(plan, &src, &dst, pair, total)?;
+    let copied = copy_bytes(plan, &src, &dst, pair)?;
     copy_xattrs(&src, &dst);
     file::fchmod(&dst, mode)?;
     file::futimens(&dst, metadata)?;
     file::fsync(&dst)?;
-    progress(plan, total.min(copied), total);
+    progress(plan, total.min(copied));
+    end_member(plan, copied);
     Ok(())
 }
 
 fn copy_entry(
-    plan: &Plan<'_>,
+    plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
     src_name: &Path,
     dst_parent: &OwnedFd,
@@ -215,30 +250,45 @@ fn copy_entry(
         dir::mkdir_exclusive_at(dst_parent, dst_name)?;
         let src_dir = dir::open_dir_at(src_parent, src_name)?;
         let dst_dir = dir::open_dir_at(dst_parent, dst_name)?;
-        let mut buffer = Vec::new();
-        let mut names = Vec::new();
-        dir::read_names(&src_dir, &mut buffer, &mut names)?;
-        for entry in &names {
-            plan.controls.checkpoint()?;
-            let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-            copy_entry(plan, &src_dir, child, &dst_dir, child)?;
+        let mut stream =
+            dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+        let mut page = Vec::new();
+        loop {
+            page.clear();
+            let exhausted = stream.next_page(PAGE, &mut page)?;
+            for entry in &page {
+                plan.controls.checkpoint()?;
+                let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+                copy_entry(plan, stream.as_fd(), child, &dst_dir, child)?;
+            }
+            if exhausted {
+                break;
+            }
         }
+        drop(stream);
         copy_xattrs(&src_dir, &dst_dir);
         file::fchmod(&dst_dir, mode)?;
         file::futimens(&dst_dir, &metadata)?;
+        return Ok(());
+    }
+    if !file_type.is_file() {
+        // A FIFO blocks its open forever and a device never ends; the tree
+        // keeps every other member instead.
         return Ok(());
     }
     let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
     let src = open_source(plan, src_parent, src_name)?;
     let dst = file::create_exclusive_at(dst_parent, dst_name)?;
     let total = u64::try_from(metadata.st_size).unwrap_or(0);
+    begin_member(plan, total);
     let dst_metadata = stat::stat_at(dst_parent, dst_name)?;
     let pair = (metadata.st_dev, dst_metadata.st_dev);
-    let copied = copy_bytes(plan, &src, &dst, pair, total)?;
+    let copied = copy_bytes(plan, &src, &dst, pair)?;
     copy_xattrs(&src, &dst);
     file::fchmod(&dst, mode)?;
     file::futimens(&dst, &metadata)?;
-    progress(plan, total.min(copied), total);
+    progress(plan, total.min(copied));
+    end_member(plan, copied);
     Ok(())
 }
 
@@ -263,26 +313,20 @@ fn copy_xattrs(src: &OwnedFd, dst: &OwnedFd) {
     }
 }
 
-fn copy_bytes(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, pair: (u64, u64), total: u64) -> Result<u64, Fault> {
+fn copy_bytes(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd, pair: (u64, u64)) -> Result<u64, Fault> {
     if pair.0 == pair.1 && cached(plan.devices, pair) {
-        match range_copy(plan, src, dst, pair, total)? {
+        match range_copy(plan, src, dst, pair)? {
             Some(copied) => return Ok(copied),
             None => cache(plan.devices, pair, false),
         }
     }
-    match send_copy(plan, src, dst, total)? {
+    match send_copy(plan, src, dst)? {
         Some(copied) => Ok(copied),
-        None => buffered_copy(plan, src, dst, total),
+        None => buffered_copy(plan, src, dst),
     }
 }
 
-fn range_copy(
-    plan: &Plan<'_>,
-    src: &OwnedFd,
-    dst: &OwnedFd,
-    pair: (u64, u64),
-    total: u64,
-) -> Result<Option<u64>, Fault> {
+fn range_copy(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd, pair: (u64, u64)) -> Result<Option<u64>, Fault> {
     let mut copied = 0_u64;
     loop {
         plan.controls.checkpoint()?;
@@ -293,7 +337,7 @@ fn range_copy(
             }
             Ok(count) => {
                 copied = copied.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                progress(plan, copied, total);
+                progress(plan, copied);
             }
             Err(_) if copied == 0 => return Ok(None),
             Err(error) => return Err(fail(error)),
@@ -301,7 +345,7 @@ fn range_copy(
     }
 }
 
-fn send_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> Result<Option<u64>, Fault> {
+fn send_copy(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd) -> Result<Option<u64>, Fault> {
     let mut copied = 0_u64;
     loop {
         plan.controls.checkpoint()?;
@@ -309,7 +353,7 @@ fn send_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> Resul
             Ok(0) => return Ok(Some(copied)),
             Ok(count) => {
                 copied = copied.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                progress(plan, copied, total);
+                progress(plan, copied);
             }
             Err(_) if copied == 0 => return Ok(None),
             Err(error) => return Err(fail(error)),
@@ -317,7 +361,7 @@ fn send_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> Resul
     }
 }
 
-fn buffered_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> Result<u64, Fault> {
+fn buffered_copy(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd) -> Result<u64, Fault> {
     let mut buffer = vec![0_u8; BUFFER_CHUNK];
     let mut copied = 0_u64;
     loop {
@@ -334,7 +378,7 @@ fn buffered_copy(plan: &Plan<'_>, src: &OwnedFd, dst: &OwnedFd, total: u64) -> R
         plan.controls.checkpoint()?;
         file::write_all(dst, bytes)?;
         copied = copied.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        progress(plan, copied, total);
+        progress(plan, copied);
     }
 }
 
@@ -348,6 +392,18 @@ fn cache(devices: &Mutex<HashMap<(u64, u64), bool>>, pair: (u64, u64), usable: b
     }
 }
 
-fn progress(plan: &Plan<'_>, copied: u64, total: u64) {
-    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total, unit: ProgressUnit::Bytes });
+/// Count one member's declared size into the job total.
+fn begin_member(plan: &mut Plan<'_>, size: u64) {
+    plan.total = plan.total.saturating_add(size);
+}
+
+/// Count one member's delivered bytes into the finished base.
+fn end_member(plan: &mut Plan<'_>, copied: u64) {
+    plan.done = plan.done.saturating_add(copied);
+}
+
+/// Report one member's bytes on top of the finished base.
+fn progress(plan: &Plan<'_>, member_copied: u64) {
+    let copied = plan.done.saturating_add(member_copied);
+    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total: plan.total, unit: ProgressUnit::Bytes });
 }

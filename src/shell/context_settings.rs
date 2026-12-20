@@ -3,9 +3,10 @@
 //! ## States
 //!
 //! One [`ContextPage`] owns the tab, surface, focus row, optional submenu
-//! depth, the type-ahead filter, and the open insert slot. The config document
-//! owns the layout; the page is a projection and never stores a second copy of
-//! an entry.
+//! depth, the type-ahead filter, and both insert slots: the open Add panel and
+//! the slot a saved command editor still owes. The config document owns the
+//! layout; the page is a projection and never stores a second copy of an
+//! entry. Dropping or replacing the page drops its slots.
 //!
 //! ## Events and invariants
 //!
@@ -162,6 +163,7 @@ pub struct ContextPage {
     submenu: Option<SubmenuId>,
     focus: Option<ContextRow>,
     insert: Option<usize>,
+    pending_insert: Option<usize>,
     filter: String,
 }
 
@@ -173,6 +175,7 @@ impl Default for ContextPage {
             submenu: None,
             focus: None,
             insert: None,
+            pending_insert: None,
             filter: String::new(),
         }
     }
@@ -239,12 +242,36 @@ impl ContextPage {
     /// Opens the Add panel at one slot.
     pub fn open_insert(&mut self, slot: usize, length: usize) {
         self.insert = Some(slot.min(length));
+        self.pending_insert = None;
         self.focus = Some(ContextRow::Slot(slot.min(length)));
     }
 
-    /// Closes the Add panel.
+    /// Closes the Add panel and drops any insert a command editor still owes.
     pub fn close_insert(&mut self) {
         self.insert = None;
+        self.pending_insert = None;
+    }
+
+    /// Records the slot a saved command editor inserts into.
+    pub fn set_pending_insert(&mut self, slot: usize) {
+        self.pending_insert = Some(slot);
+    }
+
+    /// The slot a saved command editor will insert into, if one is open.
+    #[cfg(test)]
+    #[must_use]
+    pub const fn pending_insert(&self) -> Option<usize> {
+        self.pending_insert
+    }
+
+    /// Takes the pending insert slot for the save that consumes it.
+    pub fn take_pending_insert(&mut self) -> Option<usize> {
+        self.pending_insert.take()
+    }
+
+    /// Drops a pending insert slot when its editor is cancelled.
+    pub fn clear_pending_insert(&mut self) {
+        self.pending_insert = None;
     }
 
     /// The Add panel choices: applicable rows first, then the repeatable

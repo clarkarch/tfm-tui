@@ -188,6 +188,17 @@ pub(crate) enum RuntimeEvent {
         /// The session token the timer belongs to.
         token: u64,
     },
+    /// One batch of frames from the outgoing serve worker.
+    DndServeChunk {
+        /// The serve request generation.
+        generation: u64,
+        /// The frames to write, in order.
+        frames: Vec<Vec<u8>>,
+        /// The frame label prefix.
+        label: String,
+        /// Whether this is the last batch of the request.
+        done: bool,
+    },
     /// The pane-edge drag auto-scroll timer came due.
     DragEdgeScroll,
     /// An incoming remote request timer came due.
@@ -377,9 +388,9 @@ pub(crate) enum RuntimeEvent {
         /// The terminal height in pixels.
         height: u32,
     },
-    /// A top-bar control was clicked.
     /// A right click on the sort control while menus are enabled.
     SortRightClick,
+    /// A top-bar control was clicked.
     TopBarClick(crate::shell::top_bar::TopBarClick),
     /// The pointer entered or left a top-bar control.
     TopBarHover {
@@ -502,8 +513,6 @@ pub(crate) enum RuntimeEvent {
         /// The operation controls.
         control: Arc<dyn crate::notify::ProgressControl>,
     },
-    /// Dismiss one toast.
-    ToastDismiss(ToastId),
     /// Dismiss every toast.
     ToastDismissAll,
     /// Dismiss the newest visible toast.

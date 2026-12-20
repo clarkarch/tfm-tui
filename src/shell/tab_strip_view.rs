@@ -212,7 +212,7 @@ pub(crate) struct TabStripView {
     chips: Vec<ChipWidgets>,
     plus: Option<PlusWidgets>,
     proxy: AppProxy,
-    side: crate::panes::layout::PaneSide,
+    side: Rc<Cell<crate::panes::layout::PaneSide>>,
     hovered: Option<usize>,
     active: usize,
     /// The live left-button drag, shared by every chip's pointer handler.
@@ -239,7 +239,7 @@ impl TabStripView {
             chips: Vec::new(),
             plus: None,
             proxy: proxy.clone(),
-            side,
+            side: Rc::new(Cell::new(side)),
             hovered: None,
             active: 0,
             drag: Rc::new(Cell::new(None)),
@@ -255,6 +255,11 @@ impl TabStripView {
     /// The strip container.
     pub(crate) fn widget(&self) -> &View {
         &self.root
+    }
+
+    /// Point the strip's pointer closures at another pane after a pane swap.
+    pub(crate) fn rebind_side(&mut self, side: crate::panes::layout::PaneSide) {
+        self.side.set(side);
     }
 
     /// Project one tab set into the mounted chips.
@@ -331,7 +336,6 @@ impl TabStripView {
             .mouse_pointer(MousePointer::POINTER);
         chip.child(&label).child(&close_wrap);
 
-        let side = self.side;
         let close_shown = Rc::new(Cell::new(false));
         let suppress_click = Rc::new(Cell::new(false));
         wire_chip_pointer(
@@ -340,7 +344,7 @@ impl TabStripView {
             ChipWire {
                 proxy: self.proxy.clone(),
                 drag: Rc::clone(&self.drag),
-                side,
+                side: Rc::clone(&self.side),
                 index,
                 width,
                 count,
@@ -349,6 +353,7 @@ impl TabStripView {
             },
         );
         let activate_proxy = self.proxy.clone();
+        let activate_side = Rc::clone(&self.side);
         chip.on_click(move |cx, _| {
             // A drag that ended on a different chip already reported its
             // reorder; the release must not also activate the old index.
@@ -356,11 +361,14 @@ impl TabStripView {
                 return;
             }
             cx.stop_propagation();
-            let _ = activate_proxy.send(RuntimeEvent::Tab { side, input: TabInput::Activate { index } });
+            let _ = activate_proxy
+                .send(RuntimeEvent::Tab { side: activate_side.get(), input: TabInput::Activate { index } });
         });
         let hover_proxy = self.proxy.clone();
+        let hover_side = Rc::clone(&self.side);
         chip.on_hover(move |_, hovered| {
-            let _ = hover_proxy.send(RuntimeEvent::Tab { side, input: TabInput::Hover { index, hovered } });
+            let _ = hover_proxy
+                .send(RuntimeEvent::Tab { side: hover_side.get(), input: TabInput::Hover { index, hovered } });
         });
 
         self.root.child(&chip);
@@ -379,10 +387,10 @@ impl TabStripView {
         let plus_icon = IconView::new(paint.app, PLUS_ICON_SLOT.width(), PLUS_ICON_SLOT.height());
         plus.child(plus_icon.slot());
         let plus_proxy = self.proxy.clone();
-        let side = self.side;
+        let plus_side = Rc::clone(&self.side);
         plus.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = plus_proxy.send(RuntimeEvent::Tab { side, input: TabInput::New });
+            let _ = plus_proxy.send(RuntimeEvent::Tab { side: plus_side.get(), input: TabInput::New });
         });
         self.root.child(&plus);
         self.plus = Some(PlusWidgets { root: plus, icon: plus_icon });
@@ -438,7 +446,7 @@ impl TabStripView {
 struct ChipWire {
     proxy: AppProxy,
     drag: Rc<Cell<Option<DragState>>>,
-    side: crate::panes::layout::PaneSide,
+    side: Rc<Cell<crate::panes::layout::PaneSide>>,
     index: usize,
     width: u16,
     count: usize,
@@ -452,12 +460,14 @@ fn wire_chip_pointer(chip: &View, close_wrap: &View, wire: ChipWire) {
     let ChipWire { proxy, drag, side, index, width, count, close_shown, suppress_click } = wire;
     let close_proxy = proxy.clone();
     let close_drag = Rc::clone(&drag);
+    let close_side = Rc::clone(&side);
     close_wrap.on_click(move |cx, _| {
         // The slot keeps its cells while the icon is hidden; an invisible X is
         // not a close target, so let the click reach the chip and activate it.
         if !close_shown.get() {
             return;
         }
+        let side = close_side.get();
         if let Some(state) = close_drag.take()
             && state.hover_sent
         {
@@ -467,53 +477,56 @@ fn wire_chip_pointer(chip: &View, close_wrap: &View, wire: ChipWire) {
         cx.stop_propagation();
         let _ = close_proxy.send(RuntimeEvent::Tab { side, input: TabInput::Close { index } });
     });
-    chip.on_mouse(move |cx, event| match event.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
-            suppress_click.set(false);
-            drag.set(Some(DragState::new(index, event.x, width.saturating_add(1))));
-        }
-        MouseEventKind::Drag(MouseButton::Left) => {
-            if let Some(mut state) = drag.get() {
-                let target = state.target_for(event.x, count);
-                if target != state.target {
-                    // The target chip's hover surface is the insertion marker
-                    // while the drag is live.
-                    let _ = proxy.send(RuntimeEvent::Tab {
-                        side,
-                        input: TabInput::Hover { index: state.target, hovered: false },
-                    });
-                    let _ =
-                        proxy.send(RuntimeEvent::Tab { side, input: TabInput::Hover { index: target, hovered: true } });
-                    state.target = target;
-                    state.hover_sent = true;
-                    drag.set(Some(state));
+    chip.on_mouse(move |cx, event| {
+        let side = side.get();
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                suppress_click.set(false);
+                drag.set(Some(DragState::new(index, event.x, width.saturating_add(1))));
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(mut state) = drag.get() {
+                    let target = state.target_for(event.x, count);
+                    if target != state.target {
+                        // The target chip's hover surface is the insertion marker
+                        // while the drag is live.
+                        let _ = proxy.send(RuntimeEvent::Tab {
+                            side,
+                            input: TabInput::Hover { index: state.target, hovered: false },
+                        });
+                        let _ = proxy
+                            .send(RuntimeEvent::Tab { side, input: TabInput::Hover { index: target, hovered: true } });
+                        state.target = target;
+                        state.hover_sent = true;
+                        drag.set(Some(state));
+                    }
                 }
             }
-        }
-        MouseEventKind::Up(MouseButton::Left) => {
-            if let Some(state) = drag.take() {
-                if state.hover_sent {
-                    let _ = proxy.send(RuntimeEvent::Tab {
-                        side,
-                        input: TabInput::Hover { index: state.target, hovered: false },
-                    });
-                }
-                if state.target != state.from {
-                    let _ = proxy.send(RuntimeEvent::Tab {
-                        side,
-                        input: TabInput::Reorder { from: state.from, to: state.target },
-                    });
-                    // The release still lands on the pressed chip, so its click
-                    // handler must ignore this one.
-                    suppress_click.set(true);
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(state) = drag.take() {
+                    if state.hover_sent {
+                        let _ = proxy.send(RuntimeEvent::Tab {
+                            side,
+                            input: TabInput::Hover { index: state.target, hovered: false },
+                        });
+                    }
+                    if state.target != state.from {
+                        let _ = proxy.send(RuntimeEvent::Tab {
+                            side,
+                            input: TabInput::Reorder { from: state.from, to: state.target },
+                        });
+                        // The release still lands on the pressed chip, so its click
+                        // handler must ignore this one.
+                        suppress_click.set(true);
+                    }
                 }
             }
+            MouseEventKind::Down(MouseButton::Middle) => {
+                cx.stop_propagation();
+                let _ = proxy.send(RuntimeEvent::Tab { side, input: TabInput::Close { index } });
+            }
+            _ => {}
         }
-        MouseEventKind::Down(MouseButton::Middle) => {
-            cx.stop_propagation();
-            let _ = proxy.send(RuntimeEvent::Tab { side, input: TabInput::Close { index } });
-        }
-        _ => {}
     });
 }
 
@@ -844,5 +857,31 @@ mod tests {
         assert_eq!(drag.target_for(24, 4), 2, "one stride right");
         assert_eq!(drag.target_for(35, 4), 3, "far right clamps to the last chip");
         assert_eq!(drag.target_for(0, 4), 0, "far left clamps to the first chip");
+    }
+
+    #[test]
+    fn rebinding_a_strip_moves_its_inputs_to_the_new_pane() {
+        let app = TestApp::new(80, 10);
+        let sides = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sides);
+        app.on_message(move |_, event| {
+            if let RuntimeEvent::Tab { side, .. } = event {
+                sink.borrow_mut().push(*side);
+            }
+        });
+        let (mut strip, _) = mounted_strip(&app, None);
+        strip.rebind_side(PaneSide::Second);
+        let rect = strip.chips.first().expect("the first chip mounts").root.rect();
+        let x = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(CHIP_PAD);
+        let y = crate::shell::layout::screen_cell(rect.screen_y);
+
+        app.click(x, y);
+
+        assert_eq!(
+            sides.borrow().first(),
+            Some(&PaneSide::Second),
+            "the chip reports the rebound pane: {:?}",
+            sides.borrow()
+        );
     }
 }

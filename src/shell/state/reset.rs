@@ -1,9 +1,7 @@
 //! Restore the live settings snapshot to its defaults.
 
 use super::ShellState;
-use crate::config::StatusBarSettings;
 use crate::config::writer::ConfigChange;
-use crate::icons::IconSettings;
 use crate::shell::overlay::OverlayState;
 
 impl ShellState {
@@ -12,67 +10,73 @@ impl ShellState {
     /// Returns one [`ConfigChange`] per restored setting so the runtime can
     /// replay each through the normal live-apply path. The state is already at
     /// the defaults when this returns; the changes only drive the visuals.
+    ///
+    /// The defaults come from one [`crate::config::Config::default`] snapshot,
+    /// the same owner construction reads, so a changed default cannot drift
+    /// between startup and reset.
     #[allow(clippy::too_many_lines, reason = "one default per live setting keeps the reset complete")]
     pub(super) fn reset_to_defaults(&mut self) -> Vec<ConfigChange> {
         use crate::browser::geometry::LayoutChange;
 
-        let ui = crate::config::UiSettings::default();
-        let icons = IconSettings::default();
-        let layout = crate::browser::geometry::BrowserLayout::default();
-        let sidebar = crate::config::SidebarSettings::default();
+        let defaults = crate::config::Config::default();
+        let ui = defaults.ui;
+        let icons = defaults.icons;
+        let layout = defaults.browser.layout();
+        let preferences = defaults.browser.preferences();
+        let sidebar = defaults.sidebar;
         let visibility = sidebar.visibility();
-        let status = StatusBarSettings::default();
-        let notifications = crate::config::NotificationSettings::default();
-        let preset = crate::keys::presets::KeymapPreset::default();
-        let overlay = OverlayState::default();
+        let behavior = defaults.behavior;
+        let status = defaults.status_bar;
+        let notifications = defaults.notifications;
+        let overlay = OverlayState::new(defaults.advanced.enabled(), defaults.advanced.corner());
 
         self.ui_style = ui.style();
         self.transparent_bg = ui.transparent_bg();
         self.scrim = ui.scrim();
-        self.thumbnail_fit = crate::config::ThumbnailFit::default();
+        self.thumbnail_fit = defaults.browser.thumbnail_fit();
         self.icons = icons;
         self.browser_layout = layout;
         self.sidebar = sidebar;
-        self.double_click_ms = crate::config::DOUBLE_CLICK_MS_DEFAULT;
-        self.drag_threshold_cells = crate::config::DRAG_THRESHOLD_CELLS_DEFAULT;
-        self.loading_delay_ms = crate::config::LOADING_DELAY_MS_DEFAULT;
-        self.wheel_step = crate::config::WHEEL_STEP_DEFAULT;
-        self.preview_open = false;
-        self.preview_width = crate::config::PREVIEW_WIDTH_DEFAULT;
-        self.preview_wrap = crate::browser::geometry::WrapMode::None;
-        self.preview_line_numbers = false;
-        self.preview_info = crate::config::preview::InfoMode::None;
-        self.preview_info_details = false;
-        self.preview_divider = false;
-        self.preview_folder_style = crate::config::preview::FolderStyle::Tree;
-        self.preview_folder_summary = false;
-        self.preview_tree_style = crate::config::preview::TreeStyle::Line;
-        self.preview_tree_connector_color = false;
-        self.preview_folder_icons = true;
-        self.terminal = crate::config::TerminalSettings::default();
-        self.file_view = preset.browser_view();
-        self.type_to_search = !preset.disables_type_to_search();
-        self.search_arrow_navigation = true;
-        self.recursive_search = false;
-        self.match_highlight = true;
-        self.hidden_muted = true;
-        self.folder_icons = true;
-        self.tab_bar = false;
-        self.dual_pane = false;
-        self.restore_session = false;
+        self.double_click_ms = behavior.double_click_ms();
+        self.drag_threshold_cells = behavior.drag_threshold_cells();
+        self.loading_delay_ms = behavior.loading_delay_ms();
+        self.wheel_step = behavior.wheel_step();
+        self.preview_open = defaults.preview.enabled();
+        self.preview_width = defaults.preview.width();
+        self.preview_wrap = defaults.preview.wrap();
+        self.preview_line_numbers = defaults.preview.line_numbers();
+        self.preview_info = defaults.preview.info();
+        self.preview_info_details = defaults.preview.info_details();
+        self.preview_divider = defaults.preview.divider();
+        self.preview_folder_style = defaults.preview.folder_style();
+        self.preview_folder_summary = defaults.preview.folder_summary();
+        self.preview_tree_style = defaults.preview.tree_style();
+        self.preview_tree_connector_color = defaults.preview.tree_connector_color();
+        self.preview_folder_icons = defaults.preview.folder_icons();
+        self.terminal = defaults.terminal.clone();
+        self.file_view = preferences.view;
+        self.type_to_search = defaults.browser.type_to_search();
+        self.search_arrow_navigation = defaults.browser.search_arrow_navigation();
+        self.recursive_search = defaults.browser.recursive_search();
+        self.match_highlight = defaults.browser.match_highlight();
+        self.hidden_muted = defaults.browser.hidden_muted();
+        self.folder_icons = defaults.browser.folder_icons();
+        self.tab_bar = defaults.browser.tab_bar();
+        self.dual_pane = defaults.browser.dual_pane();
+        self.restore_session = behavior.restore_session();
         self.status_bar = status;
         self.overlay = overlay;
-        self.windowed_rendering = crate::config::WINDOWED_RENDERING_DEFAULT;
-        self.streamed_loading = crate::config::STREAMED_LOADING_DEFAULT;
-        self.smooth_scrolling = crate::config::SMOOTH_SCROLLING_DEFAULT;
-        self.smooth_scroll_ms = crate::config::SMOOTH_SCROLL_MS_DEFAULT;
+        self.windowed_rendering = defaults.performance.windowed_rendering();
+        self.streamed_loading = defaults.performance.streamed_loading();
+        self.smooth_scrolling = behavior.smooth_scrolling();
+        self.smooth_scroll_ms = behavior.smooth_scroll_ms();
         self.notifications = notifications;
-        self.thumbnails = crate::config::THUMBNAILS_DEFAULT;
-        self.thumbnail_file_cap = crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB;
-        self.thumbnail_cache = crate::config::THUMBNAIL_CACHE_DEFAULT;
-        self.icon_cache = crate::config::ICON_CACHE_DEFAULT;
-        self.archive_index_cache = crate::config::ARCHIVE_INDEX_CACHE_DEFAULT;
-        self.key_config = crate::keys::config::KeyConfig::default();
+        self.thumbnails = defaults.performance.thumbnails();
+        self.thumbnail_file_cap = defaults.performance.thumbnail_file_cap();
+        self.thumbnail_cache = defaults.performance.thumbnail_cache();
+        self.icon_cache = defaults.performance.icon_cache();
+        self.archive_index_cache = defaults.performance.archive_index_cache();
+        self.key_config = defaults.keys.clone();
         self.binding_errors.clear();
         self.reset_context_settings();
         if let Some(capture) = self.capture_mut() {
@@ -83,8 +87,9 @@ impl ShellState {
             ConfigChange::TransparentBg(ui.transparent_bg()),
             ConfigChange::ScrimStyle(ui.scrim().style()),
             ConfigChange::ScrimStrength(ui.scrim().strength()),
-            ConfigChange::ThumbnailFit(crate::config::ThumbnailFit::default()),
+            ConfigChange::ThumbnailFit(defaults.browser.thumbnail_fit()),
             ConfigChange::IconStyle(icons.style()),
+            ConfigChange::IconTransparency(icons.transparency()),
             ConfigChange::IconMode(icons.mode()),
             ConfigChange::BrowserLayout(LayoutChange::TileWidth(layout.tile_width())),
             ConfigChange::BrowserLayout(LayoutChange::TileHeight(layout.tile_height())),
@@ -172,7 +177,56 @@ impl ShellState {
             ConfigChange::IconCache(self.icon_cache),
             ConfigChange::ArchiveIndexCache(self.archive_index_cache),
             ConfigChange::ContextMenuDocument(self.context_menu.clone()),
-            ConfigChange::KeymapPreset(preset),
+            ConfigChange::KeymapPreset(defaults.keys.preset()),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShellState;
+    use crate::config::writer::ConfigChange;
+    use crate::icons::{IconSettings, IconTransparency};
+    use crate::shell::layout::ShellViewport;
+
+    fn constructed() -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+        )
+    }
+
+    #[test]
+    fn reset_restores_the_snapshot_construction_uses() {
+        let mut state = constructed();
+        let _ = state.apply_config_change(ConfigChange::WheelStep(9));
+        let _ = state.apply_config_change(ConfigChange::IconTransparency(IconTransparency::Alpha));
+        let _ = state.apply_config_change(ConfigChange::TerminalHeight(4));
+
+        let changes = state.reset_to_defaults();
+        let fresh = constructed();
+
+        assert_eq!(state.wheel_step(), fresh.wheel_step());
+        assert_eq!(state.icons(), fresh.icons());
+        assert_eq!(state.terminal(), fresh.terminal());
+        assert_eq!(state.sidebar(), fresh.sidebar());
+        assert_eq!(state.status_bar(), fresh.status_bar());
+        assert_eq!(state.notifications(), fresh.notifications());
+        assert_eq!(state.thumbnails(), fresh.thumbnails());
+        assert_eq!(state.thumbnail_file_cap(), fresh.thumbnail_file_cap());
+        assert!(changes.contains(&ConfigChange::WheelStep(fresh.wheel_step())));
+        assert!(changes.contains(&ConfigChange::IconTransparency(fresh.icons().transparency())));
     }
 }

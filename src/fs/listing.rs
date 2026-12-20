@@ -39,7 +39,7 @@ use rustix::io::Errno;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -76,6 +76,22 @@ pub enum EntryKind {
     Symlink(SymlinkKind),
     /// Any other filesystem object.
     Other,
+}
+
+impl EntryKind {
+    /// The folder-first sort rank shared by every ordering.
+    ///
+    /// A directory and a link to one rank together, as do a file and any
+    /// other link, so one definition feeds the listing sort, the filter rank,
+    /// and the recursive hit rank.
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Directory | Self::Symlink(SymlinkKind::Directory) => 0,
+            Self::File | Self::Symlink(_) => 1,
+            Self::Other => 2,
+        }
+    }
 }
 
 /// The write access observed for an entry's target.
@@ -269,7 +285,7 @@ pub fn scan_streamed(
                 return Err(ListingError::Read { path: path.to_owned(), source });
             }
         };
-        for entry in &batch {
+        for entry in batch.drain(..) {
             if cancel.load(Ordering::Relaxed) {
                 emit(std::mem::take(&mut page), true);
                 return Ok(());
@@ -323,7 +339,7 @@ pub fn scan_streamed_with_stats(
                 return Err(ListingError::Read { path: path.to_owned(), source });
             }
         };
-        for entry in &batch {
+        for entry in batch.drain(..) {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -378,10 +394,14 @@ fn read_directory_with_buffer(path: &Path, initial_capacity: usize) -> Result<Ve
 }
 
 /// Patch size, time, access, and any symlink target kind into `entries`.
+///
+/// Every entry is patched in place, in listing order, so the pass allocates no
+/// name list, no path-keyed index, and no `PathBuf` per entry.
 fn stat_names(directory: &OwnedFd, entries: &mut [Entry]) {
-    let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
-    let updates = stat_entries(directory, &names);
-    apply_updates(entries, &updates);
+    for entry in entries {
+        let patch = stat_one(directory, Path::new(&entry.name));
+        apply_patch(entry, patch);
+    }
 }
 
 /// Read every name batch, collecting names-only entries and symlink indices.
@@ -399,11 +419,11 @@ fn read_name_entries(
     loop {
         match dir::read_names(directory, &mut buffer, &mut batch) {
             Ok(()) => {
-                collect_names(directory, path, &batch, &mut entries, &mut symlinks);
+                collect_names(directory, path, &mut batch, &mut entries, &mut symlinks);
                 break;
             }
             Err(Errno::INVAL) => {
-                collect_names(directory, path, &batch, &mut entries, &mut symlinks);
+                collect_names(directory, path, &mut batch, &mut entries, &mut symlinks);
                 batch.clear();
                 if canceled(cancel) {
                     break;
@@ -429,11 +449,11 @@ fn canceled(cancel: Option<&AtomicBool>) -> bool {
 fn collect_names(
     directory: &OwnedFd,
     path: &Path,
-    batch: &[dir::DirEntryName],
+    batch: &mut Vec<dir::DirEntryName>,
     entries: &mut Vec<Entry>,
     symlinks: &mut Vec<usize>,
 ) {
-    for entry in batch {
+    for entry in batch.drain(..) {
         let index = entries.len();
         let entry = build_name_entry(directory, path, entry);
         if matches!(entry.kind, EntryKind::Symlink(_)) {
@@ -445,10 +465,10 @@ fn collect_names(
 
 /// Build one names-only entry. Only an unknown dirent type needs a stat, and
 /// that stat is the sole classification source for it.
-fn build_name_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName) -> Entry {
-    let name_bytes = entry.name().as_bytes();
-    let name_path = Path::new(OsStr::from_bytes(name_bytes));
+fn build_name_entry(directory: &OwnedFd, path: &Path, entry: dir::DirEntryName) -> Entry {
     let reported = entry.file_type();
+    let name = entry.into_os_string();
+    let name_path = Path::new(&name);
     let file_type = if reported == FileType::Unknown {
         stat::stat_at(directory, name_path)
             .map_or(FileType::Unknown, |metadata| FileType::from_raw_mode(metadata.st_mode))
@@ -465,7 +485,7 @@ fn build_name_entry(directory: &OwnedFd, path: &Path, entry: &dir::DirEntryName)
     };
     Entry {
         path: path.join(name_path),
-        name: OsString::from_vec(name_bytes.to_vec()),
+        name,
         kind,
         access: EntryAccess::Unknown,
         executable: false,
@@ -488,6 +508,60 @@ fn resolve_symlinks(directory: &OwnedFd, entries: &mut [Entry], symlinks: &[usiz
     }
 }
 
+/// The metadata one stat observed for an entry.
+#[derive(Debug, Clone, Copy)]
+struct StatPatch {
+    access: EntryAccess,
+    executable: bool,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+    kind: Option<EntryKind>,
+}
+
+/// Stat one bare name over an open directory.
+fn stat_one(directory: &OwnedFd, name: &Path) -> StatPatch {
+    match stat::stat_at(directory, name) {
+        Ok(metadata) => {
+            let file_type = FileType::from_raw_mode(metadata.st_mode);
+            let kind = match file_type {
+                FileType::Symlink => Some(EntryKind::Symlink(symlink_target(directory, name))),
+                _ => None,
+            };
+            let access = match file_type {
+                FileType::Directory | FileType::Symlink => EntryAccess::from_probe(stat::writable_at(directory, name)),
+                _ => EntryAccess::Unknown,
+            };
+            StatPatch {
+                access,
+                executable: metadata.st_mode & 0o111 != 0,
+                size: size_of(&metadata),
+                modified: stat::modified_time(&metadata),
+                kind,
+            }
+        }
+        Err(_) => StatPatch {
+            access: EntryAccess::from_probe(stat::writable_at(directory, name)),
+            executable: false,
+            size: None,
+            modified: None,
+            kind: None,
+        },
+    }
+}
+
+/// Write one observed patch into an entry.
+fn apply_patch(entry: &mut Entry, patch: StatPatch) {
+    entry.size = patch.size;
+    entry.modified = patch.modified;
+    entry.executable = patch.executable;
+    // The probe follows a link, so this pass and the symlink phase write the
+    // same target answer.
+    entry.access = patch.access;
+    if let Some(kind) = patch.kind {
+        entry.kind = kind;
+    }
+}
+
 /// Stat `names` over one open directory and return one patch per bare name.
 ///
 /// A failed stat yields a patch with both fields unset, so the caller can mark
@@ -497,37 +571,14 @@ pub fn stat_entries(directory: &OwnedFd, names: &[OsString]) -> Vec<StatUpdate> 
     names
         .iter()
         .map(|name| {
-            let name_path = Path::new(name);
-            match stat::stat_at(directory, name_path) {
-                Ok(metadata) => {
-                    let file_type = FileType::from_raw_mode(metadata.st_mode);
-                    let kind = match file_type {
-                        FileType::Symlink => Some(EntryKind::Symlink(symlink_target(directory, name_path))),
-                        _ => None,
-                    };
-                    let access = match file_type {
-                        FileType::Directory | FileType::Symlink => {
-                            EntryAccess::from_probe(stat::writable_at(directory, name_path))
-                        }
-                        _ => EntryAccess::Unknown,
-                    };
-                    StatUpdate {
-                        path: PathBuf::from(name),
-                        access,
-                        executable: metadata.st_mode & 0o111 != 0,
-                        size: size_of(&metadata),
-                        modified: stat::modified_time(&metadata),
-                        kind,
-                    }
-                }
-                Err(_) => StatUpdate {
-                    path: PathBuf::from(name),
-                    access: EntryAccess::from_probe(stat::writable_at(directory, name_path)),
-                    executable: false,
-                    size: None,
-                    modified: None,
-                    kind: None,
-                },
+            let patch = stat_one(directory, Path::new(name));
+            StatUpdate {
+                path: PathBuf::from(name),
+                access: patch.access,
+                executable: patch.executable,
+                size: patch.size,
+                modified: patch.modified,
+                kind: patch.kind,
             }
         })
         .collect()
@@ -553,41 +604,20 @@ pub fn stat_paths(dir: &Path, names: &[OsString]) -> Vec<StatUpdate> {
     updates.into_iter().map(|update| StatUpdate { path: dir.join(update.path), ..update }).collect()
 }
 
-/// Patch bare-name updates into entries by one name index.
-///
-/// A resolved symlink kind in the update replaces the unresolved `Other`
-/// placeholder, so this pass is the only link resolver.
-fn apply_updates(entries: &mut [Entry], updates: &[StatUpdate]) {
-    type Patch = (usize, EntryAccess, bool, Option<u64>, Option<SystemTime>, Option<EntryKind>);
-    let index: std::collections::HashMap<&OsStr, usize> =
-        entries.iter().enumerate().map(|(index, entry)| (entry.name.as_os_str(), index)).collect();
-    let mut found: Vec<Patch> = Vec::new();
-    for update in updates {
-        let Some(at) = index.get(update.path.as_os_str()).copied() else { continue };
-        found.push((at, update.access, update.executable, update.size, update.modified, update.kind));
-    }
-    for (at, access, executable, size, modified, kind) in found {
-        let Some(entry) = entries.get_mut(at) else { continue };
-        entry.size = size;
-        entry.modified = modified;
-        entry.executable = executable;
-        // The probe follows a link, so this pass and the symlink phase write the
-        // same target answer.
-        entry.access = access;
-        if let Some(kind) = kind {
-            entry.kind = kind;
-        }
+/// Classify the target of a link from the type a following stat reported.
+#[must_use]
+pub(crate) fn symlink_kind_of(file_type: FileType) -> SymlinkKind {
+    match file_type {
+        FileType::Directory => SymlinkKind::Directory,
+        FileType::RegularFile => SymlinkKind::File,
+        _ => SymlinkKind::Other,
     }
 }
 
 /// The target kind of a symbolic link, resolved over the open directory.
 fn symlink_target(directory: &OwnedFd, name: &Path) -> SymlinkKind {
     match stat::stat_at_following(directory, name) {
-        Ok(metadata) => match FileType::from_raw_mode(metadata.st_mode) {
-            FileType::Directory => SymlinkKind::Directory,
-            FileType::RegularFile => SymlinkKind::File,
-            _ => SymlinkKind::Other,
-        },
+        Ok(metadata) => symlink_kind_of(FileType::from_raw_mode(metadata.st_mode)),
         Err(_) => SymlinkKind::Missing,
     }
 }
@@ -604,12 +634,7 @@ fn symlink_kind_at_path(path: &Path) -> (SymlinkKind, EntryAccess) {
     match stat::stat(path) {
         Ok(metadata) => {
             let access = EntryAccess::from_probe(stat::writable(path));
-            let kind = match FileType::from_raw_mode(metadata.st_mode) {
-                FileType::Directory => SymlinkKind::Directory,
-                FileType::RegularFile => SymlinkKind::File,
-                _ => SymlinkKind::Other,
-            };
-            (kind, access)
+            (symlink_kind_of(FileType::from_raw_mode(metadata.st_mode)), access)
         }
         Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
     }
@@ -775,6 +800,18 @@ mod tests {
     }
 
     #[test]
+    fn a_non_utf8_name_is_stat_ed_by_its_raw_bytes() {
+        let tree = TempTree::new();
+        let name = OsString::from_vec(vec![b'b', 0xff, b'y', b't', b'e']);
+        fs::write(tree.root.join(&name), b"hello").expect("the file should be written");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let entry = entries.iter().find(|entry| entry.name == name).expect("the raw name is kept");
+
+        assert_eq!(entry.size, Some(5), "the stat resolves the raw name, not a lossy one");
+    }
+
+    #[test]
     fn a_dangling_symlink_keeps_its_entry() {
         let tree = TempTree::new();
         std::os::unix::fs::symlink("nope", tree.path("broken")).expect("the symlink should be created");
@@ -805,11 +842,9 @@ mod tests {
         fs::write(tree.path("gone"), b"x").expect("the file should be written");
         let mut entries = super::scan_names(&tree.root).expect("the directory should list");
         fs::remove_file(tree.path("gone")).expect("the entry should be removed before the stat");
-        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
 
-        let updates = super::stat_entries(&directory, &names);
-        super::apply_updates(&mut entries, &updates);
+        super::stat_names(&directory, &mut entries);
         let entry =
             entries.iter().find(|entry| entry.name.to_str() == Some("gone")).expect("the removed entry is kept");
 
@@ -839,11 +874,9 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
         fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("the mode should be set");
         let mut entries = super::scan_names(&tree.root).expect("the directory should list");
-        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
 
-        let updates = super::stat_entries(&directory, &names);
-        super::apply_updates(&mut entries, &updates);
+        super::stat_names(&directory, &mut entries);
         let executable = |name: &str| {
             entries.iter().find(|entry| entry.name.to_str() == Some(name)).expect("the entry is kept").executable
         };
@@ -900,10 +933,8 @@ mod tests {
             entries.iter().find(|entry| entry.name.to_str() == Some("broken")).expect("the broken link is listed");
         assert_eq!(broken.access, EntryAccess::Unknown, "a broken link has no target access");
 
-        let names = vec![entries[index].name.clone()];
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
-        let updates = super::stat_entries(&directory, &names);
-        super::apply_updates(&mut entries, &updates);
+        super::stat_names(&directory, &mut entries);
 
         assert_eq!(entries[index].access, EntryAccess::ReadOnly, "the later pass writes the same target answer");
     }
@@ -932,11 +963,9 @@ mod tests {
         fs::write(tree.path("gone"), b"x").expect("the file should be written");
         let mut entries = super::scan_names(&tree.root).expect("the directory should list");
         fs::remove_file(tree.path("gone")).expect("the entry should be removed before the stat");
-        let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
 
-        let updates = super::stat_entries(&directory, &names);
-        super::apply_updates(&mut entries, &updates);
+        super::stat_names(&directory, &mut entries);
         let entry =
             entries.iter().find(|entry| entry.name.to_str() == Some("gone")).expect("the removed entry is kept");
 
@@ -1131,23 +1160,8 @@ mod tests {
             assert_eq!(entry.kind, EntryKind::Symlink(SymlinkKind::Other), "{name} starts unresolved");
             assert_eq!(entry.access, EntryAccess::Unknown, "{name} starts unknown");
         }
-        let names: Vec<OsString> = entries.iter().map(|entry| entry.name.clone()).collect();
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
-        let updates = super::stat_entries(&directory, &names);
-        let update_of = |name: &str| {
-            updates.iter().find(|update| update.path.to_str() == Some(name)).expect("every name is stat'ed")
-        };
-        assert_eq!(
-            update_of("to-dir").kind,
-            Some(EntryKind::Symlink(SymlinkKind::Directory)),
-            "the patch carries the target"
-        );
-        assert_eq!(
-            update_of("broken").kind,
-            Some(EntryKind::Symlink(SymlinkKind::Missing)),
-            "a dangling link reads missing"
-        );
-        super::apply_updates(&mut entries, &updates);
+        super::stat_names(&directory, &mut entries);
 
         assert_eq!(listed(&entries, "to-dir").kind, EntryKind::Symlink(SymlinkKind::Directory));
         assert_eq!(listed(&entries, "to-dir").access, EntryAccess::Writable);

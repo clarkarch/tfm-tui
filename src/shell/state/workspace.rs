@@ -8,12 +8,16 @@
 //! applied change the App overlay corner equals `overlay.corner()` and its
 //! visibility equals `overlay.visible()`. The memory sampler exists exactly
 //! while the overlay is `Visible` and is canceled exactly once on hide; a
-//! failed sampler read keeps the last figures.
+//! failed sampler read keeps the last figures. An app-level toggle behind a
+//! modal edits the workspace the modal will restore to and never steals focus:
+//! Preview flips, and the terminal may only close because opening it would need
+//! the focus the modal owns.
 
 use super::{
-    FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu, TerminalDrawer,
-    ToolbarMode, WorkspaceRegion,
+    FocusTarget, MenuView, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu,
+    TerminalDrawer, ToolbarMode, WorkspaceRegion,
 };
+use crate::config::schema::SettingsCategory;
 use crate::panes::layout::{PaneSide, PaneStops};
 use crate::shell::layout::{ShellLayout, ShellViewport};
 use crate::shell::overlay::OverlayState;
@@ -37,6 +41,26 @@ fn close_restore(target: &mut RestoreFocus) {
         }
         RestoreFocus::Menu(menu) => close_restore(menu.return_to.as_mut()),
     }
+}
+
+/// Whether a restore chain lands on the Right-click Settings page.
+pub(super) fn restore_is_context_menu(target: &RestoreFocus) -> bool {
+    match target {
+        RestoreFocus::Menu(menu) => {
+            matches!(&menu.view, MenuView::Settings { category: SettingsCategory::ContextMenu, .. })
+                || restore_is_context_menu(&menu.return_to)
+        }
+        RestoreFocus::Workspace { .. } | RestoreFocus::Terminal { .. } => false,
+    }
+}
+
+/// The layer a new mode is about to replace on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layer {
+    Menu,
+    ContextMenu,
+    Dialog,
+    InlineEdit,
 }
 
 impl ShellState {
@@ -285,7 +309,15 @@ impl ShellState {
             | ShellMode::Toolbar { .. }
             | ShellMode::ContextMenu { .. }
             | ShellMode::Dialog { .. }
-            | ShellMode::InlineEdit { .. } => {}
+            | ShellMode::InlineEdit { .. } => {
+                // One policy for app-level toggles behind a modal: edit the
+                // workspace the modal will restore to, never steal focus.
+                // Preview flips freely; the terminal may only close, because
+                // opening it would need the focus the modal owns.
+                if self.terminal_open() {
+                    effects.extend(self.close_terminal());
+                }
+            }
         }
         effects
     }
@@ -334,6 +366,27 @@ impl ShellState {
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Dialog { return_to, .. }
             | ShellMode::InlineEdit { return_to, .. } => return_to.clone(),
+        }
+    }
+
+    /// The effect that hides the layer a new mode supersedes.
+    ///
+    /// Replacing a layer with the same layer needs no hide, because its own
+    /// changed effect repaints it. Replacing a different one without this
+    /// effect leaves the old view painted and, for the toolbar, keeps the
+    /// browser search box open behind a dialog or context menu.
+    pub(super) fn superseded_effect(&self, incoming: Layer) -> Option<ShellEffect> {
+        match (&self.mode, incoming) {
+            (ShellMode::Workspace { .. } | ShellMode::Terminal { .. }, _)
+            | (ShellMode::Menu { .. }, Layer::Menu)
+            | (ShellMode::ContextMenu { .. }, Layer::ContextMenu)
+            | (ShellMode::Dialog { .. }, Layer::Dialog)
+            | (ShellMode::InlineEdit { .. }, Layer::InlineEdit) => None,
+            (ShellMode::Menu { .. }, _) => Some(ShellEffect::MenuChanged),
+            (ShellMode::Toolbar { .. }, _) => Some(ShellEffect::ToolbarChanged),
+            (ShellMode::ContextMenu { .. }, _) => Some(ShellEffect::ContextMenuClosed),
+            (ShellMode::Dialog { .. }, _) => Some(ShellEffect::DialogClosed),
+            (ShellMode::InlineEdit { .. }, _) => Some(ShellEffect::InlineEditClosed),
         }
     }
 

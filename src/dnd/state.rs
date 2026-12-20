@@ -48,10 +48,12 @@
 //! - `End` for the live token replaces its epilogue timer instead of stacking one.
 //! - A canceled end is immediate and never runs the epilogue.
 //! - Only the epilogue reads the snapshot, and only it trashes a move or reports
-//!   the sent count.
+//!   the sent count. A session that carried a self drop skips both, because the
+//!   drop's target already handled the payload inside the app.
 //! - `Shutdown` cancels the epilogue, clears the session, and is idempotent.
 //! - The incoming drop owns the pointer whenever it is live, and `Cancel` or
-//!   `Shutdown` also clears it through its own leave and shutdown endings.
+//!   `Shutdown` also clears it through its own leave and shutdown endings. The
+//!   terminal's `End` feeds the same leave.
 //! - The `alt` modifier is snapshotted at the press and survives the offer, so
 //!   the self-drop of the session that press started copies instead of moving;
 //!   a background press clears it.
@@ -240,14 +242,18 @@ impl Target {
 }
 
 /// The modifiers held at a press.
+///
+/// The runtime resolves a shift or alt press into a range selection before it
+/// feeds the press, so the machine only reads `alt`: a self-drop of the session
+/// that press started copies instead of moving.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each modifier is an independent gesture input")]
 pub struct PressMods {
     /// Control: arm a deferred toggle.
     pub ctrl: bool,
-    /// Shift: extend the selection by range.
+    /// Shift was held; the runtime already extended the range.
     pub shift: bool,
-    /// Alt: extend the selection by range.
+    /// Alt was held: the portable range modifier, and a self-drop copies.
     pub alt: bool,
 }
 
@@ -400,8 +406,8 @@ pub(super) enum Live {
         op: Op,
         /// The hover target under the drag.
         hover: Option<Target>,
-        /// Whether a self-drop already finished.
-        self_done: bool,
+        /// What a self-drop did, if one arrived.
+        self_drop: SelfDrop,
     },
     /// The drag ended and the epilogue is armed.
     Ending {
@@ -411,9 +417,24 @@ pub(super) enum Live {
         payload: Payload,
         /// The announced operation.
         op: Op,
-        /// Whether a self-drop already finished.
-        self_done: bool,
+        /// What a self-drop did, if one arrived.
+        self_drop: SelfDrop,
     },
+}
+
+/// What a self-drop did in one session.
+///
+/// The epilogue of a self drop is already handled inside the app, so it never
+/// trashes the sources or reports them as sent; only an external drop does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SelfDrop {
+    /// No self-drop arrived.
+    #[default]
+    None,
+    /// A self-drop was rejected: nothing left the app.
+    Rejected,
+    /// A self-drop finished: its target already took the payload.
+    Done,
 }
 
 /// The gesture state.
@@ -517,11 +538,6 @@ impl Dnd {
         &self.incoming
     }
 
-    /// The incoming drop machine for an adapter that settles it.
-    pub const fn incoming_mut(&mut self) -> &mut Incoming {
-        &mut self.incoming
-    }
-
     /// Whether a session is negotiating or dragging.
     #[must_use]
     pub const fn is_session_live(&self) -> bool {
@@ -549,12 +565,6 @@ impl Dnd {
             }
             Local::Idle | Local::Band { .. } => Some("no press"),
         }
-    }
-
-    /// Whether a terminal offer would be accepted.
-    #[must_use]
-    pub fn can_accept_offer(&self) -> bool {
-        self.offer_refusal().is_none()
     }
 
     /// The session payload, while a session holds one.
@@ -680,7 +690,13 @@ impl Dnd {
             DndEvent::SelfDrop { target, at } => self.landed(target, at),
             DndEvent::SelfHover { target, at } => self.self_hovered(target, at),
             DndEvent::SendRequest(index) => self.serve(index),
-            DndEvent::End { canceled } => self.ended(canceled),
+            DndEvent::End { canceled } => {
+                let mut effects = self.ended(canceled);
+                // The terminal finished the drag, so any incoming drop it was
+                // carrying ends with it instead of staying live forever.
+                effects.extend(self.incoming.transition(incoming::Event::Leave).into_iter().map(DndEffect::Incoming));
+                effects
+            }
             DndEvent::TimerFired(token) => self.timer_fired(token),
             DndEvent::Shutdown => {
                 let mut effects = self.shutdown();
@@ -1017,6 +1033,42 @@ mod tests {
     }
 
     #[test]
+    fn a_self_drop_leaves_the_epilogue_nothing_to_trash_or_report() {
+        for target in [Some(folder("dir")), None] {
+            let mut machine = Dnd::new();
+            let _ = press_plain(&mut machine, &["a"], None);
+            let _ = machine.transition(DndEvent::Offer, 1);
+            let _ = machine.transition(DndEvent::Op(Op::Move), 1);
+            let _ = machine.transition(DndEvent::SelfDrop { target, at: Some((3, 4)) }, 1);
+            let _ = machine.transition(DndEvent::End { canceled: false }, 1);
+            let effects = machine.transition(DndEvent::TimerFired(1), 1);
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, DndEffect::Trash(_))),
+                "the self drop already routed the payload inside the app"
+            );
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, DndEffect::Notify { .. })),
+                "a rejected drop sent nothing"
+            );
+            assert!(effects.contains(&DndEffect::StatusClear));
+        }
+    }
+
+    #[test]
+    fn a_later_op_never_regresses_an_announced_move() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        let _ = machine.transition(DndEvent::Op(Op::Move), 1);
+        let _ = machine.transition(DndEvent::Op(Op::Unannounced), 1);
+        assert_eq!(machine.op(), Op::Move, "an op-less frame keeps the announced move");
+        let _ = machine.transition(DndEvent::Op(Op::Copy), 1);
+        assert_eq!(machine.op(), Op::Move, "the first announced op wins");
+        let _ = machine.transition(DndEvent::End { canceled: false }, 1);
+        assert!(machine.transition(DndEvent::TimerFired(1), 1).contains(&DndEffect::Trash(vec!["/t/a".into()])));
+    }
+
+    #[test]
     fn a_self_drop_from_negotiating_starts_the_drag() {
         let mut machine = Dnd::new();
         let _ = press_plain(&mut machine, &["a"], None);
@@ -1122,6 +1174,16 @@ mod tests {
             machine.transition(DndEvent::Move((0, 40)), 1),
             vec![DndEffect::StatusDrag(3), DndEffect::Freeze(true), DndEffect::Ghost(Some(((0, 40), 3)))]
         );
+    }
+
+    #[test]
+    fn an_end_clears_an_incoming_drop() {
+        let mut machine = Dnd::new();
+        let _ = machine.transition(DndEvent::Incoming(crate::dnd::incoming::Event::Enter { mime_index: Some(1) }), 1);
+        assert!(machine.incoming().is_live());
+        let effects = machine.transition(DndEvent::End { canceled: false }, 1);
+        assert!(!machine.incoming().is_live(), "the end feeds the incoming leave");
+        assert!(effects.is_empty(), "a hover leave writes no frame");
     }
 
     #[test]

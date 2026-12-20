@@ -60,6 +60,9 @@ impl ShellRuntime {
             RuntimeEvent::GestureCancel => super::gesture::cancel(self, cx),
             RuntimeEvent::DndReply(reply) => super::super::dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => super::super::dnd::timer(self, cx, *token),
+            RuntimeEvent::DndServeChunk { generation, frames, label, done } => {
+                super::super::dnd_remote::serve_chunk(self, cx.app(), *generation, frames, label, *done);
+            }
             RuntimeEvent::DragEdgeScroll => super::gesture::edge_scroll(self, cx),
             RuntimeEvent::RemoteTimer { token } => super::super::dnd_remote::timeout(self, cx.app(), *token),
             RuntimeEvent::ContextClick { side, index, column, row } => {
@@ -183,10 +186,9 @@ impl ShellRuntime {
                 self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, generation));
             }
             RuntimeEvent::FilterRanked { side, generation, listing_generation, paths } => {
-                let (side, generation, listing_generation, paths) =
-                    (*side, *generation, *listing_generation, paths.clone());
+                let (side, generation, listing_generation) = (*side, *generation, *listing_generation);
                 self.in_pane(cx.app(), side, true, |this| {
-                    super::search::filter_ranked(this, cx, generation, listing_generation, &paths);
+                    super::search::filter_ranked(this, cx, generation, listing_generation, paths);
                 });
             }
             RuntimeEvent::SearchBatch { side, generation, hits, visited } => {
@@ -199,9 +201,8 @@ impl ShellRuntime {
             }
             RuntimeEvent::ListingBatch { side, epoch, generation, entries, done } => {
                 let (side, epoch, generation, done) = (*side, *epoch, *generation, *done);
-                let entries = entries.clone();
                 self.in_pane(cx.app(), side, true, |this| {
-                    super::listing::listing_batch(this, cx, epoch, generation, &entries, done);
+                    super::listing::listing_batch(this, cx, epoch, generation, entries, done);
                 });
             }
             RuntimeEvent::ListingFailed { side, epoch, generation, error } => {
@@ -231,7 +232,6 @@ impl ShellRuntime {
             RuntimeEvent::ToastProgressStart { verb, unit, total, control } => {
                 super::notify::progress_start(self, cx.app(), verb.clone(), *unit, *total, Arc::clone(control));
             }
-            RuntimeEvent::ToastDismiss(id) => super::notify::dismiss(self, cx.app(), *id),
             RuntimeEvent::ToastDismissAll => super::notify::dismiss_all(self, cx.app()),
             RuntimeEvent::ToastDismissNewest => super::notify::dismiss_newest(self, cx.app()),
             RuntimeEvent::ToastHover { id, hovered } => super::notify::hover(self, cx.app(), *id, *hovered),

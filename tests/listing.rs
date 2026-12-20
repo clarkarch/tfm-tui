@@ -27,7 +27,11 @@ type TestResult = Result<(), Box<dyn Error>>;
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
 fn shell_with_places(app: &TestApp, target: &Target, places: PlacesEnvironment) -> ShellHandle {
     support::no_open();
-    tfm::shell::build_with_places(app, target, places)
+    tfm::shell::build(
+        app,
+        target,
+        tfm::shell::ShellOptions { places: Some(places), root_label: Some("Root".to_owned()), ..Default::default() },
+    )
 }
 
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
@@ -38,7 +42,7 @@ fn shell_with_loaded(
     places: Option<PlacesEnvironment>,
 ) -> ShellHandle {
     support::no_open();
-    tfm::shell::build_with_loaded_config_and_places(app, target, loaded, places)
+    tfm::shell::build(app, target, tfm::shell::ShellOptions { loaded: Some(loaded), places, ..Default::default() })
 }
 
 #[allow(dead_code, reason = "one wrapper set stays uniform across the test binaries")]
@@ -50,7 +54,16 @@ fn shell_with_backend(
     backend: Arc<dyn ListingBackend>,
 ) -> ShellHandle {
     support::no_open();
-    tfm::shell::build_with_loaded_config_and_places_and_backend(app, target, loaded, places, backend)
+    tfm::shell::build(
+        app,
+        target,
+        tfm::shell::ShellOptions {
+            loaded: Some(loaded),
+            places: Some(places),
+            listing_backend: Some(backend),
+            ..Default::default()
+        },
+    )
 }
 
 struct TempTree {

@@ -255,13 +255,29 @@ fn apply_overrides(theme: &mut ResolvedTheme, overrides: &ThemeOverrides) {
         }
     }
 
-    theme.feedback_error = theme.ansi.get(1).copied().unwrap_or(theme.feedback_error);
-    theme.feedback_warning = theme.ansi.get(3).copied().unwrap_or(theme.feedback_warning);
-    theme.feedback_success = theme.ansi.get(2).copied().unwrap_or(theme.feedback_success);
-    theme.feedback_info = theme.ansi.get(4).copied().unwrap_or(theme.feedback_info);
-    theme.text_danger = theme.feedback_error;
-    theme.text_selected = theme.text_base.readable_on(theme.surface_selected);
-    theme.surface_danger = theme.surface_base.blend(theme.feedback_error, 16);
+    // A preset authors its semantic colors directly. Re-derive one only when an
+    // override actually changed one of its inputs, or a plain resolve would
+    // overwrite the authored palette with a guess.
+    let overridden = |index: usize| overrides.ansi().get(index).copied().flatten();
+    if let Some(error) = overridden(1) {
+        theme.feedback_error = error;
+        theme.text_danger = error;
+    }
+    if let Some(warning) = overridden(3) {
+        theme.feedback_warning = warning;
+    }
+    if let Some(success) = overridden(2) {
+        theme.feedback_success = success;
+    }
+    if let Some(info) = overridden(4) {
+        theme.feedback_info = info;
+    }
+    if overridden(1).is_some() || overrides.background().is_some() {
+        theme.surface_danger = theme.surface_base.blend(theme.feedback_error, 16);
+    }
+    if overrides.text().is_some() || overrides.accent_background().is_some() {
+        theme.text_selected = theme.text_base.readable_on(theme.surface_selected);
+    }
 }
 
 fn system_surface(terminal: &TerminalThemeInput, mode: ResolvedMode) -> (Color, Color) {
@@ -400,12 +416,52 @@ fn derive_system_theme(terminal: &TerminalThemeInput, mode: ResolvedMode) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalThemeInput, ThemeFallback, resolve};
+    use super::{DEFAULT_THEME, TerminalThemeInput, ThemeFallback, resolve};
+    use crate::theme::assets::BUILT_INS;
     use crate::theme::color::Color;
+    use crate::theme::model::ResolvedMode;
     use crate::theme::settings::{ThemeMode, ThemeName, ThemeOverrides, ThemeSettings, builtin_themes};
 
     fn settings(name: &str, mode: ThemeMode) -> ThemeSettings {
         ThemeSettings::new(ThemeName::parse(name).expect("known theme should parse"), mode, ThemeOverrides::default())
+    }
+
+    #[test]
+    fn resolving_the_default_settings_returns_the_default_preset() {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme should resolve");
+        assert_eq!(resolution.theme(), &DEFAULT_THEME, "resolve(default) must not re-derive authored colors");
+        let tokyonight =
+            BUILT_INS.iter().find(|preset| preset.slug == "tokyonight").expect("the Tokyo Night preset exists").dark;
+        assert_eq!(tokyonight, DEFAULT_THEME, "the default is the preset, not a second copy");
+    }
+
+    #[test]
+    fn every_builtin_keeps_its_authored_palette_without_overrides() {
+        for theme in builtin_themes() {
+            let preset =
+                BUILT_INS.iter().find(|preset| preset.slug == theme.slug).expect("every advertised theme has a preset");
+            for (mode, authored) in [(ThemeMode::Dark, preset.dark), (ThemeMode::Light, preset.light)] {
+                let resolution =
+                    resolve(&settings(theme.slug, mode), &TerminalThemeInput::new()).expect("every built-in resolves");
+                assert_eq!(resolution.theme(), &authored, "{} {mode:?}", theme.slug);
+            }
+        }
+    }
+
+    #[test]
+    fn an_ansi_override_re_derives_the_semantic_colors() {
+        let mut overrides = ThemeOverrides::default();
+        let replacement = Color::from_rgb(1, 2, 3);
+        overrides.set("ansi1", replacement).expect("known override should parse");
+        let mut selected = settings("tokyonight", ThemeMode::Dark);
+        selected.set_overrides(overrides);
+
+        let resolution = resolve(&selected, &TerminalThemeInput::new()).expect("theme should resolve");
+        assert_eq!(resolution.theme().feedback_error, replacement);
+        assert_eq!(resolution.theme().text_danger, replacement);
+        assert_ne!(resolution.theme().feedback_warning, replacement, "other semantic colors stay authored");
+        assert_eq!(resolution.mode(), ResolvedMode::Dark);
     }
 
     #[test]
@@ -424,7 +480,7 @@ mod tests {
             .expect("dark theme should resolve");
         let light = resolve(&settings("tokyonight", ThemeMode::Light), &TerminalThemeInput::new())
             .expect("light theme should resolve");
-        assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+        assert_eq!(light.mode(), ResolvedMode::Light);
         assert_ne!(light.theme().surface_base, dark.theme().surface_base);
 
         let inverted = Color::from_rgb(0xe5, 0xe4, 0xd9);
@@ -437,12 +493,12 @@ mod tests {
             let dark = resolve(&settings(theme.slug, ThemeMode::Dark), &TerminalThemeInput::new())
                 .expect("every built-in should have a dark palette");
             assert_eq!(dark.theme().ansi.len(), 16, "{} dark palette", theme.slug);
-            assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
+            assert_eq!(dark.mode(), ResolvedMode::Dark);
 
             let light = resolve(&settings(theme.slug, ThemeMode::Light), &TerminalThemeInput::new())
                 .expect("every built-in should resolve a requested light mode");
             assert_eq!(light.theme().ansi.len(), 16, "{} light palette", theme.slug);
-            assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+            assert_eq!(light.mode(), ResolvedMode::Light);
             assert_eq!(light.fallback(), None, "{} should have a light palette", theme.slug);
             assert!(
                 light.theme().surface_base.relative_luminance() >= 0.5,
@@ -458,7 +514,7 @@ mod tests {
         for slug in ["aura", "ayu"] {
             let resolution =
                 resolve(&settings(slug, ThemeMode::Light), &TerminalThemeInput::new()).expect("theme should resolve");
-            assert_eq!(resolution.mode(), super::super::model::ResolvedMode::Light);
+            assert_eq!(resolution.mode(), ResolvedMode::Light);
             assert!(resolution.theme().surface_base.relative_luminance() >= 0.5);
         }
     }
@@ -468,13 +524,13 @@ mod tests {
         let terminal = TerminalThemeInput::new()
             .with_background(Color::from_rgb(250, 250, 250))
             .with_foreground(Color::from_rgb(20, 20, 20))
-            .with_mode(super::super::model::ResolvedMode::Light);
+            .with_mode(ResolvedMode::Light);
 
         let dark = resolve(&settings("github", ThemeMode::Dark), &terminal).expect("dark theme should resolve");
-        assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
+        assert_eq!(dark.mode(), ResolvedMode::Dark);
 
         let light = resolve(&settings("github", ThemeMode::Light), &terminal).expect("light theme should resolve");
-        assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+        assert_eq!(light.mode(), ResolvedMode::Light);
     }
 
     #[test]
@@ -482,31 +538,31 @@ mod tests {
         let dark_terminal = TerminalThemeInput::new()
             .with_background(Color::from_rgb(20, 20, 20))
             .with_foreground(Color::from_rgb(230, 230, 230))
-            .with_mode(super::super::model::ResolvedMode::Dark);
+            .with_mode(ResolvedMode::Dark);
         let light = resolve(&settings("system", ThemeMode::Light), &dark_terminal)
             .expect("explicit light system theme should resolve");
-        assert_eq!(light.mode(), super::super::model::ResolvedMode::Light);
+        assert_eq!(light.mode(), ResolvedMode::Light);
         assert!(light.theme().surface_base.relative_luminance() >= 0.5);
 
         let light_terminal = TerminalThemeInput::new()
             .with_background(Color::from_rgb(250, 250, 250))
             .with_foreground(Color::from_rgb(20, 20, 20))
-            .with_mode(super::super::model::ResolvedMode::Light);
+            .with_mode(ResolvedMode::Light);
         let dark = resolve(&settings("system", ThemeMode::Dark), &light_terminal)
             .expect("explicit dark system theme should resolve");
-        assert_eq!(dark.mode(), super::super::model::ResolvedMode::Dark);
+        assert_eq!(dark.mode(), ResolvedMode::Dark);
         assert!(dark.theme().surface_base.relative_luminance() < 0.5);
 
         let following = resolve(&settings("system", ThemeMode::System), &light_terminal)
             .expect("system theme should follow the terminal");
-        assert_eq!(following.mode(), super::super::model::ResolvedMode::Light);
+        assert_eq!(following.mode(), ResolvedMode::Light);
     }
 
     #[test]
     fn system_mode_falls_back_to_dark_without_a_terminal_mode() {
         let resolution = resolve(&settings("github", ThemeMode::System), &TerminalThemeInput::new())
             .expect("system mode should keep the default appearance");
-        assert_eq!(resolution.mode(), super::super::model::ResolvedMode::Dark);
+        assert_eq!(resolution.mode(), ResolvedMode::Dark);
         assert_eq!(resolution.fallback(), Some(ThemeFallback::TerminalModeUnavailable));
     }
 

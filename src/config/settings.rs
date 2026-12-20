@@ -447,12 +447,12 @@ impl SettingsModel {
         Self { settings }
     }
 
-    /// Replace the current validated theme settings.
     /// The current validated theme settings.
     pub(crate) const fn theme_settings(&self) -> &ThemeSettings {
         &self.settings
     }
 
+    /// Replace the current validated theme settings.
     pub(crate) fn replace_theme_settings(&mut self, settings: ThemeSettings) {
         self.settings = settings;
     }
@@ -531,7 +531,7 @@ impl SettingsModel {
                 let mut choices = vec!["system".to_owned()];
                 choices.extend(builtin_themes().map(|theme| theme.slug.to_owned()));
                 let current_index = choices.iter().position(|choice| choice == current)?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let next_name = choices.get(next_index)?.clone();
                 let name = ThemeName::parse(&next_name).ok()?;
                 let settings = ThemeSettings::new(name, self.settings.mode(), self.settings.overrides().clone());
@@ -541,7 +541,7 @@ impl SettingsModel {
             SettingsRowId::ThemeMode => {
                 let choices = [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light];
                 let current_index = choices.iter().position(|choice| *choice == self.settings.mode())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let mode = *choices.get(next_index)?;
                 let settings =
                     ThemeSettings::new(self.settings.name().clone(), mode, self.settings.overrides().clone());
@@ -550,14 +550,14 @@ impl SettingsModel {
             SettingsRowId::UiStyle => {
                 let choices = [UiStyle::Solid, UiStyle::Outline];
                 let current_index = choices.iter().position(|choice| *choice == context.ui_style)?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::UiStyle(style) })
             }
             SettingsRowId::TransparentBg => {
                 let choices = [TransparentBg::Off, TransparentBg::Force];
                 let current_index = choices.iter().position(|choice| *choice == context.transparent_bg)?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::TransparentBg(mode) })
             }
@@ -565,7 +565,7 @@ impl SettingsModel {
                 use crate::config::ScrimStyle;
                 let choices = [ScrimStyle::Fill, ScrimStyle::Dim, ScrimStyle::None];
                 let current_index = choices.iter().position(|choice| *choice == context.scrim().style())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ScrimStyle(style) })
             }
@@ -580,21 +580,21 @@ impl SettingsModel {
             SettingsRowId::IconStyle => {
                 let choices = [IconStyle::Filled, IconStyle::Outline];
                 let current_index = choices.iter().position(|choice| *choice == context.icons.style())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconStyle(style) })
             }
             SettingsRowId::ThumbnailFit => {
                 let choices = [ThumbnailFit::Fit, ThumbnailFit::Crop, ThumbnailFit::Stretch];
                 let current_index = choices.iter().position(|choice| *choice == context.thumbnail_fit())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let fit = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::ThumbnailFit(fit) })
             }
             SettingsRowId::IconMode => {
                 let choices = [IconMode::Raster, IconMode::Blocks, IconMode::Glyph];
                 let current_index = choices.iter().position(|choice| *choice == context.icons.mode())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let mode = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::IconMode(mode) })
             }
@@ -721,7 +721,7 @@ impl SettingsModel {
                     super::notification::DesktopNoticePolicy::Off,
                 ];
                 let current_index = choices.iter().position(|choice| *choice == context.notifications().desktop())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let policy = *choices.get(next_index)?;
                 Some(SettingsAdjustment {
                     settings: self.settings.clone(),
@@ -807,7 +807,7 @@ impl SettingsModel {
             SettingsRowId::KeymapPreset => {
                 let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
-                let next_index = next_index(current_index, choices.len(), direction);
+                let next_index = next_index(current_index, choices.len(), direction)?;
                 let preset = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::KeymapPreset(preset) })
             }
@@ -832,7 +832,7 @@ fn choice_adjustment<T: Copy + PartialEq>(
     change: fn(T) -> ConfigChange,
 ) -> Option<SettingsAdjustment> {
     let current_index = choices.iter().position(|choice| *choice == current)?;
-    let next_index = next_index(current_index, choices.len(), direction);
+    let next_index = next_index(current_index, choices.len(), direction)?;
     let value = *choices.get(next_index)?;
     Some(SettingsAdjustment { settings: model.settings.clone(), change: change(value) })
 }
@@ -1092,6 +1092,22 @@ mod tests {
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 72);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn every_gate_names_a_key_the_live_context_can_render() {
+        let context = context(UiStyle::Solid);
+        for spec in crate::config::schema::specs() {
+            let Some(gate) = spec.gate else {
+                continue;
+            };
+            assert!(
+                super::gate::value_text(gate.key, &context).is_some(),
+                "{:?} gates on {:?}, which renders no value, so it could never open",
+                spec.key,
+                gate.key
+            );
+        }
     }
 
     #[test]

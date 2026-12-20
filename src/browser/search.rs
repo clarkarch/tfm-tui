@@ -7,10 +7,11 @@
 //! visible.
 
 use super::{
-    Browser, Effect, EntryKind, FilterPhase, FocusRequest, Location, Search, SearchHit, SearchOutcome, SearchPhase,
-    SearchScope, SymlinkKind, compare_search_hits, rank_filtered,
+    Browser, Effect, EntryKind, FilterPhase, Focus, FocusRequest, Location, Search, SearchHit, SearchOutcome,
+    SearchPhase, SearchScope, SymlinkKind, VisibleSet, compare_search_hits, rank_filtered,
 };
 use crate::fs::search::SEARCH_RESULT_LIMIT;
+use std::path::{Path, PathBuf};
 
 impl Browser {
     pub(super) fn activate_search(&mut self) -> Effect {
@@ -141,6 +142,246 @@ impl Browser {
         {
             hits.sort_by(|left, right| compare_search_hits(left, right, preferences));
         }
+    }
+}
+
+/// The search state machine, moved here from the browser root.
+impl Browser {
+    pub(super) fn bump_search_generation(&mut self) -> u64 {
+        self.search_generation = self.search_generation.saturating_add(1);
+        self.search_generation
+    }
+
+    /// The scope one query may use: a subtree walk only in a real directory.
+    pub(super) fn search_scope(&self, recursive: bool) -> SearchScope {
+        if recursive && matches!(self.location, Location::Directory(_)) {
+            SearchScope::Recursive(SearchPhase::Pending)
+        } else {
+            SearchScope::Filter(FilterPhase::Ready)
+        }
+    }
+
+    pub(super) fn open_search(&mut self, query: String, recursive: bool) -> Effect {
+        self.freeze_hits();
+        let non_empty = !query.is_empty();
+        // A seeded first keystroke ranks on the worker like any other, so the
+        // old pane stays until the settle instead of ranking inline.
+        let scope = match self.search_scope(recursive) {
+            SearchScope::Filter(_) if non_empty => SearchScope::Filter(FilterPhase::Pending),
+            other => other,
+        };
+        let recursive_scope = matches!(scope, SearchScope::Recursive(_));
+        let filter_scope = matches!(scope, SearchScope::Filter(_));
+        self.search = Search::Open { query, scope };
+        let generation = self.bump_search_generation();
+        self.rebuild_visible();
+        self.repair_search_focus(true);
+        if non_empty && (recursive_scope || filter_scope) {
+            Effect::ScheduleSearch { generation }
+        } else {
+            Effect::None
+        }
+    }
+
+    pub(super) fn replace_search(&mut self, query: String, recursive: bool) -> Effect {
+        let non_empty = !query.is_empty();
+        if non_empty {
+            self.freeze_hits();
+            // A rebuild can scan a large folder, so it waits for the debounce.
+            // The previous results stay visible.
+            let scope = match self.search_scope(recursive) {
+                SearchScope::Filter(_) => SearchScope::Filter(FilterPhase::Pending),
+                SearchScope::Recursive(_) => SearchScope::Recursive(SearchPhase::Pending),
+            };
+            self.search = Search::Open { query, scope };
+            let generation = self.bump_search_generation();
+            self.repair_search_focus(true);
+            return Effect::ScheduleSearch { generation };
+        }
+        self.search = Search::Open { query, scope: SearchScope::Filter(FilterPhase::Ready) };
+        self.bump_search_generation();
+        self.rebuild_visible();
+        self.repair_search_focus(true);
+        Effect::None
+    }
+
+    pub(super) fn search_due(&mut self, generation: u64) -> Effect {
+        if generation != self.search_generation {
+            return Effect::None;
+        }
+        let snapshot = self.ready_snapshot();
+        self.freeze_hits();
+        let Search::Open { query, scope } = &mut self.search else {
+            return Effect::None;
+        };
+        if query.is_empty() {
+            return Effect::None;
+        }
+        if matches!(scope, SearchScope::Filter(FilterPhase::Pending)) {
+            let Some(entries) = snapshot else {
+                return Effect::None;
+            };
+            let listing_generation = self.generation;
+            *scope = SearchScope::Filter(FilterPhase::Ranking { listing_generation });
+            let generation = self.search_generation;
+            return Effect::RankFilter { generation, listing_generation, entries };
+        }
+        let SearchScope::Recursive(phase @ SearchPhase::Pending) = scope else {
+            return Effect::None;
+        };
+        let Location::Directory(root) = &self.location else {
+            return Effect::None;
+        };
+        *phase = SearchPhase::Walking { hits: Vec::new(), visited: 0 };
+        let effect = Effect::Walk {
+            root: root.clone(),
+            query: query.clone(),
+            generation,
+            show_hidden: self.preferences.show_hidden,
+        };
+        self.rebuild_visible();
+        effect
+    }
+
+    pub(super) fn filter_ranked(&mut self, generation: u64, listing_generation: u64, paths: &[PathBuf]) -> Effect {
+        if generation != self.search_generation || listing_generation != self.generation {
+            return Effect::None;
+        }
+        if !matches!(&self.search, Search::Open { scope: SearchScope::Filter(FilterPhase::Ranking { .. }), .. }) {
+            return Effect::None;
+        }
+        if !self.has_entries() {
+            return Effect::None;
+        }
+        let entries = self.entries();
+        // The worker already ranked the paths. Map each to its current index
+        // once and keep that order; sorting by index would replace rank with
+        // listing order.
+        let index_by_path: std::collections::HashMap<&Path, usize> =
+            entries.iter().enumerate().map(|(index, entry)| (entry.path.as_path(), index)).collect();
+        let indices: Vec<usize> = paths.iter().filter_map(|path| index_by_path.get(path.as_path()).copied()).collect();
+        if let Search::Open { scope, .. } = &mut self.search {
+            *scope = SearchScope::Filter(FilterPhase::Ready);
+        }
+        self.visible = VisibleSet::Filtered(indices);
+        self.repair_search_focus(true);
+        self.prune_selection();
+        Effect::None
+    }
+
+    pub(super) fn close_search(&mut self) -> Effect {
+        self.close_search_scope();
+        self.restore_focus(FocusRequest::Preserve);
+        self.prune_selection();
+        Effect::None
+    }
+
+    pub(super) fn close_search_scope(&mut self) {
+        if matches!(self.search, Search::Open { .. }) {
+            self.search = Search::Closed;
+        }
+        self.rebuild_visible();
+        self.bump_search_generation();
+    }
+
+    /// Keep the focused path visible, otherwise select the first match, or
+    /// leave no focus when the listing is empty.
+    pub(super) fn repair_search_focus(&mut self, select_first: bool) {
+        enum Repair {
+            Focus(PathBuf),
+            Select(PathBuf),
+            None,
+        }
+        let (repair, stale) = {
+            let paths = self.visible_paths();
+            let focused = self.focused_path().filter(|path| paths.contains(&path.as_path()));
+            let repair = if let Some(path) = focused {
+                Repair::Focus(path)
+            } else if select_first {
+                match paths.first() {
+                    Some(path) => Repair::Select(path.to_path_buf()),
+                    None => Repair::None,
+                }
+            } else {
+                Repair::None
+            };
+            let stale: Vec<PathBuf> =
+                self.selection.iter().filter(|path| !paths.contains(&path.as_path())).cloned().collect();
+            (repair, stale)
+        };
+        match repair {
+            Repair::Focus(path) => self.focus = Focus::Entry { path, anchor: None },
+            Repair::Select(path) => {
+                self.selection.clear();
+                self.selection.insert(path.clone());
+                self.focus = Focus::Entry { path: path.clone(), anchor: Some(path) };
+            }
+            Repair::None => self.focus = Focus::None,
+        }
+        for path in stale {
+            self.selection.remove(&path);
+        }
+    }
+
+    /// Move a recursive search back to its pending debounce phase.
+    pub(super) fn start_walk_phase(&mut self) {
+        if let Search::Open { query, .. } = &self.search
+            && !query.is_empty()
+        {
+            let query = query.clone();
+            self.search = Search::Open { query, scope: SearchScope::Recursive(SearchPhase::Pending) };
+            self.rebuild_visible();
+            self.bump_search_generation();
+        }
+    }
+
+    /// Restart a recursive walk after a change that can alter its hits.
+    pub(super) fn schedule_search_if_recursive(&mut self) {
+        if let Search::Open { query, scope } = &self.search
+            && !query.is_empty()
+            && matches!(scope, SearchScope::Recursive(_))
+        {
+            self.search = match &self.search {
+                Search::Open { query, .. } => {
+                    Search::Open { query: query.clone(), scope: SearchScope::Recursive(SearchPhase::Pending) }
+                }
+                Search::Closed => Search::Closed,
+            };
+            self.rebuild_visible();
+            self.bump_search_generation();
+        }
+    }
+
+    /// Re-run a pending or ranking filter against the live listing.
+    pub(super) fn rearm_filter(&mut self) -> Effect {
+        let Search::Open { query, scope } = &self.search else {
+            return Effect::None;
+        };
+        if query.is_empty() {
+            return Effect::None;
+        }
+        match scope {
+            SearchScope::Filter(FilterPhase::Pending) => Effect::ScheduleSearch { generation: self.search_generation },
+            SearchScope::Filter(FilterPhase::Ranking { .. }) => {
+                let Some(entries) = self.ready_snapshot() else {
+                    return Effect::None;
+                };
+                let listing_generation = self.generation;
+                if let Search::Open { scope, .. } = &mut self.search {
+                    *scope = SearchScope::Filter(FilterPhase::Ranking { listing_generation });
+                }
+                Effect::RankFilter { generation: self.search_generation, listing_generation, entries }
+            }
+            SearchScope::Filter(FilterPhase::Ready) | SearchScope::Recursive(_) => Effect::None,
+        }
+    }
+
+    /// The walk effect for the current pending recursive search.
+    pub(super) fn effect_after_search(&mut self) -> Effect {
+        let Search::Open { query, scope: SearchScope::Recursive(SearchPhase::Pending) } = &self.search else {
+            return Effect::None;
+        };
+        if query.is_empty() { Effect::None } else { Effect::ScheduleSearch { generation: self.search_generation } }
     }
 }
 

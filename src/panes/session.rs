@@ -82,7 +82,7 @@ pub(crate) struct PaneRecord {
 /// One sanitized session document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Session {
-    /// The panes, one in this phase.
+    /// The panes, at most the two the workspace has.
     pub(crate) panes: Vec<PaneRecord>,
     /// The focused pane.
     pub(crate) active_pane: usize,
@@ -184,8 +184,11 @@ pub(crate) fn parse(document: &str, resolve: &dyn Fn(&str) -> Option<Location>) 
 }
 
 /// One non-negative count as a JSON number.
+///
+/// The reader keeps numbers as `f64`, so the exact integer is rendered through
+/// its decimal text instead of clamping anything above `u32::MAX`.
 fn number(value: usize) -> Json {
-    Json::Number(f64::from(u32::try_from(value).unwrap_or(u32::MAX)))
+    Json::Number(value.to_string().parse().unwrap_or(f64::MAX))
 }
 
 /// Read one version 3 pane.
@@ -193,7 +196,10 @@ fn read_v3_pane(pane: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Opti
     let tabs = pane.get("tabs")?.as_array()?;
     let mut records = Vec::new();
     for tab in tabs {
-        let history = tab.get("history")?.as_array()?;
+        // One malformed tab is skipped; its siblings still restore.
+        let Some(history) = tab.get("history").and_then(Json::as_array) else {
+            continue;
+        };
         let entries: Vec<RecordedEntry> = history
             .iter()
             .filter_map(|entry| {
@@ -251,17 +257,29 @@ fn read_legacy(root: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Optio
     if let Some(tabs) = root.get("tabs").and_then(Json::as_array) {
         let active = root.get("activeTab").and_then(Json::as_usize).unwrap_or(0);
         let shared = tabs.iter().any(|tab| tab.get("panes").is_some());
-        let mut records = Vec::new();
-        for tab in tabs {
-            if shared {
+        if shared {
+            // Each old shared tab held one record per pane. Keep both columns
+            // instead of dropping the right one, and keep the document alive
+            // when only one column still resolves.
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            for tab in tabs {
                 let panes = tab.get("panes").and_then(Json::as_array).unwrap_or_default();
-                if let Some(record) = panes.first().and_then(|left| read_legacy_tab(left, resolve)) {
-                    records.push(record);
+                if let Some(record) = panes.first().and_then(|pane| read_legacy_tab(pane, resolve)) {
+                    left.push(record);
                 }
-            } else if let Some(record) = read_legacy_tab(tab, resolve) {
-                records.push(record);
+                if let Some(record) = panes.get(1).and_then(|pane| read_legacy_tab(pane, resolve)) {
+                    right.push(record);
+                }
             }
+            let active_tab = |tabs: &[TabRecord]| active.min(tabs.len().saturating_sub(1));
+            let left_active = active_tab(&left);
+            let right_active = active_tab(&right);
+            let left = (!left.is_empty()).then_some(PaneRecord { active_tab: left_active, tabs: left });
+            let right = (!right.is_empty()).then_some(PaneRecord { active_tab: right_active, tabs: right });
+            return finish(vec![left, right], active_pane, false, true);
         }
+        let records: Vec<TabRecord> = tabs.iter().filter_map(|tab| read_legacy_tab(tab, resolve)).collect();
         if records.is_empty() {
             return None;
         }
@@ -322,6 +340,9 @@ fn finish(records: Vec<Option<PaneRecord>>, active_pane: usize, split: bool, mir
     {
         panes.push(base);
     }
+    // The workspace has exactly two pane slots; a document with more keeps the
+    // first two so encode never round-trips a pane the runtime cannot hold.
+    panes.truncate(2);
     let active_pane = if split { active_pane.min(panes.len().saturating_sub(1)) } else { 0 };
     Some(Session { panes, active_pane, split })
 }
@@ -476,14 +497,59 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_tabs_dual_shape_takes_the_left_pane() {
+    fn the_shared_tabs_dual_shape_keeps_both_panes() {
         let text = r#"{"tabs":[{"panes":[{"history":["/left"]},{"history":["/right"]}]}],"activeTab":0}"#;
         let restored = parse(text, &resolve).expect("shared reads");
-        let pane = restored.panes.first().expect("a pane");
+        assert_eq!(restored.panes.len(), 2, "both columns survive");
+        let location = |pane: usize| {
+            restored
+                .panes
+                .get(pane)
+                .and_then(|pane| pane.tabs.first())
+                .and_then(|tab| tab.history.first())
+                .map(|entry| entry.location.clone())
+        };
+        assert_eq!(location(0), Some(Location::Directory(PathBuf::from("/left"))));
+        assert_eq!(location(1), Some(Location::Directory(PathBuf::from("/right"))));
+    }
+
+    #[test]
+    fn a_shared_document_survives_one_unreadable_column() {
+        let text = r#"{"tabs":[{"panes":[{"history":[]},{"history":["/right"]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the readable column keeps the session");
         assert_eq!(
-            pane.tabs.first().and_then(|tab| tab.history.first()).map(|e| e.location.clone()),
-            Some(Location::Directory(PathBuf::from("/left")))
+            restored
+                .panes
+                .first()
+                .and_then(|pane| pane.tabs.first())
+                .and_then(|tab| tab.history.first())
+                .map(|e| e.location.clone()),
+            Some(Location::Directory(PathBuf::from("/right")))
         );
+    }
+
+    #[test]
+    fn one_malformed_tab_does_not_discard_its_pane() {
+        let text = r#"{"version":3,"panes":[{"tabs":[{"cursor":0},{"history":[{"path":"/ok"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the good tab restores");
+        let pane = restored.panes.first().expect("a pane");
+        assert_eq!(pane.tabs.len(), 1);
+        assert_eq!(
+            pane.tabs.first().and_then(|tab| tab.history.first()).map(|entry| entry.location.clone()),
+            Some(Location::Directory(PathBuf::from("/ok")))
+        );
+    }
+
+    #[test]
+    fn a_document_with_three_panes_keeps_the_two_the_workspace_has() {
+        let text = r#"{"version":3,"split":true,"panes":[{"tabs":[{"history":[{"path":"/a"}]}]},{"tabs":[{"history":[{"path":"/b"}]}]},{"tabs":[{"history":[{"path":"/c"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("reads");
+        assert_eq!(restored.panes.len(), 2);
+    }
+
+    #[test]
+    fn a_large_count_is_not_clamped_to_u32() {
+        assert_eq!(super::number(usize::MAX).as_usize(), Some(usize::MAX), "the count keeps its full width");
     }
 
     #[test]

@@ -69,8 +69,6 @@ pub enum MetaKind {
     Query,
     /// `t=E`: a drag offer error, or an `OK` acknowledgement.
     Error,
-    /// An `E` answer whose payload is `OK` or empty.
-    Ack,
     /// A `t` this module does not know.
     #[default]
     Unknown,
@@ -277,6 +275,24 @@ pub fn serve_data(meta: &str, bytes: &[u8]) -> Vec<Vec<u8>> {
     chunked(meta, bytes)
 }
 
+/// Serves one piece of a streamed payload: every encoded chunk is flagged
+/// `m=1` and no terminator is written, so [`serve_end`] closes the stream once.
+///
+/// A caller streams a large file by feeding whole base64 groups per call; a
+/// piece that is not a whole number of groups still decodes on its own only as
+/// the last one.
+#[must_use]
+pub fn serve_stream(meta: &str, bytes: &[u8]) -> Vec<Vec<u8>> {
+    let encoded = STANDARD_NO_PAD.encode(bytes);
+    encoded.as_bytes().chunks(CHUNK).map(|chunk| framed(format!("{meta}:m=1").as_bytes(), chunk)).collect()
+}
+
+/// Ends a streamed serve: the empty `m=0` frame.
+#[must_use]
+pub fn serve_end(meta: &str) -> Vec<u8> {
+    frame(&format!("{meta}:m=0"))
+}
+
 /// Answers a failed serve: `t=E;<errno name>`.
 ///
 /// `y` stays out because a single MIME type is offered.
@@ -401,8 +417,8 @@ mod tests {
     use super::{
         MIME_URI_LIST, MetaKind, agree_drag, agree_incoming, agree_self_drop, badge, cancel_drag, cancel_drop,
         decode_uri_list, disable_frames, enable_frames, finish_incoming, finish_self_drop, parse_meta, present,
-        reject_hover, release_remote_dir, request_remote, request_remote_child, serve_data, serve_error,
-        split_sequence, start_drag, start_incoming,
+        reject_hover, release_remote_dir, request_remote, request_remote_child, serve_data, serve_end, serve_error,
+        serve_stream, split_sequence, start_drag, start_incoming,
     };
     use std::path::PathBuf;
 
@@ -527,6 +543,32 @@ mod tests {
             [b"\x1b]72;t=k:x=1:m=0;YWJj\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:m=0\x1b\\".to_vec(),]
         );
         assert_eq!(serve_data("t=e:y=0", b""), [b"\x1b]72;t=e:y=0:m=0\x1b\\".to_vec()]);
+    }
+
+    #[test]
+    fn a_streamed_serve_flags_every_piece_and_ends_once() {
+        assert_eq!(serve_stream("t=k:x=1", b"abc"), [b"\x1b]72;t=k:x=1:m=1;YWJj\x1b\\".to_vec()]);
+        assert_eq!(serve_stream("t=k:x=1", b""), Vec::<Vec<u8>>::new(), "no piece writes nothing");
+        assert_eq!(serve_end("t=k:x=1"), b"\x1b]72;t=k:x=1:m=0\x1b\\");
+    }
+
+    #[test]
+    fn whole_group_pieces_concatenate_into_the_same_payload() {
+        // Two pieces of whole 3-byte groups decode independently and join to
+        // the encoding of their concatenation, which is what a streamed file
+        // needs.
+        use base64::Engine;
+        let first = [b'a'; 9];
+        let second = [b'b'; 6];
+        let mut joined = Vec::new();
+        for piece in [&first[..], &second[..]] {
+            let frames = serve_stream("t=k:x=1", piece);
+            let frame = frames.first().expect("a piece writes one frame");
+            let (_, payload) = split_sequence(frame).expect("the frame parses");
+            joined
+                .extend_from_slice(&base64::engine::general_purpose::STANDARD_NO_PAD.decode(payload).expect("decodes"));
+        }
+        assert_eq!(joined, [first.as_slice(), second.as_slice()].concat());
     }
 
     #[test]

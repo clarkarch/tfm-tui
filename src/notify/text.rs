@@ -21,7 +21,7 @@ pub fn path_name(path: &Path) -> String {
 /// The display count of files or folders: `1 item` or `N items`.
 #[must_use]
 pub fn items(count: usize) -> String {
-    if count == 1 { "1 item".to_owned() } else { format!("{count} items") }
+    crate::text::plural(count, "item")
 }
 
 #[cfg(test)]

@@ -27,7 +27,8 @@
 use crate::fs::path_display;
 use rustix::fs::FileType;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -55,29 +56,6 @@ impl DirStats {
         self.bytes = self.bytes.saturating_add(other.bytes);
         self.files = self.files.saturating_add(other.files);
         self.folders = self.folders.saturating_add(other.folders);
-    }
-}
-
-/// A compact byte size: `123 B`, `1.2 MB`.
-#[must_use]
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes < 1_000 {
-        return format!("{bytes} B");
-    }
-    let units = ["B", "kB", "MB", "GB", "TB", "PB"];
-    let mut scaled = bytes;
-    let mut unit = 0;
-    while scaled >= 1_000 && unit < units.len() - 1 {
-        scaled /= 1_000;
-        unit += 1;
-    }
-    let label = units[unit];
-    if scaled < 10 {
-        let place = 1_000_u64.saturating_pow(u32::try_from(unit).unwrap_or(u32::MAX));
-        let tenths = (bytes % place) / (place / 10).max(1);
-        format!("{scaled}.{tenths} {label}")
-    } else {
-        format!("{scaled} {label}")
     }
 }
 
@@ -237,8 +215,8 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
     let Ok(root_fd) = crate::sys::dir::open_dir(root) else {
         return Some(stats);
     };
-    let mut stack: Vec<(PathBuf, rustix::fd::OwnedFd)> = vec![(root.to_path_buf(), root_fd)];
-    while let Some((directory, fd)) = stack.pop() {
+    let mut stack: Vec<rustix::fd::OwnedFd> = vec![root_fd];
+    while let Some(fd) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -251,8 +229,8 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
             if visited > WALK_ENTRY_CAP {
                 return None;
             }
-            let name = PathBuf::from(name.name().to_string_lossy().into_owned());
-            let Ok(stat) = crate::sys::stat::stat_at(&fd, &name) else {
+            let name = Path::new(std::ffi::OsStr::from_bytes(name.name().as_bytes()));
+            let Ok(stat) = crate::sys::stat::stat_at(&fd, name) else {
                 continue;
             };
             let file_type = FileType::from_raw_mode(stat.st_mode);
@@ -263,8 +241,8 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
             }
             if file_type == FileType::Directory {
                 stats.folders = stats.folders.saturating_add(1);
-                if let Ok(child) = crate::sys::dir::open_dir_at(&fd, &name) {
-                    stack.push((directory.join(&name), child));
+                if let Ok(child) = crate::sys::dir::open_dir_at(&fd, name) {
+                    stack.push(child);
                 }
                 continue;
             }
@@ -298,8 +276,7 @@ pub fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirStats, WALK_ENTRY_CAP, display_path, format_bytes, format_time, group_name, inode_key, perm_words,
-        user_name, walk_stats,
+        DirStats, WALK_ENTRY_CAP, display_path, format_time, group_name, inode_key, perm_words, user_name, walk_stats,
     };
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -342,6 +319,20 @@ mod tests {
     }
 
     #[test]
+    fn a_non_utf8_name_is_walked_by_its_raw_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let tree = Tree::new("nonutf8");
+        let name = std::ffi::OsString::from_vec(vec![b'b', 0xff, b'y']);
+        fs::write(tree.0.join(&name), vec![0_u8; 7]).expect("write");
+
+        let stats = walk(&tree.0).expect("the walk completes");
+
+        assert_eq!(stats.files, 1, "the raw name stats, a lossy one would not");
+        assert_eq!(stats.bytes, 7);
+    }
+
+    #[test]
     fn a_hardlink_body_counts_once() {
         let tree = Tree::new("hardlink");
         fs::write(tree.0.join("a"), vec![0_u8; 40]).expect("write");
@@ -374,15 +365,6 @@ mod tests {
     #[test]
     fn the_cap_is_two_hundred_thousand() {
         assert_eq!(WALK_ENTRY_CAP, 200_000);
-    }
-
-    #[test]
-    fn byte_sizes_use_a_compact_unit() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(123), "123 B");
-        assert_eq!(format_bytes(1_200), "1.2 kB");
-        assert_eq!(format_bytes(1_200_000), "1.2 MB");
-        assert_eq!(format_bytes(12_000_000), "12 MB");
     }
 
     #[test]

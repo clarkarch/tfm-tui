@@ -268,12 +268,6 @@ impl NotificationDuration {
     pub const fn get(self) -> u16 {
         self.0
     }
-
-    /// The duration as `std` time.
-    #[must_use]
-    pub fn as_duration(self) -> std::time::Duration {
-        std::time::Duration::from_millis(u64::from(self.0))
-    }
 }
 
 /// The validated notification settings.

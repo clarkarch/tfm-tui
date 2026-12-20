@@ -82,7 +82,11 @@ fn wait(app: &TestApp, needle: &str) -> bool {
 fn build(app: &TestApp, tree: &Tree) -> tfm::shell::ShellHandle {
     support::no_open();
     let loaded = tree.loaded();
-    tfm::shell::build_with_loaded_config_and_places(app, &tree.target(), &loaded, Some(tree.places()))
+    tfm::shell::build(
+        app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    )
 }
 
 fn cell_of(app: &TestApp, needle: &str) -> (u16, u16) {

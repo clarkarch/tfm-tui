@@ -67,7 +67,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _shell = tfm::shell::build_with_loaded_config(&app, &target, &loaded);
+    let _shell =
+        tfm::shell::build(&app, &target, tfm::shell::ShellOptions { loaded: Some(&loaded), ..Default::default() });
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,

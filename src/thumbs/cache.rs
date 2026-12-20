@@ -109,15 +109,8 @@ impl DiskTier {
         pixels: &ThumbnailPixels,
         keep: impl FnOnce() -> bool,
     ) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(HEADER.saturating_add(pixels.bytes().len()));
-        let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&pixels.width().to_le_bytes());
-        bytes.extend_from_slice(&pixels.height().to_le_bytes());
-        bytes.extend_from_slice(&ratio_width.to_le_bytes());
-        bytes.extend_from_slice(&ratio_height.to_le_bytes());
-        bytes.extend_from_slice(pixels.bytes());
-        self.store.write_guarded(hash_key(key), &bytes, keep)
+        let header = header(pixels)?;
+        self.store.write_guarded_parts(hash_key(key), &[&header, pixels.bytes()], keep)
     }
 
     /// Remove every thumbnail entry and abandoned temp file.
@@ -169,6 +162,24 @@ fn reduced_ratio(width: u32, height: u32) -> (u32, u32) {
     (width / divisor, height / divisor)
 }
 
+/// The fixed entry header: magic, pixel size, then the reduced source ratio.
+///
+/// It is built in one stack array and written beside the borrowed pixels, so a
+/// persist never copies the raster into a second buffer. The cursor writes are
+/// bounds checked; the array is exactly the sum of the fields.
+fn header(pixels: &ThumbnailPixels) -> io::Result<[u8; HEADER]> {
+    use std::io::Write as _;
+    let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
+    let mut header = [0_u8; HEADER];
+    let mut rest = header.as_mut_slice();
+    rest.write_all(MAGIC)?;
+    rest.write_all(&pixels.width().to_le_bytes())?;
+    rest.write_all(&pixels.height().to_le_bytes())?;
+    rest.write_all(&ratio_width.to_le_bytes())?;
+    rest.write_all(&ratio_height.to_le_bytes())?;
+    Ok(header)
+}
+
 fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
     if bytes.get(..4)? != MAGIC {
         return None;
@@ -214,7 +225,11 @@ pub struct ThumbnailCache {
     entries: VecDeque<(ThumbnailKey, Arc<ThumbnailPixels>)>,
     failures: VecDeque<ThumbnailKey>,
     failure_cap: usize,
+    /// The last key cached per path, most recently inserted last.
     hot: BTreeMap<PathBuf, ThumbnailKey>,
+    /// Insertion order of `hot`, so eviction drops the oldest record, not the
+    /// lexicographically first path.
+    hot_order: VecDeque<PathBuf>,
     disk: Option<DiskTier>,
     /// Cancelled by every clear and replaced with a fresh token, so a queued
     /// persist can tell whether a clear happened after it was enqueued.
@@ -233,6 +248,7 @@ impl std::fmt::Debug for ThumbnailCache {
             .field("failures", &self.failures.len())
             .field("failure_cap", &self.failure_cap)
             .field("hot", &self.hot.len())
+            .field("hot_order", &self.hot_order.len())
             .field("disk", &self.disk.is_some())
             .field("clear_cancelled", &self.clear.is_cancelled())
             .finish()
@@ -252,6 +268,7 @@ impl ThumbnailCache {
             failures: VecDeque::new(),
             failure_cap: FAILURE_CAP,
             hot: BTreeMap::new(),
+            hot_order: VecDeque::new(),
             disk,
             clear: SlotToken::new(),
         }
@@ -269,6 +286,7 @@ impl ThumbnailCache {
             self.entries.clear();
             self.bytes = 0;
             self.hot.clear();
+            self.hot_order.clear();
         }
         self.mode = mode;
     }
@@ -329,11 +347,23 @@ impl ThumbnailCache {
                 self.drop_hot(&evicted);
             }
         }
+        // One entry larger than the whole byte cap would overshoot it forever;
+        // refuse it instead of keeping a single over-cap raster.
+        if size > self.byte_cap {
+            return;
+        }
         self.bytes = self.bytes.saturating_add(size);
-        self.hot.insert(key.path().to_owned(), key.clone());
+        let path = key.path().to_owned();
+        if self.hot.insert(path.clone(), key.clone()).is_some() {
+            self.hot_order.retain(|existing| existing != &path);
+        }
+        self.hot_order.push_back(path);
         self.entries.push_back((key, pixels));
         while self.hot.len() > self.entry_cap {
-            self.hot.pop_first();
+            let Some(oldest) = self.hot_order.pop_front() else {
+                break;
+            };
+            self.hot.remove(&oldest);
         }
     }
 
@@ -341,6 +371,7 @@ impl ThumbnailCache {
     fn drop_hot(&mut self, key: &ThumbnailKey) {
         if self.hot.get(key.path()).is_some_and(|hot| hot == key) {
             self.hot.remove(key.path());
+            self.hot_order.retain(|existing| existing != key.path());
         }
     }
 
@@ -432,6 +463,7 @@ impl ThumbnailCache {
         self.entries.clear();
         self.bytes = 0;
         self.hot.clear();
+        self.hot_order.clear();
         self.failures.clear();
         // A persist enqueued before this point re-checks the old token under
         // the gate; a persist enqueued later gets the fresh one, and no stale
@@ -772,5 +804,31 @@ mod tests {
 
         assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hot_index_evicts_the_oldest_insert_not_the_first_path() {
+        let mut cache = ThumbnailCache::new(1 << 20, 2, None);
+        let older = key("b.png");
+        let newer = key("a.png");
+        cache.insert(older.clone(), pixels(1));
+        cache.insert(newer.clone(), pixels(2));
+        cache.insert(key("c.png"), pixels(3));
+
+        assert_eq!(
+            cache.hot(older.path(), ThumbnailKind::Image, older.pixels()),
+            None,
+            "the first inserted record is evicted even though its path sorts last"
+        );
+        assert!(cache.hot(newer.path(), ThumbnailKind::Image, newer.pixels()).is_some(), "the newer record stays");
+    }
+
+    #[test]
+    fn one_entry_over_the_byte_cap_is_not_kept() {
+        let mut cache = ThumbnailCache::new(8, 8, None);
+        cache.insert(key("a.png"), pixels(1));
+
+        assert_eq!(cache.len(), 0, "a single over-cap raster is refused instead of overshooting forever");
+        assert_eq!(cache.bytes(), 0);
     }
 }

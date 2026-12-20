@@ -110,7 +110,7 @@ impl ThumbnailKind {
     /// The kind for one extension, if the extension is supported.
     #[must_use]
     pub fn for_extension(extension: &str) -> Option<Self> {
-        let extension = extension.to_ascii_lowercase();
+        let extension = crate::fs::name::extension_token(extension);
         if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
             Some(Self::Image)
         } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
@@ -402,7 +402,7 @@ impl Drop for Cancel {
 /// The supported extension of one path, lowercased.
 #[must_use]
 pub fn extension_of(path: &Path) -> Option<String> {
-    path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+    crate::fs::name::extension_key(path)
 }
 
 /// The thumbnail kind one path names by its extension.

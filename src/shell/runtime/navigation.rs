@@ -66,8 +66,7 @@ impl ShellRuntime {
             Ok(OpenOutcome::Spawned(child)) => {
                 // The desktop handler is the visible outcome. One shared reaper
                 // worker waits children out so none becomes a zombie.
-                let reaper = self.child_reaper();
-                reaper.enqueue(child, Priority::Backlog, Duration::ZERO);
+                self.reap_child(child);
                 self.push_success(app, &format!("Launching {}.", path_name(path)));
             }
             // A gated open still settles successfully, so no toast appears.
@@ -79,16 +78,28 @@ impl ShellRuntime {
     }
 
     /// The one shared worker that reaps detached children.
-    pub(super) fn child_reaper(&mut self) -> Arc<WorkPool<std::process::Child>> {
-        self.reaper
-            .get_or_insert_with(|| {
-                let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
-                    Arc::new(|mut child: std::process::Child| {
-                        let _ = child.wait();
-                    });
-                Arc::new(WorkPool::new(1, processor))
-            })
-            .clone()
+    pub(super) fn child_reaper(&mut self) -> Option<Arc<WorkPool<std::process::Child>>> {
+        if self.reaper.is_none() {
+            let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
+                Arc::new(|mut child: std::process::Child| {
+                    let _ = child.wait();
+                });
+            self.reaper = WorkPool::try_new(1, processor).ok().map(Arc::new);
+        }
+        self.reaper.clone()
+    }
+
+    /// Reap one launched child, on the pool or on a last-resort thread.
+    pub(super) fn reap_child(&mut self, child: std::process::Child) {
+        match self.child_reaper() {
+            Some(reaper) => reaper.enqueue(child, Priority::Backlog, Duration::ZERO),
+            None => {
+                std::thread::spawn(move || {
+                    let mut child = child;
+                    let _ = child.wait();
+                });
+            }
+        }
     }
 }
 
@@ -193,7 +204,10 @@ impl ShellRuntime {
             self.active_pane_mut().stats_full_scan = true;
         }
         let streamed = self.state.streamed_loading();
-        let pool = self.ensure_listing_pool();
+        let Some(pool) = self.ensure_listing_pool() else {
+            self.push_error(app, "Couldn't start the folder reader.");
+            return;
+        };
         pool.enqueue(
             super::listing::ListingJob::Scan {
                 context,
@@ -214,8 +228,13 @@ impl ShellRuntime {
     }
 
     /// Keep the one listing pool, spawned on the first scan.
-    fn ensure_listing_pool(&mut self) -> Arc<WorkPool<super::listing::ListingJob>> {
-        self.active_pane_mut().listing_pool.get_or_insert_with(|| Arc::new(super::listing::new_pool())).clone()
+    fn ensure_listing_pool(&mut self) -> Option<Arc<WorkPool<super::listing::ListingJob>>> {
+        if let Some(pool) = self.active_pane().listing_pool.clone() {
+            return Some(pool);
+        }
+        let pool = Arc::new(super::listing::new_pool()?);
+        self.active_pane_mut().listing_pool = Some(Arc::clone(&pool));
+        Some(pool)
     }
 
     pub(super) fn arm_loading_timer(&mut self, app: &App, generation: u64, delay_ms: u16) {
@@ -429,7 +448,7 @@ impl ShellRuntime {
     }
 
     /// Queue one full metadata pass when a size or modified sort needs it.
-    fn ensure_sort_stats(&mut self, _app: &App) {
+    fn ensure_sort_stats(&mut self, app: &App) {
         if !matches!(
             self.active_pane_mut().tabs.browser().phase(),
             crate::browser::Phase::Ready { .. } | crate::browser::Phase::Streaming { .. }
@@ -460,7 +479,10 @@ impl ShellRuntime {
             proxy: self.proxy.clone(),
             backend: Arc::clone(&self.listing_backend),
         });
-        let pool = self.ensure_listing_pool();
+        let Some(pool) = self.ensure_listing_pool() else {
+            self.push_error(app, "Couldn't start the folder reader.");
+            return;
+        };
         pool.enqueue(
             super::listing::ListingJob::Stats {
                 context,
@@ -477,7 +499,7 @@ impl ShellRuntime {
     }
 
     /// Enqueue one stat pass for the live window and selection.
-    pub(super) fn apply_stats_due(&mut self, _app: &App, epoch: u64, generation: u64) {
+    pub(super) fn apply_stats_due(&mut self, app: &App, epoch: u64, generation: u64) {
         self.active_pane_mut().stats_timer = None;
         if epoch != self.active_pane_mut().listing_epoch
             || generation != self.active_pane_mut().tabs.browser().listing_generation()
@@ -516,7 +538,10 @@ impl ShellRuntime {
         });
         let full = false;
         self.active_pane_mut().stats_in_flight.extend(window.iter().chain(&selected).cloned());
-        let pool = self.ensure_listing_pool();
+        let Some(pool) = self.ensure_listing_pool() else {
+            self.push_error(app, "Couldn't start the folder reader.");
+            return;
+        };
         pool.enqueue(
             super::listing::ListingJob::Stats {
                 context,

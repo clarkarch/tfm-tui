@@ -208,14 +208,18 @@ pub(super) fn install_input_handlers(
     let key_dialog = dialog_gate;
     app.on_key_capture(move |cx, key| {
         // Releases exist only because repeat reporting is on. The workspace
-        // routes presses itself, so a release would otherwise fire twice.
-        if key.kind == KeyEventKind::Release {
-            cx.prevent_default();
-            return;
-        }
-        if !repeat.admit(key.kind, cx.app().frame_number()) {
-            cx.prevent_default();
-            return;
+        // routes presses itself, so a release would otherwise fire twice. The
+        // terminal drawer is a real terminal: it needs releases and every
+        // repeat, so both gates skip it.
+        if gates_keys(focus.target()) {
+            if key.kind == KeyEventKind::Release {
+                cx.prevent_default();
+                return;
+            }
+            if !repeat.admit(key.kind, cx.app().frame_number()) {
+                cx.prevent_default();
+                return;
+            }
         }
         match gate.mode() {
             CaptureMode::Capturing => {
@@ -604,6 +608,14 @@ fn capture_repeat_ignored(kind: KeyEventKind) -> bool {
     kind == KeyEventKind::Repeat
 }
 
+/// Whether the release and repeat gates apply to this focus owner.
+///
+/// Only the workspace routes presses itself; the terminal drawer is a real
+/// terminal and must receive releases and held-key repeats.
+fn gates_keys(target: FocusTarget) -> bool {
+    target != FocusTarget::Terminal
+}
+
 /// The file action one arrow key carries while the search box hands it away.
 ///
 /// Shift keeps the range meaning, matching the file area's own bindings.
@@ -639,8 +651,12 @@ fn inline_editor_swallows(key: &KeyEvent, mounted: bool) -> bool {
 }
 
 fn is_plain_char(key: &KeyEvent) -> bool {
-    !key.modifiers.contains(Modifiers::CTRL)
-        && !key.modifiers.contains(Modifiers::ALT)
+    let modifiers = key.modifiers;
+    !modifiers.contains(Modifiers::CTRL)
+        && !modifiers.contains(Modifiers::ALT)
+        && !modifiers.contains(Modifiers::SUPER)
+        && !modifiers.contains(Modifiers::HYPER)
+        && !modifiers.contains(Modifiers::META)
         && matches!(key.code, KeyCode::Char(character) if !character.is_control())
 }
 
@@ -693,6 +709,25 @@ mod tests {
     fn a_held_capture_key_binds_only_on_a_real_press() {
         assert!(super::capture_repeat_ignored(KeyEventKind::Repeat));
         assert!(!super::capture_repeat_ignored(KeyEventKind::Press));
+    }
+
+    #[test]
+    fn a_super_hyper_or_meta_key_is_not_a_plain_char() {
+        let key = opentui::input::KeyEvent::from_shortcut;
+        for shortcut in ["a", "shift+a"] {
+            assert!(super::is_plain_char(&key(shortcut).expect(shortcut)), "{shortcut} is plain text");
+        }
+        for shortcut in ["ctrl+a", "alt+a", "super+a", "hyper+a", "meta+a"] {
+            assert!(!super::is_plain_char(&key(shortcut).expect(shortcut)), "{shortcut} is a modifier chord");
+        }
+    }
+
+    #[test]
+    fn only_the_workspace_caps_releases_and_repeats() {
+        use crate::shell::state::{FocusTarget, WorkspaceRegion};
+        assert!(!super::gates_keys(FocusTarget::Terminal), "the terminal drawer is a real terminal");
+        assert!(super::gates_keys(FocusTarget::Workspace(WorkspaceRegion::Files)));
+        assert!(super::gates_keys(FocusTarget::Menu));
     }
 
     #[test]

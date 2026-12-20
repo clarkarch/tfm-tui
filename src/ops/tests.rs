@@ -1,16 +1,16 @@
-use super::r#move::{Transfer, choose, run_with};
+use super::r#move::{Transfer, choose};
 use super::{
-    Conflict, CopyJob, DeleteJob, Engine, EventSink, Fault, Job, Landing, MoveJob, OpControls, OpEvent, Outcome,
-    is_within_or_equal,
+    Conflict, CopyJob, DeleteJob, Engine, EventSink, Job, Landing, MoveJob, OpEvent, Outcome, is_within_or_equal,
 };
 use crate::work::Priority;
-use std::collections::HashMap;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+mod jobs;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -356,45 +356,40 @@ fn empty_trash_clears_entries_and_orphan_info() {
     assert_eq!(std::fs::read_dir(&root.info).expect("info should read").count(), 0);
 }
 
-#[test]
-fn the_sweep_only_removes_the_exact_temp_shape() {
-    let tree = TempTree::new();
-    std::fs::write(tree.join("real.tfm-part-2.md"), b"real").expect("the real file should be written");
-    std::fs::write(tree.join("notes.tfm-part-123-abcdef12"), b"temp").expect("the temp should be written");
-    let (engine, receiver) = setup();
-
-    let _ = engine.submit(Job::SweepTemps(super::SweepTempsJob::new(vec![tree.root.clone()])), Priority::Visible(0));
-    assert_eq!(wait_settle(&receiver), Outcome::Done);
-
-    assert!(tree.join("real.tfm-part-2.md").is_file());
-    assert!(!tree.join("notes.tfm-part-123-abcdef12").exists());
+fn dead_pid() -> u32 {
+    let mut child = std::process::Command::new("sh").arg("-c").arg("exit 0").spawn().expect("the short-lived process");
+    let pid = child.id();
+    let _ = child.wait();
+    pid
 }
 
-#[test]
-fn a_cancelled_copy_keeps_the_source() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    let size = 8 * 1024 * 1024;
-    std::fs::write(&source, vec![b'x'; size]).expect("the source should be written");
+/// Make a FIFO without a helper process.
+fn make_fifo(path: &Path) {
+    rustix::fs::mknodat(rustix::fs::CWD, path, rustix::fs::FileType::Fifo, rustix::fs::Mode::RWXU, 0)
+        .expect("the fifo");
+}
 
-    let (sender, receiver) = channel();
-    let controls = Arc::new(OpControls::default());
-    let cancelling = Arc::clone(&controls);
-    let first = Arc::new(AtomicBool::new(true));
-    let sink: EventSink = Arc::new(move |event| {
-        if matches!(event, OpEvent::Progress { .. }) && first.swap(false, Ordering::SeqCst) {
-            cancelling.cancel();
+/// A writer that connects when a reader opens the FIFO, then gives up.
+///
+/// The retry keeps the old blocking code from hanging the suite: it opens,
+/// writes, and lets the copy finish so the assertion fails instead.
+fn unblock_fifo(path: &Path) -> std::thread::JoinHandle<()> {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        for _ in 0..100 {
+            match rustix::fs::open(
+                path.as_path(),
+                rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
+                rustix::fs::Mode::empty(),
+            ) {
+                Ok(fd) => {
+                    let _ = rustix::io::write(&fd, b"x");
+                    return;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
         }
-        let _ = sender.send(event);
-    });
-    let devices = Mutex::new(HashMap::new());
-    let job = MoveJob::new(source.clone(), tree.join("dest"), false, Landing::Exact, Conflict::Fail);
-
-    let result = run_with(&sink, &devices, &controls, &job, Transfer::CopyThenDelete);
-
-    assert!(matches!(result, Err(Fault::Cancelled)), "got {result:?}");
-    assert!(source.exists(), "a cancelled copy keeps the source");
-    while receiver.try_recv().is_ok() {}
+    })
 }
 
 #[test]
@@ -438,75 +433,6 @@ fn deleting_a_link_keeps_its_target() {
     assert!(tree.join("target/kept").is_file());
 }
 
-#[test]
-fn cancel_mid_copy_leaves_a_partial_destination() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    let size = 8 * 1024 * 1024;
-    std::fs::write(&source, vec![b'x'; size]).expect("the source should be written");
-
-    let (sender, receiver) = channel();
-    let first = Arc::new(AtomicBool::new(true));
-    let engine = Arc::new_cyclic(|weak: &std::sync::Weak<Engine>| {
-        let weak = weak.clone();
-        let first = Arc::clone(&first);
-        let sink: EventSink = Arc::new(move |event| {
-            if let OpEvent::Progress { id, .. } = &event
-                && first.swap(false, Ordering::SeqCst)
-                && let Some(engine) = weak.upgrade()
-            {
-                let _ = engine.cancel(*id);
-            }
-            let _ = sender.send(event);
-        });
-        Engine::new(1, sink)
-    });
-    let _ = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-
-    assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
-    assert!(!tree.join("dest").exists(), "a cancelled copy leaves no half-visible destination");
-    let leftover = std::fs::read_dir(&tree.root)
-        .expect("the tree should read")
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".tfm-part-"))
-        .count();
-    assert_eq!(leftover, 0, "the temp is removed");
-}
-
-#[test]
-fn every_job_settles_exactly_once() {
-    let tree = TempTree::new();
-    std::fs::write(tree.join("source"), b"x").expect("the source should be written");
-    std::fs::write(tree.join("other"), b"y").expect("the other file should be written");
-    std::fs::create_dir(tree.join("dir")).expect("the directory should be created");
-    let (engine, receiver) = setup();
-
-    let jobs = [
-        Job::Copy(CopyJob::new(tree.join("source"), tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Job::Copy(CopyJob::new(tree.join("source"), tree.join("other"), false, Landing::Exact, Conflict::Fail)),
-        Job::Delete(DeleteJob::new(tree.join("dir"))),
-    ];
-    let mut settled = 0;
-    for job in jobs {
-        let _ = engine.submit(job, Priority::Visible(0));
-    }
-    while settled < 3 {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Settled { .. }) => settled += 1,
-            Ok(_) => {}
-            Err(error) => panic!("every job should settle: {error}"),
-        }
-    }
-
-    std::thread::sleep(Duration::from_millis(150));
-    while let Ok(event) = receiver.try_recv() {
-        assert!(!matches!(event, OpEvent::Settled { .. }), "a duplicate settle arrived");
-    }
-}
-
 fn temp_len(tree: &TempTree) -> u64 {
     std::fs::read_dir(&tree.root)
         .expect("the tree should read")
@@ -517,94 +443,11 @@ fn temp_len(tree: &TempTree) -> u64 {
 }
 
 #[test]
-fn a_paused_copy_stops_between_chunks_and_resumes() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    let size = 16 * 1024 * 1024;
-    std::fs::write(&source, vec![b'x'; size]).expect("the source should be written");
-    let (engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    // Let the worker reach its next checkpoint and block.
-    std::thread::sleep(Duration::from_millis(80));
-    let paused_length = temp_len(&tree);
-    std::thread::sleep(Duration::from_millis(120));
-    let still = temp_len(&tree);
-    assert_eq!(paused_length, still, "a paused copy writes no more bytes");
-    assert!(handle.controls().paused());
-    handle.controls().resume();
-    assert_eq!(wait_settle(&receiver), Outcome::Done);
-    assert_eq!(
-        std::fs::metadata(tree.join("dest")).expect("the destination exists").len(),
-        u64::try_from(size).expect("size")
-    );
-}
-
-#[test]
-fn shutting_down_wakes_and_joins_a_paused_job() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    std::fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).expect("the source should be written");
-    let (mut engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    std::thread::sleep(Duration::from_millis(80));
-    assert!(handle.controls().paused());
-    let started = std::time::Instant::now();
-    engine.shutdown();
-    assert!(started.elapsed() < WAIT, "shutdown joins the paused worker");
-    assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
-}
-
-#[test]
-fn cancelling_a_paused_copy_wakes_the_worker() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    std::fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).expect("the source should be written");
-    let (engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    std::thread::sleep(Duration::from_millis(50));
-    handle.controls().cancel();
-    assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
-}
-
-#[test]
 fn a_path_is_within_itself_or_below_an_ancestor_only() {
-    let outer = std::path::Path::new("/a/b");
+    let outer = Path::new("/a/b");
     assert!(is_within_or_equal(outer, outer));
-    assert!(is_within_or_equal(outer, std::path::Path::new("/a/b/c")));
-    assert!(!is_within_or_equal(outer, std::path::Path::new("/a")));
-    assert!(!is_within_or_equal(outer, std::path::Path::new("/a/bc")));
-    assert!(is_within_or_equal(std::path::Path::new("/"), std::path::Path::new("/a")));
+    assert!(is_within_or_equal(outer, Path::new("/a/b/c")));
+    assert!(!is_within_or_equal(outer, Path::new("/a")));
+    assert!(!is_within_or_equal(outer, Path::new("/a/bc")));
+    assert!(is_within_or_equal(Path::new("/"), Path::new("/a")));
 }

@@ -5,7 +5,7 @@
 //! frame. It answers with a generation, so a stale probe can never replace a
 //! newer device list. A failed probe keeps the previous list.
 
-use super::ShellRuntime;
+use super::{RuntimeEvent, ShellRuntime};
 use crate::places::{self, DeviceProbe, PlacesEnvironment, PlacesState};
 use crate::shell::layout::ShellLayout;
 use crate::shell::sidebar::SidebarPaint;
@@ -49,7 +49,7 @@ pub(super) struct DeviceJob {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_device_probe(job: DeviceJob) {
     let outcome = probe_with(&job.sources);
-    let _ = job.proxy.send(super::RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
+    let _ = job.proxy.send(RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
 }
 
 impl ShellRuntime {
@@ -107,15 +107,20 @@ impl ShellRuntime {
         self.device_generation = self.device_generation.saturating_add(1);
         let generation = self.device_generation;
         let sources = DeviceSources::from_process();
-        let pool = self.ensure_device_pool();
+        let Some(pool) = self.ensure_device_pool() else {
+            let _ = proxy.send(RuntimeEvent::DevicesProbed { generation, outcome: DeviceProbe::Failed });
+            return;
+        };
         pool.enqueue(DeviceJob { sources, proxy: proxy.clone(), generation }, Priority::Backlog, Duration::ZERO);
     }
 
     /// The one long-lived device pool, spawned on the first probe.
-    fn ensure_device_pool(&mut self) -> std::sync::Arc<WorkPool<DeviceJob>> {
-        self.device_pool
-            .get_or_insert_with(|| std::sync::Arc::new(WorkPool::new(1, std::sync::Arc::new(process_device_probe))))
-            .clone()
+    fn ensure_device_pool(&mut self) -> Option<std::sync::Arc<WorkPool<DeviceJob>>> {
+        if self.device_pool.is_none() {
+            self.device_pool =
+                WorkPool::try_new(1, std::sync::Arc::new(process_device_probe)).ok().map(std::sync::Arc::new);
+        }
+        self.device_pool.clone()
     }
 
     /// Apply one settled probe, dropping stale generations and failures.

@@ -55,7 +55,15 @@ fn preview_toggle_resyncs_tile_geometry() -> TestResult {
         fs::write(tree.root.join(format!("f{index:03}.txt")), b"x")?;
     }
     let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
     for _ in 0..40 {
         app.advance(Duration::from_millis(5));
@@ -91,7 +99,15 @@ fn settings_scrollbar_follows_a_theme_change() -> TestResult {
     support::no_open();
     let tree = TempTree::new("settingscroll")?;
     let app = TestApp::new(64, 11);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
     let _ = app.render();
 
@@ -160,7 +176,15 @@ fn hover_follows_the_entry_under_the_pointer_on_wheel_scroll() -> TestResult {
         fs::write(tree.root.join(format!("f{index:03}.txt")), b"x")?;
     }
     let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
     for _ in 0..40 {
         app.advance(Duration::from_millis(5));
@@ -213,7 +237,15 @@ fn a_preview_toggle_repaints_the_open_settings_row() -> TestResult {
     support::no_open();
     let tree = TempTree::new("settingspreviewrow")?;
     let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
     let _ = app.render();
 
@@ -239,7 +271,15 @@ fn the_overlay_key_repaints_its_open_settings_row() -> TestResult {
     support::no_open();
     let tree = TempTree::new("settingsoverlayrow")?;
     let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build_with_places(&app, &tree.target(), tree.places());
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            places: Some(tree.places()),
+            root_label: Some("Root".to_owned()),
+            ..Default::default()
+        },
+    );
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
     let _ = app.render();
 

@@ -20,27 +20,108 @@ pub(crate) enum HeaderButtonState {
     Hovered,
 }
 
-/// Whether the Settings search field is expanded.
+/// The focused part of the Settings panel, with the search field folded in.
 ///
-/// The field only carries a query while it is open. Collapsing drops the
-/// query, so a closed field can never keep filtering rows.
+/// ## States
+///
+/// - [`Self::Collapsed`] with a category or row column.
+/// - [`Self::Open`] with a query and a cursor.
+///
+/// ## Invariants
+///
+/// - A focused search field always has a query, so [`SettingsCursor::Search`]
+///   only exists under [`Self::Open`].
+/// - A collapsed field has no query and no search cursor.
+/// - While the field stays open the cursor may move to the columns, which keep
+///   filtering by the same query.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SettingsSearch {
-    /// The header field is collapsed.
-    Collapsed,
-    /// The header field is open and owns the query.
+pub(crate) enum SettingsFocus {
+    /// The search field is collapsed.
+    Collapsed(SettingsColumn),
+    /// The search field is open and owns this query.
     Open {
         /// The typed query.
         query: String,
+        /// Where the cursor sits while the field stays open.
+        cursor: SettingsCursor,
     },
 }
 
-impl SettingsSearch {
+/// The focused column while the Settings search field is collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsColumn {
+    /// The category column owns focus.
+    Category {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The row column owns focus.
+    Row {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+}
+
+impl SettingsColumn {
+    pub(crate) const fn category(selected: SettingsRowId) -> Self {
+        Self::Category { selected }
+    }
+
+    pub(crate) const fn row(selected: SettingsRowId) -> Self {
+        Self::Row { selected }
+    }
+
+    const fn selected(self) -> SettingsRowId {
+        match self {
+            Self::Category { selected } | Self::Row { selected } => selected,
+        }
+    }
+}
+
+/// The cursor while the Settings search field is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsCursor {
+    /// The search field owns the cursor.
+    Search {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The category column owns the cursor.
+    Category {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The row column owns the cursor.
+    Row {
+        /// The selected visible row.
+        selected: SettingsRowId,
+    },
+    /// The query matched no rows.
+    NoResults,
+}
+
+impl SettingsCursor {
+    const fn from_column(column: SettingsColumn) -> Self {
+        match column {
+            SettingsColumn::Category { selected } => Self::Category { selected },
+            SettingsColumn::Row { selected } => Self::Row { selected },
+        }
+    }
+
+    const fn selected(self) -> Option<SettingsRowId> {
+        match self {
+            Self::Search { selected } | Self::Category { selected } | Self::Row { selected } => Some(selected),
+            Self::NoResults => None,
+        }
+    }
+}
+
+impl SettingsFocus {
     /// The query, or an empty string while collapsed.
     pub(crate) fn query(&self) -> &str {
         match self {
-            Self::Collapsed => "",
-            Self::Open { query } => query,
+            Self::Collapsed(_) => "",
+            Self::Open { query, .. } => query,
         }
     }
 
@@ -48,6 +129,99 @@ impl SettingsSearch {
     pub(crate) const fn is_open(&self) -> bool {
         matches!(self, Self::Open { .. })
     }
+
+    /// The selected visible row.
+    pub(crate) const fn selected(&self) -> Option<SettingsRowId> {
+        match self {
+            Self::Collapsed(column) => Some(column.selected()),
+            Self::Open { cursor, .. } => cursor.selected(),
+        }
+    }
+
+    /// The place keys route to; a collapsed field maps to its column.
+    pub(crate) const fn cursor(&self) -> SettingsCursor {
+        match self {
+            Self::Collapsed(SettingsColumn::Category { selected }) => SettingsCursor::Category { selected: *selected },
+            Self::Collapsed(SettingsColumn::Row { selected }) => SettingsCursor::Row { selected: *selected },
+            Self::Open { cursor, .. } => *cursor,
+        }
+    }
+
+    /// Whether the row column owns the cursor.
+    pub(crate) const fn is_row(&self) -> bool {
+        matches!(self.cursor(), SettingsCursor::Row { .. })
+    }
+
+    /// Whether the category column owns the cursor.
+    pub(crate) const fn is_category(&self) -> bool {
+        matches!(self.cursor(), SettingsCursor::Category { .. })
+    }
+
+    /// Moves the cursor to one column, keeping the field state.
+    pub(crate) fn focus_column(&mut self, column: SettingsColumn) {
+        match self {
+            Self::Collapsed(current) => *current = column,
+            Self::Open { cursor, .. } => *cursor = SettingsCursor::from_column(column),
+        }
+    }
+
+    /// Collapses the field onto one column.
+    pub(crate) fn collapse(&mut self, column: SettingsColumn) {
+        *self = Self::Collapsed(column);
+    }
+
+    /// Retargets the selected row, keeping the cursor's place.
+    pub(crate) fn set_selected(&mut self, row: SettingsRowId) {
+        match self {
+            Self::Collapsed(column) => *column = column.retarget(row),
+            Self::Open { cursor, .. } => {
+                if let Some(next) = cursor.retarget(row) {
+                    *cursor = next;
+                }
+            }
+        }
+    }
+}
+
+impl SettingsColumn {
+    const fn retarget(self, row: SettingsRowId) -> Self {
+        match self {
+            Self::Category { .. } => Self::Category { selected: row },
+            Self::Row { .. } => Self::Row { selected: row },
+        }
+    }
+}
+
+impl SettingsCursor {
+    const fn retarget(self, row: SettingsRowId) -> Option<Self> {
+        match self {
+            Self::Search { .. } => Some(Self::Search { selected: row }),
+            Self::Category { .. } => Some(Self::Category { selected: row }),
+            Self::Row { .. } => Some(Self::Row { selected: row }),
+            Self::NoResults => None,
+        }
+    }
+}
+
+/// The content currently shown in the floating menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MenuView {
+    /// The compact root menu.
+    Root {
+        /// The selected root item, when one exists.
+        selected: Option<RootMenuItem>,
+    },
+    /// The Settings panel.
+    Settings {
+        /// The focused Settings place and the search field state.
+        focus: SettingsFocus,
+        /// The category whose rows are shown when the search is empty.
+        category: SettingsCategory,
+    },
+    /// The compact Help view.
+    Help,
+    /// The compact About view.
+    About,
 }
 
 /// A root item in the floating Escape menu.
@@ -110,50 +284,6 @@ pub(crate) enum MenuOpenSource {
     Escape,
     /// The user asked for Help directly.
     Help,
-}
-/// The focused part of the Settings panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettingsPane {
-    /// The search field owns focus.
-    Search {
-        /// The selected visible row.
-        selected: SettingsRowId,
-    },
-    /// The category column owns focus.
-    Category {
-        /// The selected visible row.
-        selected: SettingsRowId,
-    },
-    /// The row column owns focus.
-    Row {
-        /// The selected visible row.
-        selected: SettingsRowId,
-    },
-    /// The search has no matching rows.
-    NoResults,
-}
-
-/// The content currently shown in the floating menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MenuView {
-    /// The compact root menu.
-    Root {
-        /// The selected root item, when one exists.
-        selected: Option<RootMenuItem>,
-    },
-    /// The Settings panel.
-    Settings {
-        /// The focused Settings pane.
-        pane: SettingsPane,
-        /// The search field presentation and its query.
-        search: SettingsSearch,
-        /// The category whose rows are shown when the search is empty.
-        category: SettingsCategory,
-    },
-    /// The compact Help view.
-    Help,
-    /// The compact About view.
-    About,
 }
 
 impl ShellState {
@@ -247,40 +377,12 @@ impl ShellState {
             MenuOpenSource::Escape => MenuView::Root { selected: None },
             MenuOpenSource::Help => MenuView::Help,
         };
-        let closed = match &self.mode {
-            ShellMode::Menu { .. } => return Vec::new(),
-            ShellMode::Dialog { return_to, .. } => {
-                let return_to = return_to.clone();
-                self.enter_menu(return_to, view, settings);
-                Some(ShellEffect::DialogClosed)
-            }
-            ShellMode::InlineEdit { return_to, .. } => {
-                let return_to = return_to.clone();
-                self.enter_menu(return_to, view, settings);
-                Some(ShellEffect::InlineEditClosed)
-            }
-            ShellMode::ContextMenu { return_to, .. } => {
-                let return_to = return_to.clone();
-                self.enter_menu(return_to, view, settings);
-                Some(ShellEffect::ContextMenuClosed)
-            }
-            ShellMode::Toolbar { return_to, .. } => {
-                // The global menu supersedes the toolbar and restores the
-                // toolbar's own captured target when it later closes.
-                let return_to = return_to.clone();
-                self.enter_menu(return_to, view, settings);
-                Some(ShellEffect::ToolbarChanged)
-            }
-            ShellMode::Workspace { focus, terminal } => {
-                let return_to = RestoreFocus::Workspace { region: *focus, terminal: *terminal };
-                self.enter_menu(return_to, view, settings);
-                None
-            }
-            ShellMode::Terminal { return_to } => {
-                self.enter_menu(RestoreFocus::Terminal { return_to: *return_to }, view, settings);
-                None
-            }
-        };
+        if matches!(self.mode, ShellMode::Menu { .. }) {
+            return Vec::new();
+        }
+        let return_to = self.capture_suspend_return();
+        let closed = self.superseded_effect(super::workspace::Layer::Menu);
+        self.enter_menu(return_to, view, settings);
         let mut effects = Vec::with_capacity(3);
         effects.extend(closed);
         effects.push(ShellEffect::MenuChanged);
@@ -294,15 +396,8 @@ impl ShellState {
         // category column already focused, a second close leaves Settings.
         if self.context_page.is_some()
             && matches!(
-                self.mode,
-                ShellMode::Menu {
-                    view: MenuView::Settings {
-                        category: SettingsCategory::ContextMenu,
-                        pane: SettingsPane::Search { .. } | SettingsPane::Row { .. } | SettingsPane::NoResults,
-                        ..
-                    },
-                    ..
-                }
+                self.menu_view(),
+                Some(MenuView::Settings { category: SettingsCategory::ContextMenu, focus, .. }) if !focus.is_category()
             )
         {
             return self.close_context_page();
@@ -311,6 +406,7 @@ impl ShellState {
     }
 
     pub(super) fn close_menu(&mut self) -> Vec<ShellEffect> {
+        self.clear_pending_insert();
         let return_to = match &self.mode {
             ShellMode::Menu { return_to, .. } => return_to.clone(),
             ShellMode::Workspace { .. }
@@ -357,8 +453,7 @@ impl ShellState {
                     .first()
                     .map_or(SettingsRowId::ThemeName, |row| row.id);
                 *view = MenuView::Settings {
-                    pane: SettingsPane::Category { selected },
-                    search: SettingsSearch::Collapsed,
+                    focus: SettingsFocus::Collapsed(SettingsColumn::category(selected)),
                     category: SettingsCategory::Appearance,
                 };
                 vec![ShellEffect::MenuChanged]

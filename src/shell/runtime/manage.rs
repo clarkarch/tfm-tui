@@ -10,7 +10,7 @@ use crate::icons::catalog::{CLOSE_ROLE, INFORMATION_ROLE, SEARCH_ROLE};
 use crate::icons::runtime::IconSemanticRequest;
 use crate::shell::menu_view::{MENU_ICON_SLOT, MenuPaint, SETTINGS_FOOTER_ICON_SLOT};
 use crate::shell::state::{
-    HeaderButtonState, MenuDirection, MenuView as MenuState, RootMenuItem, SettingsPane, ShellEvent,
+    HeaderButtonState, MenuDirection, MenuView as MenuState, RootMenuItem, SettingsCursor, ShellEvent,
 };
 use crate::shell::surfaces;
 use opentui::prelude::Cx;
@@ -64,7 +64,7 @@ impl ShellRuntime {
         };
         let searching = matches!(
             state.as_ref(),
-            Some(MenuState::Settings { search, .. }) if !search.query().trim().is_empty()
+            Some(MenuState::Settings { focus, .. }) if !focus.query().trim().is_empty()
         );
         self.present_header_buttons(context.icons(), close_button, search_button);
         for item in RootMenuItem::ALL {
@@ -125,8 +125,9 @@ impl ShellRuntime {
         let Some(view) = self.state.menu_view() else {
             return;
         };
-        if let MenuState::Settings { pane: SettingsPane::Row { .. }, category, .. } = view
+        if let MenuState::Settings { focus, category, .. } = view
             && *category == crate::config::schema::SettingsCategory::ContextMenu
+            && focus.is_row()
         {
             self.handle_context_settings_key(cx, key);
             return;
@@ -149,55 +150,60 @@ impl ShellRuntime {
                 | super::MenuKey::BackTab
                 | super::MenuKey::Char(_) => None,
             },
-            MenuState::Settings { pane, category, search, .. } => match (pane, key) {
-                (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
-                (_, super::MenuKey::Backspace) if *category == crate::config::schema::SettingsCategory::ContextMenu => {
-                    Some(ShellEvent::BackspaceContextFilter)
+            MenuState::Settings { focus, category, .. } => {
+                let cursor = focus.cursor();
+                match (cursor, key) {
+                    (_, super::MenuKey::Char(character)) => Some(ShellEvent::TypeSettingsSearch(character)),
+                    (_, super::MenuKey::Backspace)
+                        if *category == crate::config::schema::SettingsCategory::ContextMenu =>
+                    {
+                        Some(ShellEvent::BackspaceContextFilter)
+                    }
+                    (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
+                    (SettingsCursor::Category { .. }, super::MenuKey::Up) => {
+                        Some(ShellEvent::MoveCategory(SettingDirection::Previous))
+                    }
+                    (SettingsCursor::Category { .. }, super::MenuKey::Down) => {
+                        Some(ShellEvent::MoveCategory(SettingDirection::Next))
+                    }
+                    (SettingsCursor::Category { .. }, super::MenuKey::Enter | super::MenuKey::Right) => {
+                        Some(ShellEvent::FocusRow)
+                    }
+                    // Tab cycling must stay reachable from every place, including
+                    // Category, so it is matched before the Category catch-all.
+                    // With the search field open the cycle is
+                    // Search -> Category -> Row -> Search, and BackTab reverses
+                    // it. A collapsed field has no search place to reach, so Tab
+                    // only swaps Category and Row. The Right-click page has no
+                    // visible search place, so it uses that collapsed cycle too.
+                    (_, super::MenuKey::Tab | super::MenuKey::BackTab) => {
+                        let direction =
+                            if key == super::MenuKey::BackTab { TabDirection::Reverse } else { TabDirection::Forward };
+                        Some(match settings_tab_target(cursor, focus.is_open(), direction) {
+                            SettingsTabTarget::Search => ShellEvent::FocusSearch,
+                            SettingsTabTarget::Category => ShellEvent::FocusCategory,
+                            SettingsTabTarget::Row => ShellEvent::FocusRow,
+                        })
+                    }
+                    (SettingsCursor::Category { .. }, _) => None,
+                    (_, super::MenuKey::ShiftUp | super::MenuKey::Home | super::MenuKey::Up) => {
+                        Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous))
+                    }
+                    (_, super::MenuKey::ShiftDown | super::MenuKey::End | super::MenuKey::Down) => {
+                        Some(ShellEvent::MoveSettingsRow(SettingDirection::Next))
+                    }
+                    (_, super::MenuKey::Left) => super::selected_settings_row(view)
+                        .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Previous }),
+                    (_, super::MenuKey::Right) => super::selected_settings_row(view)
+                        .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Next }),
+                    (_, super::MenuKey::Enter) => match cursor {
+                        SettingsCursor::Search { .. } => Some(ShellEvent::FocusCategory),
+                        SettingsCursor::Row { .. } => super::selected_settings_row(view).map(ShellEvent::ActivateRow),
+                        SettingsCursor::NoResults => Some(ShellEvent::FocusSearch),
+                        SettingsCursor::Category { .. } => None,
+                    },
                 }
-                (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
-                (SettingsPane::Category { .. }, super::MenuKey::Up) => {
-                    Some(ShellEvent::MoveCategory(SettingDirection::Previous))
-                }
-                (SettingsPane::Category { .. }, super::MenuKey::Down) => {
-                    Some(ShellEvent::MoveCategory(SettingDirection::Next))
-                }
-                (SettingsPane::Category { .. }, super::MenuKey::Enter | super::MenuKey::Right) => {
-                    Some(ShellEvent::FocusRow)
-                }
-                // Tab cycling must stay reachable from every pane, including
-                // Category, so it is matched before the Category catch-all.
-                // With the search field open the cycle is
-                // Search -> Category -> Row -> Search, and BackTab reverses
-                // it. A collapsed field has no search pane to reach, so Tab
-                // only swaps Category and Row. The Right-click page has no
-                // visible search pane, so it uses that collapsed cycle too.
-                (_, super::MenuKey::Tab | super::MenuKey::BackTab) => {
-                    let direction =
-                        if key == super::MenuKey::BackTab { TabDirection::Reverse } else { TabDirection::Forward };
-                    Some(match settings_tab_target(*pane, search.is_open(), direction) {
-                        SettingsTabTarget::Search => ShellEvent::FocusSearch,
-                        SettingsTabTarget::Category => ShellEvent::FocusCategory,
-                        SettingsTabTarget::Row => ShellEvent::FocusRow,
-                    })
-                }
-                (SettingsPane::Category { .. }, _) => None,
-                (_, super::MenuKey::ShiftUp | super::MenuKey::Home | super::MenuKey::Up) => {
-                    Some(ShellEvent::MoveSettingsRow(SettingDirection::Previous))
-                }
-                (_, super::MenuKey::ShiftDown | super::MenuKey::End | super::MenuKey::Down) => {
-                    Some(ShellEvent::MoveSettingsRow(SettingDirection::Next))
-                }
-                (_, super::MenuKey::Left) => super::selected_settings_row(view)
-                    .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Previous }),
-                (_, super::MenuKey::Right) => super::selected_settings_row(view)
-                    .map(|row| ShellEvent::AdjustSetting { row, direction: SettingDirection::Next }),
-                (_, super::MenuKey::Enter) => match pane {
-                    SettingsPane::Search { .. } => Some(ShellEvent::FocusCategory),
-                    SettingsPane::Row { .. } => super::selected_settings_row(view).map(ShellEvent::ActivateRow),
-                    SettingsPane::NoResults => Some(ShellEvent::FocusSearch),
-                    SettingsPane::Category { .. } => None,
-                },
-            },
+            }
             MenuState::Help | MenuState::About => None,
         };
         if let Some(event) = event {
@@ -379,12 +385,12 @@ enum TabDirection {
 /// search pane, so the cycle is `Category` -> `Row` -> `Category`. The
 /// Right-click page has no search pane either, and it always swaps its
 /// category column and rows.
-fn settings_tab_target(pane: SettingsPane, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
-    use SettingsPane::{Category, NoResults, Row, Search};
+fn settings_tab_target(cursor: SettingsCursor, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
+    use SettingsCursor::{Category, NoResults, Row, Search};
     use SettingsTabTarget as Target;
     use TabDirection::{Forward, Reverse};
 
-    match (pane, search_open, direction) {
+    match (cursor, search_open, direction) {
         (Search { .. }, _, Forward)
         | (Row { .. } | NoResults, false, Forward)
         | (Row { .. } | NoResults, _, Reverse) => Target::Category,
@@ -395,22 +401,22 @@ fn settings_tab_target(pane: SettingsPane, search_open: bool, direction: TabDire
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingsPane, SettingsTabTarget, TabDirection, settings_tab_target};
+    use super::{SettingsCursor, SettingsTabTarget, TabDirection, settings_tab_target};
 
-    fn panes() -> [SettingsPane; 3] {
+    fn cursors() -> [SettingsCursor; 3] {
         let selected = crate::config::settings::SettingsRowId::ThemeMode;
-        [SettingsPane::Search { selected }, SettingsPane::Category { selected }, SettingsPane::Row { selected }]
+        [SettingsCursor::Search { selected }, SettingsCursor::Category { selected }, SettingsCursor::Row { selected }]
     }
 
-    fn target(pane: SettingsPane, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
-        settings_tab_target(pane, search_open, direction)
+    fn target(cursor: SettingsCursor, search_open: bool, direction: TabDirection) -> SettingsTabTarget {
+        settings_tab_target(cursor, search_open, direction)
     }
 
     #[test]
     fn an_open_search_cycles_search_category_row_and_backtab_reverses_it() {
         use SettingsTabTarget::{Category, Row, Search};
         use TabDirection::{Forward, Reverse};
-        let [search, category, row] = panes();
+        let [search, category, row] = cursors();
         assert_eq!(target(search, true, Forward), Category);
         assert_eq!(target(category, true, Forward), Row);
         assert_eq!(target(row, true, Forward), Search);
@@ -423,12 +429,12 @@ mod tests {
     fn a_collapsed_search_only_swaps_category_and_row() {
         use SettingsTabTarget::{Category, Row};
         use TabDirection::{Forward, Reverse};
-        let [search, category, row] = panes();
+        let [search, category, row] = cursors();
         assert_eq!(target(category, false, Forward), Row);
         assert_eq!(target(row, false, Forward), Category);
         assert_eq!(target(row, false, Reverse), Category);
         assert_eq!(target(category, false, Reverse), Row);
-        // The search pane cannot be focused while collapsed; asking anyway
+        // The search cursor cannot be focused while collapsed; asking anyway
         // still leaves it instead of opening the field.
         assert_eq!(target(search, false, Forward), Category);
         assert_eq!(target(search, false, Reverse), Row);

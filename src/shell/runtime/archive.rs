@@ -13,7 +13,7 @@
 //! - `Staging`: an extraction batch runs; its `Staged` events collect the
 //!   stage directories and temp files.
 //! - `Landing`: the staged entries move into the destination with
-//!   [`super::notify_ops::LandingPolicy::Extracted`], so undo removes them.
+//!   the extraction landing policy, so undo removes them.
 //!
 //! ## Invariants
 //!

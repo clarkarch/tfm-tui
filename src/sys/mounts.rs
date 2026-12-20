@@ -16,6 +16,7 @@
 use crate::sys::file::{open_read, read_to_string_capped};
 use rustix::io::Errno;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Cap for `/proc/self/mountinfo`.
 pub const MOUNTINFO_READ_MAX: usize = 4 * 1024 * 1024;
@@ -45,13 +46,24 @@ pub struct Mount {
 }
 
 /// A parsed mount table.
+///
+/// Cloning is cheap: the rows live in one shared `Arc`, so a table can be
+/// handed to each consumer of a decision instead of re-reading mountinfo per
+/// call site. [`Self::with_source_devices`] is copy-on-write and only clones the
+/// rows when the table is still shared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MountTable {
-    mounts: Vec<Mount>,
+    mounts: Arc<[Mount]>,
+    truncated: bool,
 }
 
 impl MountTable {
     /// Reads and parses `/proc/self/mountinfo`.
+    ///
+    /// A source longer than [`MOUNTINFO_READ_MAX`] is read up to the cap; the
+    /// table then keeps every complete line it got and reports truncation
+    /// through [`Self::truncated`], so a caller never mistakes a partial table
+    /// for the whole one.
     ///
     /// # Errors
     ///
@@ -62,19 +74,32 @@ impl MountTable {
             crate::sys::file::ReadTextError::Syscall(error) => error,
             crate::sys::file::ReadTextError::Utf8(_) => Errno::ILSEQ,
         })?;
-        Ok(Self::parse(&text.text))
+        Ok(Self::parse_capped(&text.text, text.truncated))
     }
 
     /// Parses mountinfo text.
     #[must_use]
     pub fn parse(text: &str) -> Self {
+        Self::parse_capped(text, false)
+    }
+
+    fn parse_capped(text: &str, truncated: bool) -> Self {
         let mut mounts = Vec::new();
         for line in text.lines() {
             if let Some(mount) = parse_line(line) {
                 mounts.push(mount);
             }
         }
-        Self { mounts }
+        Self { mounts: mounts.into(), truncated }
+    }
+
+    /// Whether [`Self::read`] stopped at the cap before the end of the file.
+    ///
+    /// A truncated table is still usable, but a lookup may miss a mount that
+    /// sat past the cap.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
     }
 
     /// Every parsed mount.
@@ -92,10 +117,20 @@ impl MountTable {
         if !path.is_absolute() {
             return None;
         }
-        self.mounts
-            .iter()
-            .filter(|mount| path_has_prefix(path, &mount.mount_point))
-            .max_by_key(|mount| mount.mount_point.components().count())
+        // One pass: a candidate only pays its component walk when a prefix
+        // match could still beat the current best, and the depth is computed
+        // once per matching row instead of again in a `max_by_key`.
+        let mut best: Option<(&Mount, usize)> = None;
+        for mount in self.mounts.iter() {
+            let depth = mount.mount_point.components().count();
+            if best.is_some_and(|(_, best_depth)| depth < best_depth) {
+                continue;
+            }
+            if path_has_prefix(path, &mount.mount_point) && best.is_none_or(|(_, best_depth)| depth >= best_depth) {
+                best = Some((mount, depth));
+            }
+        }
+        best.map(|(mount, _)| mount)
     }
 
     /// The mount for one device number pair.
@@ -123,11 +158,12 @@ impl MountTable {
     /// unattributed. An unresolvable source also stays unattributed.
     #[must_use]
     pub fn with_source_devices(self, resolve: impl Fn(&str) -> Option<(u32, u32)>) -> Self {
-        let mut mounts = self.mounts;
-        for mount in &mut mounts {
+        let mut table = self;
+        let mounts = Arc::make_mut(&mut table.mounts);
+        for mount in mounts {
             mount.source_device = if Path::new(&mount.source).is_absolute() { resolve(&mount.source) } else { None };
         }
-        Self { mounts }
+        table
     }
 }
 
@@ -246,6 +282,26 @@ mod tests {
     }
 
     #[test]
+    fn the_deepest_mount_wins_whatever_the_table_order() {
+        let table = MountTable::parse(concat!(
+            "1 0 8:1 / /media/me/deep rw - vfat /dev/sdc1 rw\n",
+            "2 0 8:2 / /media/me rw - vfat /dev/sdb1 rw\n",
+            "3 0 8:3 / /media rw - vfat /dev/sda1 rw\n",
+            "4 0 8:3 / / rw - ext4 /dev/sda2 rw\n",
+        ));
+
+        let mount = table.deepest(Path::new("/media/me/deep/file")).expect("a mount should match");
+
+        assert_eq!(mount.mount_point, Path::new("/media/me/deep"));
+    }
+
+    #[test]
+    fn a_truncated_table_is_reported() {
+        assert!(!MountTable::parse(SAMPLE).truncated());
+        assert!(MountTable::parse_capped(SAMPLE, true).truncated());
+    }
+
+    #[test]
     fn device_lookup_finds_the_number_pair() {
         let table = MountTable::parse(SAMPLE);
         assert!(table.find(8, 1).is_some());
@@ -301,6 +357,15 @@ mod tests {
             MountTable::parse("36 29 0:73 / /mnt/btrfs rw - btrfs /dev/loop0 rw\n").with_source_devices(|_| None);
         assert_eq!(table.mounts()[0].source_device, None);
         assert_eq!(table.mounts_of(7, 0).count(), 0);
+    }
+
+    #[test]
+    fn a_clone_shares_the_rows_until_one_side_resolves_devices() {
+        let table = MountTable::parse("36 29 8:1 / /media/stick rw - vfat /dev/sdb1 rw\n");
+        let resolved = table.clone().with_source_devices(|_| Some((8, 1)));
+
+        assert_eq!(resolved.mounts()[0].source_device, Some((8, 1)));
+        assert_eq!(table.mounts()[0].source_device, None, "the clone's copy-on-write leaves the original alone");
     }
 
     #[test]

@@ -224,9 +224,15 @@ impl ExternalFilter {
     #[must_use]
     pub fn from_path(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
-        EXTERNAL_FILTERS
-            .into_iter()
-            .find(|filter| name.ends_with(&format!(".{}", filter.suffix().to_ascii_lowercase())))
+        // `.taz` is the short spelling of a compressed tar, the same old
+        // compress stream `.tar.Z` names.
+        if name.strip_suffix("taz").is_some_and(|head| head.ends_with('.')) {
+            return Some(Self::Compress);
+        }
+        EXTERNAL_FILTERS.into_iter().find(|filter| {
+            let suffix = filter.suffix().to_ascii_lowercase();
+            name.strip_suffix(&suffix).is_some_and(|head| head.ends_with('.'))
+        })
     }
 
     /// Whether the compressor this filter needs is on `PATH`.
@@ -301,10 +307,18 @@ impl std::fmt::Debug for FilterStream {
 }
 
 impl FilterStream {
-    fn reap(&mut self) {
+    /// Wait for the decompressor and surface a non-zero exit.
+    ///
+    /// A filter that failed after printing a partial stream is a corrupt
+    /// archive, not a clean end of data.
+    fn reap(&mut self) -> std::io::Result<()> {
         if let Some(mut child) = self.child.take() {
-            let _ = child.wait();
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(std::io::Error::other("archive decompressor failed"));
+            }
         }
+        Ok(())
     }
 }
 
@@ -315,7 +329,7 @@ impl std::io::Read for FilterStream {
         }
         let read = std::io::Read::read(&mut self.stdout, buffer)?;
         if read == 0 {
-            self.reap();
+            self.reap()?;
         }
         Ok(read)
     }
@@ -423,8 +437,11 @@ pub fn create_tar(
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTERNAL_FILTERS, ExternalFilter};
+    use super::{EXTERNAL_FILTERS, ExternalFilter, FilterStream};
+    use std::io::Read;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn every_filter_names_its_suffix_program_and_flags() {
@@ -436,5 +453,23 @@ mod tests {
             assert_eq!(ExternalFilter::from_path(&path), Some(filter), "the suffix maps case-insensitively");
         }
         assert_eq!(ExternalFilter::from_path(Path::new("a.tar.gz")), None);
+        assert_eq!(ExternalFilter::from_path(Path::new("a.taz")), Some(ExternalFilter::Compress), "the short spelling");
+    }
+
+    #[test]
+    fn a_failed_decompressor_is_not_a_clean_end_of_stream() {
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the fixture child");
+        let stdout = child.stdout.take().expect("the piped stdout");
+        let mut stream = FilterStream { child: Some(child), stdout, cancel: Arc::new(AtomicBool::new(false)) };
+        let mut buffer = [0_u8; 1];
+
+        let error = stream.read(&mut buffer).expect_err("a non-zero exit is not a clean end");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
     }
 }

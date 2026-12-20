@@ -33,6 +33,11 @@
 //! - A failed decode writes no disk entry.
 //! - A cancelled request reads nothing, decodes nothing, writes no cache entry,
 //!   and enqueues no persist.
+//! - One key is read and decoded once at a time: a second request waits for the
+//!   first and retries from the cache.
+//! - At most one persist is queued per key.
+//! - The source read holds a byte reservation, so resident source buffers stay
+//!   under `SOURCE_BUDGET`, not one per worker.
 
 use super::cache::ThumbnailCache;
 use super::{
@@ -43,9 +48,10 @@ use crate::sys;
 use crate::work::cpu::CpuPool;
 use crate::work::gate::Gate;
 use crate::work::{Priority, WorkPool};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 /// How soon a request should run.
@@ -143,8 +149,135 @@ pub struct ThumbnailResult {
     pub outcome: ThumbnailOutcome,
 }
 
+/// The keys currently being decoded.
+///
+/// A second request for the same key waits for the first instead of reading and
+/// decoding the same source twice.
+#[derive(Clone, Debug, Default)]
+struct InFlight(Arc<(Mutex<HashSet<ThumbnailKey>>, Condvar)>);
+
+impl InFlight {
+    /// Claim one key, or return `None` when another worker already owns it.
+    fn begin(&self, key: &ThumbnailKey) -> Option<InFlightGuard> {
+        let (lock, _) = &*self.0;
+        let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        set.insert(key.clone()).then(|| InFlightGuard { shared: self.clone(), key: key.clone() })
+    }
+
+    /// Block until no worker owns `key`.
+    fn wait(&self, key: &ThumbnailKey) {
+        let (lock, released) = &*self.0;
+        let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while set.contains(key) {
+            match released.wait(set) {
+                Ok(next) => set = next,
+                Err(poisoned) => set = poisoned.into_inner(),
+            }
+        }
+    }
+}
+
+/// Releases one in-flight claim on drop.
+struct InFlightGuard {
+    shared: InFlight,
+    key: ThumbnailKey,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let (lock, released) = &*self.shared.0;
+        if let Ok(mut set) = lock.lock() {
+            set.remove(&self.key);
+        }
+        released.notify_all();
+    }
+}
+
 /// A result sink. It runs on a worker or CPU thread.
 pub type ThumbnailSink = Arc<dyn Fn(ThumbnailResult) + Send + Sync>;
+
+/// The resident source-byte budget.
+///
+/// The decode gate bounds how many jobs run at once, but a handful of large
+/// sources can still hold hundreds of MiB. This bounds the bytes themselves.
+const SOURCE_BUDGET: u64 = 128 * 1024 * 1024;
+
+/// A counting byte budget for resident source buffers.
+#[derive(Debug)]
+struct ByteBudget {
+    used: Mutex<u64>,
+    released: Condvar,
+    bound: u64,
+}
+
+impl ByteBudget {
+    fn new(bound: u64) -> Arc<Self> {
+        Arc::new(Self { used: Mutex::new(0), released: Condvar::new(), bound: bound.max(1) })
+    }
+
+    /// Reserve `bytes`, waiting while that would exceed the bound.
+    ///
+    /// One request larger than the whole bound is allowed when nothing is
+    /// resident, so a big source cannot deadlock against an empty budget.
+    fn acquire(self: &Arc<Self>, bytes: u64) -> BytePermit {
+        let bytes = bytes.min(self.bound);
+        let Ok(mut used) = self.used.lock() else {
+            return BytePermit { budget: Arc::clone(self), bytes: 0 };
+        };
+        while *used > 0 && used.saturating_add(bytes) > self.bound {
+            match self.released.wait(used) {
+                Ok(next) => used = next,
+                Err(poisoned) => used = poisoned.into_inner(),
+            }
+        }
+        *used = used.saturating_add(bytes);
+        BytePermit { budget: Arc::clone(self), bytes }
+    }
+}
+
+/// One held byte reservation, released on drop.
+#[derive(Debug)]
+struct BytePermit {
+    budget: Arc<ByteBudget>,
+    bytes: u64,
+}
+
+impl Drop for BytePermit {
+    fn drop(&mut self) {
+        if let Ok(mut used) = self.budget.used.lock() {
+            *used = used.saturating_sub(self.bytes);
+        }
+        self.budget.released.notify_all();
+    }
+}
+
+/// The keys whose persist is already queued.
+///
+/// Coalescing per key keeps the backlog bounded by distinct keys instead of by
+/// every decode that finished for the same key.
+#[derive(Clone, Debug, Default)]
+struct PersistQueue(Arc<Mutex<HashSet<ThumbnailKey>>>);
+
+impl PersistQueue {
+    fn lock(&self) -> MutexGuard<'_, HashSet<ThumbnailKey>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Claim one key for a persist. A second claim returns false.
+    fn claim(&self, key: &ThumbnailKey) -> bool {
+        self.lock().insert(key.clone())
+    }
+
+    /// Release one key after its persist ran or was dropped.
+    fn release(&self, key: &ThumbnailKey) {
+        self.lock().remove(key);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().len()
+    }
+}
 
 /// Spawn a thumbnail pool with `workers` threads and the shared CPU stage.
 #[must_use]
@@ -161,10 +294,16 @@ pub fn new(
     let sink = Arc::clone(sink);
     let cpu = Arc::clone(cpu);
     let gate = Arc::clone(gate);
+    let persists = PersistQueue::default();
+    let inflight = InFlight::default();
+    let source_budget = ByteBudget::new(SOURCE_BUDGET);
     Arc::new_cyclic(move |weak| {
         let weak = Weak::clone(weak);
+        let persists = persists.clone();
+        let inflight = inflight.clone();
+        let source_budget = Arc::clone(&source_budget);
         let processor: Arc<dyn Fn(ThumbJob) + Send + Sync> = Arc::new(move |job| {
-            process(job, &cache, ffmpeg.as_deref(), &cpu, &gate, &sink, &weak);
+            process(job, &cache, ffmpeg.as_deref(), &cpu, &gate, &sink, &weak, &persists, &inflight, &source_budget);
         });
         WorkPool::new(workers, processor)
     })
@@ -177,6 +316,7 @@ pub fn enqueue(pool: &WorkPool<ThumbJob>, request: ThumbnailRequest) {
     pool.enqueue(ThumbJob::Decode(request), priority, delay);
 }
 
+#[allow(clippy::too_many_arguments, reason = "each stage dependency is injected, not global")]
 fn process(
     job: ThumbJob,
     cache: &Arc<Mutex<ThumbnailCache>>,
@@ -185,15 +325,35 @@ fn process(
     gate: &Arc<Gate>,
     sink: &ThumbnailSink,
     pool: &Weak<WorkPool<ThumbJob>>,
+    persists: &PersistQueue,
+    inflight: &InFlight,
+    source_budget: &Arc<ByteBudget>,
 ) {
     match job {
-        ThumbJob::Decode(request) => process_decode(request, cache, ffmpeg, cpu, gate, sink, pool),
-        ThumbJob::Persist { key, pixels, live } => persist(&key, &pixels, &live, cache),
+        ThumbJob::Decode(request) => {
+            process_decode(request, cache, ffmpeg, cpu, gate, sink, pool, persists, inflight, source_budget);
+        }
+        ThumbJob::Persist { key, pixels, live } => persist(&key, &pixels, &live, cache, persists),
     }
 }
 
 /// Stage C: write one raster to the disk tier unless its slot went stale.
-fn persist(key: &ThumbnailKey, pixels: &ThumbnailPixels, live: &Live, cache: &Arc<Mutex<ThumbnailCache>>) {
+fn persist(
+    key: &ThumbnailKey,
+    pixels: &ThumbnailPixels,
+    live: &Live,
+    cache: &Arc<Mutex<ThumbnailCache>>,
+    persists: &PersistQueue,
+) {
+    // The claim is released on every path, so a cancelled or failed persist
+    // never blocks a later one for the same key.
+    let _claimed = Claimed(persists, key);
+    // Check liveness before touching the cache or materializing the entry
+    // bytes; the guarded write re-checks under the disk gate for a clear that
+    // races this persist.
+    if live.is_cancelled() {
+        return;
+    }
     // The cache lock is released before the disk gate is taken, so a clear
     // holding the gate can never wait on a worker that holds the cache.
     let (disk, mode) = cache.lock().map_or((None, CacheMode::Off), |cache| (cache.disk().cloned(), cache.mode()));
@@ -201,6 +361,15 @@ fn persist(key: &ThumbnailKey, pixels: &ThumbnailPixels, live: &Live, cache: &Ar
         && let Some(disk) = disk.as_ref()
     {
         let _ = disk.write_guarded(key, pixels, || !live.is_cancelled());
+    }
+}
+
+/// Releases one persist claim on drop.
+struct Claimed<'a>(&'a PersistQueue, &'a ThumbnailKey);
+
+impl Drop for Claimed<'_> {
+    fn drop(&mut self) {
+        self.0.release(self.1);
     }
 }
 
@@ -214,6 +383,9 @@ fn process_decode(
     gate: &Arc<Gate>,
     sink: &ThumbnailSink,
     pool: &Weak<WorkPool<ThumbJob>>,
+    persists: &PersistQueue,
+    inflight: &InFlight,
+    source_budget: &Arc<ByteBudget>,
 ) {
     if request.live.is_cancelled() {
         return;
@@ -300,8 +472,27 @@ fn process_decode(
         return;
     }
 
+    // A second request for the same key waits for the first instead of
+    // reading and decoding the source twice. The claim is held until the CPU
+    // closure settles, and the waiter re-enqueues to retry from the cache.
+    let Some(inflight_guard) = inflight.begin(&key) else {
+        inflight.wait(&key);
+        if !request.live.is_cancelled()
+            && let Some(pool) = pool.upgrade()
+        {
+            enqueue(&pool, request);
+        }
+        return;
+    };
+
     // Video extraction is I/O, so it stays on this worker. Only the frame
-    // decode below reaches the CPU pool.
+    // decode below reaches the CPU pool. The decode permit is taken before the
+    // source is read, so at most one gate's worth of source buffers is resident
+    // at a time instead of one per worker.
+    let permit = gate.acquire();
+    // Reserve the source bytes before reading them, so resident buffers stay
+    // under one budget instead of one per worker.
+    let source = source_budget.acquire(size);
     let bytes = match request.kind {
         ThumbnailKind::Image | ThumbnailKind::Svg => read_source(&request.path, request.cap_bytes),
         ThumbnailKind::Video => ffmpeg.and_then(|ffmpeg| {
@@ -318,11 +509,12 @@ fn process_decode(
     };
     let sink = Arc::clone(sink);
     let cache = Arc::clone(cache);
-    let gate = Arc::clone(gate);
     let pool = Weak::clone(pool);
-    let permit = gate.acquire();
+    let persists = persists.clone();
     cpu.spawn(move || {
+        let _inflight = inflight_guard;
         let _permit = permit;
+        let _source = source;
         if request.live.is_cancelled() {
             return;
         }
@@ -349,6 +541,7 @@ fn process_decode(
                 settle_ready(&request, key.clone(), Arc::clone(&pixels), &sink);
                 if let Some(live) = persist
                     && let Some(pool) = pool.upgrade()
+                    && persists.claim(&key)
                 {
                     pool.enqueue(ThumbJob::Persist { key, pixels, live }, Priority::Backlog, Duration::ZERO);
                 }
@@ -426,7 +619,9 @@ type SharedSender = Sender<ThumbnailResult>;
 
 #[cfg(test)]
 mod tests {
-    use super::{ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, channel_sink, enqueue, modified_from};
+    use super::{
+        ThumbJob, ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, channel_sink, enqueue, modified_from,
+    };
     use crate::browser::ViewMode;
     use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
     use crate::thumbs::{
@@ -892,5 +1087,151 @@ mod tests {
         };
         assert_eq!(sentinel, Some(key));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_source_is_read_only_after_the_decode_permit() {
+        let root = temp_root("permit-before-read");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(40)).expect("the fixture writes");
+        set_old(&path);
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        enqueue(&pool, request(&path, 1));
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == crate::work::PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The worker can only be waiting on the held permit; it has not read
+        // the source yet.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::remove_file(&path).expect("the source is removed while the permit is held");
+        drop(held);
+        let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the request settles");
+        assert!(
+            matches!(result.outcome, ThumbnailOutcome::Failed { .. }),
+            "the read happens after the permit, so the removed source fails"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancelled_persist_writes_no_disk_entry() {
+        let root = temp_root("cancelled-persist");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let cache_root = root.join("cache");
+        let tier = DiskTier::open(cache_root.clone(), DISK_BUDGET).expect("the cache tier opens");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
+        cache.set_mode(CacheMode::Disk);
+        let cache = Arc::new(Mutex::new(cache));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, _receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let path = root.join("a.png");
+        let key = ThumbnailKey::new(path, None, 10, ThumbnailBox::from_cells(4, 2, 8, 16), ThumbnailKind::Image);
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
+        let live = Live::new(SlotToken::new());
+        live.cancel();
+        pool.enqueue(ThumbJob::Persist { key, pixels, live }, crate::work::Priority::Backlog, Duration::ZERO);
+        pool.wait_idle();
+
+        assert_eq!(
+            std::fs::read_dir(&cache_root).expect("the cache lists").flatten().count(),
+            0,
+            "a cancelled persist materializes no entry"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_persist_key_is_coalesced_until_its_write_runs() {
+        let queue = super::PersistQueue::default();
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            None,
+            10,
+            ThumbnailBox::from_cells(4, 2, 8, 16),
+            ThumbnailKind::Image,
+        );
+
+        assert!(queue.claim(&key), "the first persist is queued");
+        assert!(!queue.claim(&key), "a second persist for the same key is coalesced");
+        assert_eq!(queue.len(), 1);
+
+        queue.release(&key);
+        assert!(queue.claim(&key), "a key can be persisted again after its write settled");
+    }
+
+    #[test]
+    fn an_in_flight_key_blocks_a_second_claim_until_it_settles() {
+        let inflight = super::InFlight::default();
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            None,
+            10,
+            ThumbnailBox::from_cells(4, 2, 8, 16),
+            ThumbnailKind::Image,
+        );
+        let guard = inflight.begin(&key).expect("the first request claims the key");
+        assert!(inflight.begin(&key).is_none(), "the second request joins instead of decoding");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = inflight.clone();
+        let waited_key = key.clone();
+        let worker = std::thread::spawn(move || {
+            waiting.wait(&waited_key);
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err(), "the waiter blocks");
+        drop(guard);
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "settling the key releases the waiter");
+        let _ = worker.join();
+    }
+
+    #[test]
+    fn the_source_byte_budget_blocks_until_reserved_bytes_release() {
+        let budget = super::ByteBudget::new(8);
+        let first = budget.acquire(8);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&budget);
+        let worker = std::thread::spawn(move || {
+            let _second = waiting.acquire(1);
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err(), "the second reservation waits");
+        drop(first);
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "releasing the bytes unblocks it");
+        let _ = worker.join();
+    }
+
+    #[test]
+    fn one_source_larger_than_the_budget_runs_alone_instead_of_deadlocking() {
+        let budget = super::ByteBudget::new(8);
+        let big = budget.acquire(16);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&budget);
+        let worker = std::thread::spawn(move || {
+            let _second = waiting.acquire(1);
+            let _ = sender.send(());
+        });
+        assert!(
+            receiver.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a single over-budget request is admitted only when nothing is resident"
+        );
+        drop(big);
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+        let _ = worker.join();
     }
 }

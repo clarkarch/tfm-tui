@@ -68,7 +68,11 @@ impl TempTree {
         support::no_open();
         let loaded = self.loaded("")?;
         support::no_open();
-        let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
+        let shell = tfm::shell::build(
+            app,
+            &self.target(),
+            tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(self.places()), ..Default::default() },
+        );
         settle_listing(app, &shell);
         Ok(shell)
     }
@@ -77,7 +81,11 @@ impl TempTree {
         support::no_open();
         let loaded = self.loaded("")?;
         support::no_open();
-        let shell = tfm::shell::build_with_loaded_config_and_places(app, &self.target(), &loaded, Some(self.places()));
+        let shell = tfm::shell::build(
+            app,
+            &self.target(),
+            tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(self.places()), ..Default::default() },
+        );
         settle_listing(app, &shell);
         Ok(loaded)
     }
@@ -459,7 +467,11 @@ fn turning_the_arrow_setting_off_leaves_right_with_the_query() -> TestResult {
     let loaded = tree.loaded("[file-view]\nnavigate-during-search = false\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
@@ -583,7 +595,11 @@ fn the_debounce_waits_and_recursive_search_finds_a_nested_path() -> TestResult {
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     app.type_text("needle");
@@ -604,7 +620,11 @@ fn a_recursive_search_filters_hidden_entries_until_the_live_toggle() -> TestResu
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     app.type_text("needle");
@@ -630,7 +650,11 @@ fn recursive_search_keeps_the_best_200_when_more_match() -> TestResult {
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n[status-bar]\ncount = \"selected-of-total\"\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     app.type_text("needle");
@@ -648,7 +672,11 @@ fn recent_stays_non_recursive_and_shows_no_matches() -> TestResult {
     let loaded = tree.loaded("[file-view]\nrecursive-search = true\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
     let (x, y) = find(&app.render(), "Recent")?;
     app.click(x, y);
@@ -672,7 +700,11 @@ fn the_yazi_preset_leaves_bare_keys_bound_and_slash_still_searches() -> TestResu
     let loaded = tree.loaded("[keys]\npreset = \"yazi\"\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     // `s` is bound to Search by the preset and wins over type-to-search.
@@ -729,7 +761,11 @@ fn the_match_highlight_toggle_paints_the_names_plain() -> TestResult {
     let loaded = tree.loaded("[file-view]\nmatch-highlight = false\n")?;
     let app = TestApp::new(120, 24);
     support::no_open();
-    let shell = tfm::shell::build_with_loaded_config_and_places(&app, &tree.target(), &loaded, Some(tree.places()));
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
     settle_listing(&app, &shell);
 
     app.type_text("cat");

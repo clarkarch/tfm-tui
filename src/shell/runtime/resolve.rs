@@ -130,9 +130,23 @@ impl ResolveState {
         self.bump();
         let generation = self.next_generation;
         self.phase = ResolvePhase::Resolving { generation };
-        let processor = Arc::clone(&self.processor);
-        let pool = self.pool.get_or_insert_with(|| Arc::new(WorkPool::new(1, processor)));
-        pool.enqueue(ResolveJob { generation, text, current, home, proxy }, Priority::Visible(0), Duration::ZERO);
+        if self.pool.is_none() {
+            let processor = Arc::clone(&self.processor);
+            match WorkPool::try_new(1, processor) {
+                Ok(pool) => self.pool = Some(Arc::new(pool)),
+                Err(error) => {
+                    self.phase = ResolvePhase::Idle;
+                    let _ = proxy.send(RuntimeEvent::PathResolved {
+                        generation,
+                        result: Err(format!("couldn't start the path worker: {error}")),
+                    });
+                    return generation;
+                }
+            }
+        }
+        if let Some(pool) = &self.pool {
+            pool.enqueue(ResolveJob { generation, text, current, home, proxy }, Priority::Visible(0), Duration::ZERO);
+        }
         generation
     }
 

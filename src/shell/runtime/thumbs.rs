@@ -418,6 +418,15 @@ impl ThumbnailState {
     /// Replace the cache mode, freeing cached pixels when it turns off.
     pub(super) fn set_cache_mode(&mut self, mode: CacheMode) {
         self.cache_mode = mode;
+        if mode == CacheMode::Off {
+            // The cache drops its rasters when it turns off; an owner that kept
+            // its own `Arc` would silently keep them alive.
+            for owner in self.owners.values_mut() {
+                if let Owner::Ready(ready) = owner {
+                    ready.pixels = None;
+                }
+            }
+        }
         if let Ok(mut cache) = self.cache.lock() {
             cache.set_mode(mode);
         }
@@ -432,6 +441,22 @@ impl ThumbnailState {
     pub(super) fn clear_pane(&mut self, side: PaneSide) {
         self.owners.retain(|slot, _| match slot {
             ThumbnailSlot::File { side: owner, .. } => *owner != side,
+            ThumbnailSlot::Preview => true,
+        });
+    }
+
+    /// Drop the owners outside one pane view's mounted window.
+    ///
+    /// The window is the only set of rows that can paint, so an owner for a
+    /// row that scrolled away only holds pixels or a queued decode. Dropping a
+    /// pending owner cancels its token, and a result that lands late is then
+    /// refused by [`Self::settle`].
+    pub(super) fn prune(&mut self, side: PaneSide, view: ViewMode, mounted: &[u32]) {
+        let mounted: std::collections::BTreeSet<u32> = mounted.iter().copied().collect();
+        self.owners.retain(|slot, _| match slot {
+            ThumbnailSlot::File { side: owner_side, view: owner_view, index } => {
+                *owner_side != side || *owner_view != view || mounted.contains(index)
+            }
             ThumbnailSlot::Preview => true,
         });
     }
@@ -679,7 +704,9 @@ impl ThumbnailState {
         let generation = target.generation;
         match (&slot, &result.outcome) {
             (ThumbnailSlot::File { side, view, index }, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
-                let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
+                // A cache that is off holds no pixels beyond the paint, so the
+                // owner keeps none and the next decide re-requests them.
+                let held = (self.cache_mode != CacheMode::Off).then(|| Arc::clone(pixels));
                 self.owners
                     .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
                 Some(ThumbnailSettle::Ready {
@@ -697,7 +724,7 @@ impl ThumbnailState {
                 Some(ThumbnailSettle::Failed { side: *side, view: *view, index: *index })
             }
             (ThumbnailSlot::Preview, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
-                let held = (self.cache_mode == CacheMode::Off).then(|| Arc::clone(pixels));
+                let held = (self.cache_mode != CacheMode::Off).then(|| Arc::clone(pixels));
                 self.owners
                     .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
                 Some(ThumbnailSettle::Preview { key: final_key.clone(), pixels: Arc::clone(pixels), generation })
@@ -824,10 +851,9 @@ mod tests {
     use crate::browser::ViewMode;
     use crate::fs::listing::{Entry, EntryAccess, EntryKind};
     use crate::panes::layout::PaneSide;
+    use crate::thumbs::ThumbnailSlot;
     use crate::thumbs::pool::{ThumbnailOutcome, ThumbnailPriority, ThumbnailResult};
-    use crate::thumbs::{
-        CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan, ThumbnailSlot,
-    };
+    use crate::thumbs::{CacheMode, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels, ThumbnailPlan};
     use opentui::testing::TestApp;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -1437,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn off_mode_keeps_the_mounted_result_without_a_new_request() {
+    fn off_mode_holds_no_pixels_so_the_next_decide_re_requests() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
         state.set_cache_mode(CacheMode::Off);
@@ -1446,12 +1472,65 @@ mod tests {
         let token = pending_token(&state, ViewMode::Grid, 0);
         let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
         assert!(matches!(state.settle(&settled), Some(super::ThumbnailSettle::Ready { .. })));
+        let slot = ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 0);
+        assert!(
+            matches!(state.owners.get(&slot), Some(super::Owner::Ready(ready)) if ready.pixels.is_none()),
+            "a cache that is off keeps no pixels in the owner"
+        );
 
         assert!(matches!(
             state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
-            ThumbnailDecision::Ready { .. }
+            ThumbnailDecision::Pending { .. }
         ));
-        assert_eq!(state.pending_count(), 0, "off mode serves the slot result without a new job");
+        assert_eq!(state.pending_count(), 1, "without held pixels the slot asks again");
+    }
+
+    #[test]
+    fn pruning_drops_owners_outside_the_mounted_window() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        for index in [0_u32, 5, 9] {
+            let _ = state.decide(PaneSide::First, ViewMode::Grid, index, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        }
+        let _ = state.decide(PaneSide::First, ViewMode::List, 5, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let _ = state.decide(PaneSide::Second, ViewMode::Grid, 5, &entry, (4, 2), 1, ThumbnailPriority::Window);
+
+        state.prune(PaneSide::First, ViewMode::Grid, &[5]);
+
+        assert!(!state.owners.contains_key(&ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 0)));
+        assert!(state.owners.contains_key(&ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 5)));
+        assert!(!state.owners.contains_key(&ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 9)));
+        assert!(
+            state.owners.contains_key(&ThumbnailSlot::file(PaneSide::First, ViewMode::List, 5)),
+            "another view keeps its owner"
+        );
+        assert!(
+            state.owners.contains_key(&ThumbnailSlot::file(PaneSide::Second, ViewMode::Grid, 5)),
+            "another pane keeps its owner"
+        );
+    }
+
+    #[test]
+    fn turning_the_cache_off_drops_pixels_already_held_by_owners() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
+        assert!(state.settle(&settled).is_some());
+        let slot = ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 0);
+        assert!(
+            matches!(state.owners.get(&slot), Some(super::Owner::Ready(ready)) if ready.pixels.is_some()),
+            "a keeping cache lets the owner reuse its pixels"
+        );
+
+        state.set_cache_mode(CacheMode::Off);
+        assert!(
+            matches!(state.owners.get(&slot), Some(super::Owner::Ready(ready)) if ready.pixels.is_none()),
+            "turning the cache off drops the owner's copy too"
+        );
     }
 
     #[test]

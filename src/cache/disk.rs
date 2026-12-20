@@ -7,7 +7,9 @@
 //! - A read is capped, and a truncated read is a corrupt entry.
 //! - The budget prune deletes oldest files first and always removes stale
 //!   `.tmp` files, even when the budget is already satisfied.
-//! - A write and a clear never interleave: one gate serializes them.
+//! - The byte total is tracked and pruned amortized on the write that crosses
+//!   the budget, not only when the store opens.
+//! - A write, a prune, and a clear never interleave: one gate serializes them.
 //! - A clear removes this store's entries and abandoned temp files, leaves
 //!   every foreign file, and reports only what is no longer on disk.
 //! - The key hash folds every key field, a version, and the entry extension,
@@ -21,11 +23,26 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 /// Distinguishes concurrent temporary names for the same key.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Distinguishes temporary names left by an earlier process that reused this
+/// pid. A fresh process starts a new nonce, so a stale `.tmp` never collides.
+fn temp_nonce() -> u64 {
+    static NONCE: OnceLock<u64> = OnceLock::new();
+    *NONCE.get_or_init(|| {
+        let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+        u64::try_from(started).unwrap_or(u64::MAX) ^ (u64::from(sys::proc::pid()) << 32)
+    })
+}
+
+/// One temporary file name for `file_name`, unique within and across processes.
+fn temp_name(file_name: &str, nonce: u64, sequence: u64) -> String {
+    format!("{file_name}.{}.{sequence}.{nonce:016x}.tmp", sys::proc::pid())
+}
 
 /// Why a disk entry could not be read.
 #[derive(Debug)]
@@ -97,7 +114,11 @@ pub struct ClearReport {
 pub struct DiskStore {
     root: PathBuf,
     extension: &'static str,
-    /// Serializes writes against a clear. Every clone shares it.
+    /// The byte budget the write path prunes back to.
+    budget: u64,
+    /// The tracked total of this store's entries, shared by every clone.
+    total: Arc<AtomicU64>,
+    /// Serializes writes, prunes, and clears. Every clone shares it.
     gate: Arc<Mutex<()>>,
 }
 
@@ -108,9 +129,13 @@ impl DiskStore {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
-        let store = Self { root, extension, gate: Arc::new(Mutex::new(())) };
+        let store =
+            Self { root, extension, budget, total: Arc::new(AtomicU64::new(0)), gate: Arc::new(Mutex::new(())) };
         drop(store.open_root()?);
-        store.prune(budget);
+        {
+            let _guard = store.lock_gate();
+            store.prune_entries(budget);
+        }
         Ok(store)
     }
 
@@ -155,8 +180,15 @@ impl DiskStore {
     /// Return [`DiskError`] when the file exists but cannot be read or is over
     /// the cap.
     pub fn read(&self, hash: u64, cap: usize) -> Result<Option<Vec<u8>>, DiskError> {
-        let path = self.path_for(hash);
-        let fd = match sys::file::open_read(&path) {
+        // One directory open per read, then the entry by name, so the full
+        // path is never re-resolved for the file itself.
+        let directory = match sys::dir::open_dir(&self.root) {
+            Ok(directory) => directory,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
+        };
+        let name = Self::file_name(hash, self.extension);
+        let fd = match sys::file::open_at(&directory, Path::new(&name)) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(None),
             Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
@@ -190,6 +222,21 @@ impl DiskStore {
     /// Return the I/O failure when the directory, the temporary file, or the
     /// rename fails.
     pub fn write_guarded(&self, hash: u64, bytes: &[u8], keep: impl FnOnce() -> bool) -> io::Result<()> {
+        self.write_guarded_parts(hash, &[bytes], keep)
+    }
+
+    /// Write one entry atomically from several slices unless `keep` says the
+    /// write is stale.
+    ///
+    /// The parts are written with one vectored write, so a header and a body
+    /// held apart are never concatenated first. The guard and gate contract is
+    /// [`Self::write_guarded`]'s.
+    ///
+    /// # Errors
+    ///
+    /// Return the I/O failure when the directory, the temporary file, or the
+    /// rename fails.
+    pub fn write_guarded_parts(&self, hash: u64, parts: &[&[u8]], keep: impl FnOnce() -> bool) -> io::Result<()> {
         let _guard = self.lock_gate();
         if !keep() {
             return Ok(());
@@ -197,9 +244,18 @@ impl DiskStore {
         let directory = self.open_root()?;
         let file_name = Self::file_name(hash, self.extension);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!("{file_name}.{}.{sequence}.tmp", sys::proc::pid());
-        sys::file::write_atomic(&directory, Path::new(&temp_name), Path::new(&file_name), bytes)
-            .map_err(io::Error::from)
+        let temp = temp_name(&file_name, temp_nonce(), sequence);
+        sys::file::write_atomic_vectored(&directory, Path::new(&temp), Path::new(&file_name), parts)
+            .map_err(io::Error::from)?;
+        let written =
+            parts.iter().fold(0_u64, |sum, part| sum.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX)));
+        let total = self.total.fetch_add(written, Ordering::Relaxed).saturating_add(written);
+        // The budget is enforced on every write, amortized under the gate that
+        // already serializes this store, instead of only at open.
+        if total > self.budget {
+            self.prune_entries(self.budget);
+        }
+        Ok(())
     }
 
     /// Remove every entry of this store and every abandoned temp file.
@@ -239,6 +295,7 @@ impl DiskStore {
             report.entries = report.entries.saturating_add(1);
             report.bytes = report.bytes.saturating_add(len);
         }
+        self.total.store(0, Ordering::Relaxed);
         Ok(report)
     }
 
@@ -252,11 +309,22 @@ impl DiskStore {
     ///
     /// Return the I/O failure of an unreadable directory or a failed unlink.
     pub fn clear_at(root: PathBuf, extension: &'static str) -> io::Result<ClearReport> {
-        Self { root, extension, gate: Arc::new(Mutex::new(())) }.clear()
+        Self { root, extension, budget: u64::MAX, total: Arc::new(AtomicU64::new(0)), gate: Arc::new(Mutex::new(())) }
+            .clear()
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
+    ///
+    /// The prune runs under the same gate as a write, so it never scans a
+    /// directory a writer is changing.
     pub fn prune(&self, budget: u64) {
+        let _guard = self.lock_gate();
+        self.prune_entries(budget);
+    }
+
+    /// The gated prune body: scan, drop abandoned temps, and evict oldest
+    /// entries past `budget`, updating the tracked total.
+    fn prune_entries(&self, budget: u64) {
         let Ok(directory) = self.open_root() else {
             return;
         };
@@ -287,18 +355,18 @@ impl DiskStore {
             files.push((sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH), len, name.to_owned()));
         }
         let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
-        if total <= budget {
-            return;
-        }
-        files.sort_by_key(|(modified, _, _)| *modified);
-        for (_, len, name) in files {
-            if total <= budget {
-                break;
+        if total > budget {
+            files.sort_by_key(|(modified, _, _)| *modified);
+            for (_, len, name) in files {
+                if total <= budget {
+                    break;
+                }
+                if sys::dir::remove_file_at(&directory, &name).is_ok() {
+                    total = total.saturating_sub(len);
+                }
             }
-            if sys::dir::remove_file_at(&directory, &name).is_ok() {
-                total = total.saturating_sub(len);
-            }
         }
+        self.total.store(total, Ordering::Relaxed);
     }
 }
 
@@ -417,6 +485,23 @@ mod tests {
     }
 
     #[test]
+    fn a_parts_write_concatenates_in_order() {
+        let root = TempRoot::new("parts");
+        let store = store(&root);
+        store.write_guarded_parts(7, &[b"head", b"", b"-body"], || true).expect("the parts write");
+        assert_eq!(store.read(7, 1024).expect("the entry reads"), Some(b"head-body".to_vec()));
+    }
+
+    #[test]
+    fn a_stale_parts_write_writes_nothing() {
+        let root = TempRoot::new("parts-guard");
+        let store = store(&root);
+        store.write_guarded_parts(7, &[b"head", b"body"], || false).expect("the guarded write returns");
+        assert!(store.read(7, 1024).expect("the miss reads").is_none());
+        assert_eq!(std::fs::read_dir(store.root()).expect("the directory reads").flatten().count(), 0);
+    }
+
+    #[test]
     fn a_clear_report_names_only_removed_entries_and_is_idempotent() {
         let root = TempRoot::new("report");
         let store = store(&root);
@@ -432,5 +517,29 @@ mod tests {
         store.write(3, b"three").expect("a write after the clear");
         let after = store.clear().expect("the third clear runs");
         assert_eq!(after.entries, 1, "the tier is usable after a clear");
+    }
+
+    #[test]
+    fn a_write_past_the_budget_prunes_amortized() {
+        let root = TempRoot::new("amortized");
+        let store = DiskStore::open(root.path.clone(), 8, "tst").expect("the store opens");
+        store.write(1, &[0_u8; 8]).expect("the first entry writes");
+        store.write(2, &[0_u8; 8]).expect("the second entry writes");
+
+        let entries: Vec<_> = std::fs::read_dir(store.root()).expect("the directory reads").flatten().collect();
+        assert_eq!(entries.len(), 1, "the second write pruned the store back to its budget");
+        let kept: u64 = entries.iter().filter_map(|entry| entry.metadata().ok()).map(|metadata| metadata.len()).sum();
+        assert!(kept <= 8, "the tracked total never stays over budget");
+    }
+
+    #[test]
+    fn a_temp_name_differs_across_process_nonces() {
+        assert_eq!(super::temp_name("a.tst", 7, 1), super::temp_name("a.tst", 7, 1));
+        assert_ne!(
+            super::temp_name("a.tst", 7, 1),
+            super::temp_name("a.tst", 8, 1),
+            "a reused pid with a fresh nonce never collides with a stale temp"
+        );
+        assert_ne!(super::temp_name("a.tst", 7, 1), super::temp_name("a.tst", 7, 2));
     }
 }

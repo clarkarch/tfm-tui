@@ -1,0 +1,486 @@
+//! Operation settlement: fanning progress and outcomes into batches and toasts.
+
+use super::super::ShellRuntime;
+use super::batch::{BatchKind, LandingPolicy, StageSource};
+use super::landing::{
+    clean_stages, ended, id_batch, keeps_extracted_stages, refresh_step, refresh_undo_plan, remove_staging,
+};
+use crate::notify::text::{items, path_name};
+use crate::notify::{
+    DesktopOutcome, Level, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStart, ProgressUnit, ToastDraft,
+};
+use crate::ops::{CreateKind as OpCreateKind, OpEvent, OpId, Outcome, UndoStep};
+use crate::shell::inline_edit::InlineEdit;
+use crate::shell::state::ShellEvent;
+use crate::sys;
+use opentui::prelude::App;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+impl ShellRuntime {
+    /// Handle one operation event.
+    pub(in crate::shell::runtime) fn handle_op(&mut self, app: &App, event: &OpEvent) {
+        match event {
+            OpEvent::Progress { id, copied, total, unit } => {
+                if !self.command_jobs.contains_key(id) {
+                    self.batch_progress(app, *id, *copied, *total, *unit);
+                }
+            }
+            OpEvent::Settled { id, outcome } => {
+                if self.command_jobs.contains_key(id) {
+                    self.command_settled(app, *id, outcome.clone());
+                } else if self.pending_create.as_ref().is_some_and(|(create_id, _, _)| create_id == id) {
+                    self.create_settled(app, *id, outcome.clone());
+                } else {
+                    self.batch_settled(app, *id, outcome.clone());
+                }
+            }
+            OpEvent::CommandOutput { id, stdout, stderr } => {
+                if let Some(label) = self.command_jobs.get(id).cloned() {
+                    let body = if stdout.trim().is_empty() { stderr.clone() } else { stdout.clone() };
+                    self.push_command_output(app, &label, body.trim_end());
+                }
+            }
+            OpEvent::Landed { id, path, identity } => {
+                if let Some(batch_id) = id_batch(&self.batches, *id).ok()
+                    && let Some(batch) = self.batches.get_mut(&batch_id)
+                {
+                    batch.landed_order.push((*id, path.clone(), *identity));
+                }
+            }
+            OpEvent::Staged { id, stage, final_path, members, skipped } => {
+                if let Some(batch_id) = id_batch(&self.batches, *id).ok()
+                    && let Some(batch) = self.batches.get_mut(&batch_id)
+                    && let Some(extract) = &mut batch.extract
+                {
+                    extract.sources.push((stage.clone(), final_path.clone()));
+                    extract.members = extract.members.saturating_add(*members);
+                    extract.skipped = extract.skipped.saturating_add(*skipped);
+                }
+            }
+            OpEvent::Started { .. } => {}
+            OpEvent::VictimStashed { id, original, trashed } => {
+                if let Some(batch) =
+                    self.batches.values_mut().find(|batch| batch.handles.values().any(|handle| handle.id() == *id))
+                {
+                    batch.stashes.push((original.clone(), trashed.clone()));
+                }
+            }
+        }
+    }
+
+    fn command_settled(&mut self, app: &App, id: OpId, outcome: Outcome) {
+        let Some(label) = self.command_jobs.remove(&id) else {
+            return;
+        };
+        match outcome {
+            Outcome::Done => self.push_success(app, &format!("Ran '{label}'.")),
+            Outcome::Cancelled => self.push_info(app, &format!("Cancelled '{label}'.")),
+            Outcome::TimedOut => {
+                self.push_error(app, &format!("'{label}' timed out and was stopped."));
+            }
+            Outcome::Skipped => self.push_info(app, &format!("'{label}' was skipped.")),
+            Outcome::Partial(message) | Outcome::Failed(message) => {
+                self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
+            }
+        }
+    }
+
+    /// Start the delayed progress toast for one batch.
+    pub(in crate::shell::runtime) fn handle_op_toast_due(&mut self, app: &App, batch_id: u64, generation: u64) {
+        let (width, height) = app.size();
+        let measure = |text: &str| crate::shell::label::width_of(app, text);
+        let Some(batch) = self.batches.get_mut(&batch_id) else {
+            return;
+        };
+        if batch.generation != generation || batch.toast.is_some() {
+            return;
+        }
+        batch.timer = None;
+        let total = (batch.total_units > 0).then_some(batch.total_units);
+        let (toast, effects) = self.notify.progress_started(ProgressStart {
+            verb: batch.verb.clone(),
+            unit: batch.unit,
+            total,
+            control: {
+                #[allow(
+                    clippy::as_conversions,
+                    reason = "one batch control coerces to the trait object the API stores"
+                )]
+                let control = Arc::clone(&batch.control) as Arc<dyn ProgressControl>;
+                control
+            },
+            width,
+            height,
+            measure: &measure,
+        });
+        batch.toast = Some(toast);
+        // Paint the starting count too, so the bar always names its total even
+        // before the first member settles.
+        let effects = {
+            let mut next = effects;
+            next.extend(self.notify.progress(toast, ProgressEvent::Counted { done: batch.done, total }, &measure));
+            next
+        };
+        self.apply_toast_effects(app, effects);
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "one settled outcome owns its message")]
+    fn create_settled(&mut self, app: &App, id: OpId, outcome: Outcome) {
+        let Some((_, placeholder, kind)) = self.pending_create.take_if(|(create_id, _, _)| *create_id == id) else {
+            return;
+        };
+        match outcome {
+            Outcome::Done => {
+                // The placeholder is new on disk, so the projection must read it
+                // before the row can carry the editor.
+                self.apply_browser_event(app, crate::browser::Event::Refresh);
+                let edit = InlineEdit::create(
+                    placeholder.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+                    kind,
+                    placeholder.clone(),
+                    placeholder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                );
+                for effect in self.state.transition(ShellEvent::OpenInlineEdit { edit, path: placeholder }) {
+                    self.apply_effect(app, effect);
+                }
+            }
+            _ => self.push_error(app, "Couldn't create the item."),
+        }
+    }
+
+    pub(in crate::shell::runtime) fn batch_progress(
+        &mut self,
+        app: &App,
+        id: OpId,
+        copied: u64,
+        total: u64,
+        op_unit: crate::ops::ProgressUnit,
+    ) {
+        let measure = |text: &str| crate::shell::label::width_of(app, text);
+        let unit = match op_unit {
+            crate::ops::ProgressUnit::Bytes => ProgressUnit::Bytes,
+            crate::ops::ProgressUnit::Members => ProgressUnit::Members,
+        };
+        let Some(batch_id) = id_batch(&self.batches, id).ok() else {
+            return;
+        };
+        let Some(batch) = self.batches.get_mut(&batch_id) else {
+            return;
+        };
+        // A member batch already totals its members and counts each once when
+        // it settles, so a job's own progress (bytes or a repeated member)
+        // must not count it again.
+        if unit != batch.unit || batch.unit == ProgressUnit::Members {
+            return;
+        }
+        let previous_total = batch.job_totals.get(&id).copied().unwrap_or(0);
+        if total > previous_total {
+            batch.total_units = batch.total_units.saturating_add(total - previous_total);
+            batch.job_totals.insert(id, total);
+        }
+        let previous = batch.job_done.get(&id).copied().unwrap_or(0);
+        if copied > previous {
+            batch.done = batch.done.saturating_add(copied - previous);
+            batch.job_done.insert(id, copied);
+        }
+        if let Some(toast) = batch.toast {
+            let done = batch.done;
+            let total = (batch.total_units > 0).then_some(batch.total_units);
+            let effects = self.notify.progress(toast, ProgressEvent::Counted { done, total }, &measure);
+            self.apply_toast_effects(app, effects);
+        }
+    }
+
+    fn batch_settled(&mut self, app: &App, id: OpId, outcome: Outcome) {
+        let Some(batch_id) = self.batches.iter().find(|(_, batch)| batch.handles.contains_key(&id)).map(|(id, _)| *id)
+        else {
+            return;
+        };
+        let Some(batch) = self.batches.get_mut(&batch_id) else {
+            return;
+        };
+        batch.handles.remove(&id);
+        batch.settled = batch.settled.saturating_add(1);
+        let path = batch.paths.get(&id).cloned().unwrap_or_default();
+        // Select where the job actually landed. A unique landing differs from
+        // the planned source path, and only the landing exists after refresh.
+        let kept = batch
+            .landed_order
+            .iter()
+            .rev()
+            .find(|(landed_id, ..)| *landed_id == id)
+            .map_or_else(|| path.clone(), |(_, landed, _)| landed.clone());
+        match outcome {
+            Outcome::Done => {
+                batch.successes.push(kept);
+                if batch.unit == ProgressUnit::Members {
+                    batch.done = batch.done.saturating_add(1);
+                }
+            }
+            Outcome::Cancelled => batch.cancelled = true,
+            Outcome::Skipped => {}
+            Outcome::Partial(message) => {
+                batch.successes.push(kept);
+                batch.warnings.push(message);
+            }
+            Outcome::TimedOut => batch.failures.push((path, "It took too long and was stopped.".to_owned())),
+            Outcome::Failed(error) => {
+                batch.failures.push((path, error));
+            }
+        }
+        if batch.settled < batch.total {
+            return;
+        }
+        let landing = if batch.extract.is_some() && !batch.cancelled && batch.failures.is_empty() {
+            batch.quiet = true;
+            batch.extract.take()
+        } else {
+            None
+        };
+        self.finish_batch(app, batch_id);
+        if let Some(extract) = landing {
+            self.begin_landing(app, extract);
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one settlement derives the toast, history, and progress together")]
+    fn finish_batch(&mut self, app: &App, batch_id: u64) {
+        let Some(mut batch) = self.batches.remove(&batch_id) else {
+            return;
+        };
+        if let Some(staging) = batch.staging.take() {
+            remove_staging(&staging);
+        }
+        // A prelude that never handed its stages to a landing batch cleans
+        // them here, so a cancel or a failed extraction leaves nothing.
+        if let Some(extract) = batch.extract.take() {
+            let stages = extract
+                .sources
+                .into_iter()
+                .map(|(path, final_path)| match final_path {
+                    Some(_) => StageSource::Temp(path),
+                    None => StageSource::Stage(path),
+                })
+                .collect();
+            let _ = clean_stages(stages, false);
+        }
+        // A partial or cancelled archive landing keeps its stage so no
+        // extracted member is lost; a clean finish removes it. A kept stage
+        // carries the shape the sweep never removes.
+        let keep_stages = keeps_extracted_stages(batch.tag.policy, batch.cancelled, batch.failures.len());
+        let kept_stages = clean_stages(std::mem::take(&mut batch.tag.stages), keep_stages);
+        if !batch.no_undo {
+            match batch.kind {
+                BatchKind::User => {
+                    let mut steps = Vec::new();
+                    let mut stashes = std::mem::take(&mut batch.stashes);
+                    for (id, path, identity) in &batch.landed_order {
+                        // A replaced entry records its stash before the landing. Undo walks the
+                        // steps backwards, so the copy is deleted before the victim returns to
+                        // the same name.
+                        if let Some(index) = stashes.iter().position(|(original, _)| original == path) {
+                            let (original, trashed) = stashes.remove(index);
+                            if let Ok(stat) = sys::stat::lstat(&trashed) {
+                                steps.push(UndoStep::VictimStashed {
+                                    trash_name: trashed,
+                                    original,
+                                    identity: crate::fs::identity::FileId::from_stat(&stat),
+                                });
+                            }
+                        }
+                        let source = batch.paths.get(id).cloned().unwrap_or_default();
+                        let step = if matches!(batch.tag.policy, LandingPolicy::Extracted | LandingPolicy::Compressed) {
+                            UndoStep::Extracted { path: path.clone(), identity: *identity }
+                        } else if batch.restore {
+                            UndoStep::Restored { original: path.clone(), trash_name: source, identity: *identity }
+                        } else if batch.trash {
+                            UndoStep::Trashed { original: source, trash_name: path.clone(), identity: *identity }
+                        } else if batch.undo_create {
+                            let kind = match sys::stat::lstat(path) {
+                                Ok(stat) if sys::stat::is_dir(&stat) => OpCreateKind::Folder,
+                                _ => OpCreateKind::File,
+                            };
+                            UndoStep::Created { path: path.clone(), identity: *identity, kind }
+                        } else if batch.undo_rename {
+                            UndoStep::Renamed { from: source, to: path.clone(), identity: *identity }
+                        } else if batch.moving {
+                            UndoStep::MoveLanded { from: source, to: path.clone(), identity: *identity }
+                        } else {
+                            let source_identity = sys::stat::lstat(&source)
+                                .ok()
+                                .map(|stat| crate::fs::identity::FileId::from_stat(&stat));
+                            UndoStep::CopyLanded {
+                                from: source,
+                                path: path.clone(),
+                                identity: *identity,
+                                source_identity,
+                            }
+                        };
+                        steps.push(step);
+                    }
+                    // A stash whose landing never happened still restores.
+                    for (original, trashed) in &stashes {
+                        if let Ok(stat) = sys::stat::lstat(trashed) {
+                            steps.push(UndoStep::VictimStashed {
+                                trash_name: trashed.clone(),
+                                original: original.clone(),
+                                identity: crate::fs::identity::FileId::from_stat(&stat),
+                            });
+                        }
+                    }
+                    if !steps.is_empty() {
+                        let _ = self.undo_history.register_at(
+                            batch.history_generation,
+                            crate::ops::UndoBatch::new(steps),
+                            batch.replay_epoch,
+                        );
+                    }
+                }
+                BatchKind::Undo | BatchKind::Redo => {
+                    // The replay plan survives even when no entry landed, so a
+                    // fully failed replay can still register its inverse. A landing
+                    // refreshes the planned path and identity with what settled.
+                    let landed: HashMap<OpId, (PathBuf, crate::fs::identity::FileId)> = batch
+                        .landed_order
+                        .iter()
+                        .map(|(id, path, identity)| (*id, (path.clone(), *identity)))
+                        .collect();
+                    let mut replay: Vec<UndoStep> = batch
+                        .replay
+                        .iter()
+                        .filter_map(|(id, planned)| {
+                            if batch.cancelled && !landed.contains_key(id) {
+                                return None;
+                            }
+                            Some(match landed.get(id) {
+                                Some((path, identity)) => {
+                                    if batch.kind == BatchKind::Undo {
+                                        refresh_undo_plan(planned.clone(), path.clone(), *identity)
+                                    } else {
+                                        refresh_step(planned.clone(), path.clone(), *identity)
+                                    }
+                                }
+                                None => planned.clone(),
+                            })
+                        })
+                        .collect();
+                    // An archive step has no redo: it is dropped from the redo
+                    // plan, and the plan and jobs stay in lockstep because the
+                    // redo dispatch skips it too.
+                    replay.retain(|step| !matches!(step, UndoStep::Extracted { .. }));
+                    if batch.kind == BatchKind::Undo {
+                        replay.reverse();
+                        let _ = self.undo_history.register_redo(
+                            batch.history_generation,
+                            crate::ops::UndoBatch::new(replay),
+                            batch.redo_epoch,
+                        );
+                    } else {
+                        let _ =
+                            self.undo_history.register(batch.history_generation, crate::ops::UndoBatch::new(replay));
+                    }
+                }
+            }
+        }
+        // A settled batch reloads the projection and carries the selection to the
+        // landed destinations, including the survivors of a cancel.
+        if !batch.successes.is_empty() {
+            let landed = batch.successes.clone();
+            self.apply_browser_event(app, crate::browser::Event::Refresh);
+            self.apply_browser_event(app, crate::browser::Event::SetSelection(landed));
+            if batch.tag.refresh_other {
+                let other = self.active_side().other();
+                self.in_pane(app, other, true, |this| {
+                    this.apply_browser_event(app, crate::browser::Event::Refresh);
+                });
+            }
+        }
+        if let Some(timer) = batch.timer.take() {
+            app.cancel_timer(timer);
+        }
+        let (width, height) = (app.size().0, app.size().1);
+        let measure = |text: &str| crate::shell::label::width_of(app, text);
+        let progress_outcome = if batch.cancelled {
+            ProgressOutcome::Cancelled
+        } else if batch.failures.is_empty() {
+            ProgressOutcome::Done
+        } else {
+            ProgressOutcome::Failed
+        };
+        if let Some(toast) = batch.toast {
+            let effects = self.notify.progress(toast, ProgressEvent::Settled(progress_outcome), &measure);
+            self.apply_toast_effects(app, effects);
+        }
+        let succeeded = batch.successes.len();
+        let failed = batch.failures.len();
+        let total = batch.total;
+        let (done, base) = match batch.label.as_str() {
+            "Move" => ("Moved", "move"),
+            "Copy" => ("Copied", "copy"),
+            "Duplicate" => ("Duplicated", "duplicate"),
+            "Trash" => ("Trashed", "trash"),
+            "Drop" => ("Dropped", "drop"),
+            "Rename" => ("Renamed", "rename"),
+            "Create" => ("Created", "create"),
+            "Undo" => ("Undid", "undo"),
+            "Redo" => ("Redid", "redo"),
+            "Extract" => ("Extracted", "extract"),
+            "Compress" => ("Compressed", "compress"),
+            "Delete forever" => ("Deleted", "delete"),
+            "Empty Trash" => ("Emptied", "empty"),
+            "Restore" => ("Restored", "restore"),
+            _ => ("Done", "finish"),
+        };
+        let (level, outcome, text) = if batch.cancelled {
+            (
+                Level::Info,
+                DesktopOutcome::Cancelled,
+                format!("Cancelled {}; kept {succeeded} of {}.", batch.verb.to_lowercase(), items(total)),
+            )
+        } else if failed == 0 {
+            let warning = batch.warnings.first().cloned().unwrap_or_default();
+            let mut text = format!("{done} {}", items(succeeded));
+            if !batch.destination.as_os_str().is_empty() {
+                let _ = write!(text, " to {}", path_name(&batch.destination));
+            }
+            if !warning.is_empty() {
+                let _ = write!(text, "; {warning}");
+            }
+            (if batch.warnings.is_empty() { Level::Success } else { Level::Info }, DesktopOutcome::Done, ended(&text))
+        } else {
+            let mut text = format!("Couldn't {base}: kept {succeeded} of {}", items(total));
+            if let Some(path) = batch.successes.first() {
+                let _ = write!(text, "; {} stays", path_name(path));
+            }
+            let (failed_path, error) =
+                batch.failures.first().cloned().unwrap_or_else(|| (PathBuf::new(), String::new()));
+            if failed_path.as_os_str().is_empty() {
+                let _ = write!(text, "; {error}");
+            } else {
+                let _ = write!(text, "; {}: {error}", path_name(&failed_path));
+            }
+            if let Some(stage) = kept_stages.first() {
+                let _ = write!(text, "; files kept at {}", path_name(stage));
+            }
+            (Level::Error, DesktopOutcome::Failed, ended(&text))
+        };
+        if !batch.quiet {
+            let draft = ToastDraft::sentence(level, text).with_outcome(outcome);
+            let effects = self.notify.push(draft, width, height, &measure);
+            self.apply_toast_effects(app, effects);
+        }
+        if succeeded == total
+            && batch.tag.policy == LandingPolicy::Transfer
+            && batch.moving
+            && self
+                .clipboard
+                .as_ref()
+                .is_some_and(|clipboard| clipboard.moving && Some(clipboard.generation) == batch.clipboard_generation)
+        {
+            self.clipboard = None;
+        }
+    }
+}

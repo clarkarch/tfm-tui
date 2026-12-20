@@ -56,7 +56,6 @@ pub(crate) fn show_drag(runtime: &mut ShellRuntime, app: &App, count: u32) {
 }
 
 /// Show or update the live progress line, if transients are enabled.
-#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
 pub(crate) fn show_progress(runtime: &mut ShellRuntime, app: &App, stage: ProgressStage) {
     if !runtime.state.status_bar().transient() {
         return;
@@ -66,7 +65,6 @@ pub(crate) fn show_progress(runtime: &mut ShellRuntime, app: &App, stage: Progre
 }
 
 /// Advance the spinner frame of the live progress line, if transients are enabled.
-#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
 pub(crate) fn tick_progress(runtime: &mut ShellRuntime, app: &App, frame: u8) {
     if !runtime.state.status_bar().transient() {
         return;
@@ -75,7 +73,6 @@ pub(crate) fn tick_progress(runtime: &mut ShellRuntime, app: &App, frame: u8) {
 }
 
 /// Clear the live progress line; safe when nothing is live.
-#[allow(dead_code, reason = "the progress wiring that calls this lands in a later stage")]
 pub(crate) fn clear_progress(runtime: &mut ShellRuntime, app: &App) {
     apply_event(runtime, app, StatusEvent::ProgressFinished);
 }

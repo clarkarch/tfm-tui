@@ -19,11 +19,20 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[must_use]
 pub fn encode_bytes(bytes: &[u8]) -> String {
     let mut out = String::new();
+    encode_bytes_into(bytes, &mut out);
+    out
+}
+
+/// Append the encoded form of `bytes` to `out`.
+///
+/// A caller that encodes many names appends into one scratch string instead of
+/// allocating a fresh one per name.
+pub fn encode_bytes_into(bytes: &[u8], out: &mut String) {
     let mut rest = bytes;
     while !rest.is_empty() {
         match std::str::from_utf8(rest) {
             Ok(valid) => {
-                push_printable(&mut out, valid);
+                push_printable(out, valid);
                 break;
             }
             Err(error) => {
@@ -31,7 +40,7 @@ pub fn encode_bytes(bytes: &[u8]) -> String {
                 if let Some(prefix) = rest.get(..valid_up_to)
                     && let Ok(prefix) = std::str::from_utf8(prefix)
                 {
-                    push_printable(&mut out, prefix);
+                    push_printable(out, prefix);
                 }
                 // `error_len` is None only for an incomplete sequence at the
                 // end, which covers every remaining byte.
@@ -39,14 +48,13 @@ pub fn encode_bytes(bytes: &[u8]) -> String {
                 let end = valid_up_to.saturating_add(bad_len).min(rest.len());
                 if let Some(bad) = rest.get(valid_up_to..end) {
                     for byte in bad {
-                        push_hex(&mut out, *byte);
+                        push_hex(out, *byte);
                     }
                 }
                 rest = rest.get(end..).unwrap_or_default();
             }
         }
     }
-    out
 }
 
 /// Encode one file name or path component for display.
@@ -81,8 +89,8 @@ pub fn decode(text: &str) -> Result<Vec<u8>, DecodeError> {
             Some('x') => {
                 let high = chars.next().ok_or(DecodeError::IncompleteEscape)?;
                 let low = chars.next().ok_or(DecodeError::IncompleteEscape)?;
-                let high = hex_value(high).ok_or(DecodeError::InvalidHex)?;
-                let low = hex_value(low).ok_or(DecodeError::InvalidHex)?;
+                let high = crate::text::hex_nibble(high).ok_or(DecodeError::InvalidHex)?;
+                let low = crate::text::hex_nibble(low).ok_or(DecodeError::InvalidHex)?;
                 out.push((high << 4) | low);
             }
             Some(other) => return Err(DecodeError::UnknownEscape(other)),
@@ -119,10 +127,6 @@ fn push_printable(out: &mut String, text: &str) {
 fn push_hex(out: &mut String, byte: u8) {
     use std::fmt::Write;
     let _ = write!(out, "\\x{byte:02X}");
-}
-
-fn hex_value(character: char) -> Option<u8> {
-    character.to_digit(16).and_then(|value| u8::try_from(value).ok())
 }
 
 /// Explain why display text could not be decoded back into bytes.

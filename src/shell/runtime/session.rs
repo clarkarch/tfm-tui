@@ -87,10 +87,17 @@ impl ShellRuntime {
         };
         let path = session::session_path(environment);
         let bytes = session::encode(&document).into_bytes();
-        let pool = self
-            .session_pool
-            .get_or_insert_with(|| Arc::new(WorkPool::new(1, Arc::new(processor(self.proxy.clone())))))
-            .clone();
+        if self.session_pool.is_none() {
+            self.session_pool = WorkPool::try_new(1, Arc::new(processor(self.proxy.clone()))).ok().map(Arc::new);
+        }
+        let Some(pool) = self.session_pool.clone() else {
+            let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
+                crate::notify::Level::Error,
+                "Session not saved",
+                "Couldn't start the worker.",
+            )));
+            return;
+        };
         pool.enqueue(SessionJob { path, bytes, generation }, Priority::Backlog, Duration::ZERO);
     }
 
@@ -129,8 +136,7 @@ impl ShellRuntime {
         let Some(document) = session::read(&environment, &resolve) else {
             return false;
         };
-        let preferences = *self.panes[0].tabs.browser().preferences();
-        let build = |pane: &session::PaneRecord| -> Option<(Vec<TabSeed>, usize)> {
+        let build = |pane: &session::PaneRecord, preferences| -> Option<(Vec<TabSeed>, usize)> {
             let seeds: Vec<TabSeed> = pane
                 .tabs
                 .iter()
@@ -153,7 +159,10 @@ impl ShellRuntime {
         };
         let mut restored = [false; 2];
         for (index, pane) in document.panes.iter().take(2).enumerate() {
-            let Some((seeds, active)) = build(pane) else { continue };
+            // Each restored pane keeps its own view preferences; pane 0 is not
+            // a proxy for the right one.
+            let preferences = *self.panes[index].tabs.browser().preferences();
+            let Some((seeds, active)) = build(pane, preferences) else { continue };
             let side = if index == 0 { PaneSide::First } else { PaneSide::Second };
             if matches!(self.pane_mut(side).tabs.transition(TabEvent::Adopt { seeds, active }), TabEffect::Changed) {
                 let pane = self.pane_mut(side);
@@ -208,5 +217,49 @@ impl ShellRuntime {
             return;
         };
         let _ = session::write(environment, &document);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{TempTree, thumbnail_runtime};
+    use crate::browser::{Event as BrowserEvent, ViewMode};
+    use crate::config::writer::ConfigChange;
+    use crate::panes::layout::PaneSide;
+    use opentui::testing::TestApp;
+
+    #[test]
+    fn a_restored_pane_keeps_its_own_view_preferences() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let second = tree.root.join("second");
+        std::fs::create_dir(&second).expect("the second folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
+        });
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::Second).tabs.browser().preferences().view,
+            ViewMode::List,
+            "the right pane starts on the list"
+        );
+
+        let first = tree.root.display();
+        let second = second.display();
+        let directory = tree.places().state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        let document = format!(
+            r#"{{"version":3,"activePane":1,"split":true,"panes":[{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}}]}},{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{second}","selected":null}}]}}]}}]}}"#
+        );
+        std::fs::write(directory.join("session.json"), document).expect("the session writes");
+
+        assert!(runtime.borrow_mut().restore_session(&app), "the split session restores");
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::Second).tabs.browser().preferences().view,
+            ViewMode::List,
+            "the right pane restores with its own preferences, not the left pane's"
+        );
     }
 }

@@ -356,18 +356,12 @@ pub fn compare_ranks(left: &Rank, right: &Rank) -> Ordering {
 /// bytes. The browser adds its sort comparator after this.
 #[must_use]
 pub fn compare_hits(left: &SearchHit, right: &SearchHit) -> Ordering {
-    kind_rank(left.entry.kind)
-        .cmp(&kind_rank(right.entry.kind))
+    left.entry
+        .kind
+        .rank()
+        .cmp(&right.entry.kind.rank())
         .then_with(|| compare_ranks(&left.rank, &right.rank))
         .then_with(|| left.entry.name.as_bytes().cmp(right.entry.name.as_bytes()))
-}
-
-const fn kind_rank(kind: EntryKind) -> u8 {
-    match kind {
-        EntryKind::Directory | EntryKind::Symlink(SymlinkKind::Directory) => 0,
-        EntryKind::File | EntryKind::Symlink(_) => 1,
-        EntryKind::Other => 2,
-    }
 }
 
 /// One open directory job: its handle, absolute path, and relative name.
@@ -448,6 +442,10 @@ impl SearchSession {
             self.record_failure(SearchError::Read { path: dir.absolute.clone(), source });
             return children;
         }
+        // One scratch for the relative bytes and one for their display form,
+        // reused across every entry, so a non-match allocates nothing.
+        let mut relative_bytes = Vec::new();
+        let mut display = String::new();
         for entry in entries {
             if self.is_canceled() {
                 break;
@@ -459,23 +457,32 @@ impl SearchSession {
             if name.first() == Some(&b'.') && !self.show_hidden {
                 continue;
             }
-            let relative = join_relative(&dir.relative, name);
-            let display = path_display::encode(&relative);
+            relative_bytes.clear();
+            relative_bytes.extend_from_slice(dir.relative.as_bytes());
+            if !dir.relative.is_empty() {
+                relative_bytes.push(b'/');
+            }
+            relative_bytes.extend_from_slice(name);
+            display.clear();
+            path_display::encode_bytes_into(&relative_bytes, &mut display);
             let matched = match_name(&display, &self.query);
+            let is_dir = entry.file_type() == FileType::Directory;
+            if matched.is_none() && !is_dir {
+                continue;
+            }
             let absolute = dir.absolute.join(OsStr::from_bytes(name));
+            let relative = OsString::from_vec(relative_bytes.clone());
             if let Some(rank) = matched
-                && let Some(entry) = stat_entry(&dir.fd, name, absolute, relative.clone())
+                && let Some(entry) = stat_entry(&dir.fd, name, absolute.clone(), relative.clone())
             {
                 let hit = SearchHit { entry, rank };
-                push_hit_locked(&self.hits, hit.clone());
+                push_hit_locked(&self.hits, &hit);
                 if let Some(sink) = &self.sink {
                     sink.push(hit);
                 }
             }
-            if entry.file_type() == FileType::Directory
-                && let Ok(fd) = sys::dir::open_dir_at(&dir.fd, Path::new(OsStr::from_bytes(name)))
-            {
-                children.push(SearchDir { fd, absolute: dir.absolute.join(OsStr::from_bytes(name)), relative });
+            if is_dir && let Ok(fd) = sys::dir::open_dir_at(&dir.fd, Path::new(OsStr::from_bytes(name))) {
+                children.push(SearchDir { fd, absolute, relative });
             }
         }
         children
@@ -553,17 +560,6 @@ pub fn search_tree(
     Ok(session.finish())
 }
 
-fn join_relative(parent: &OsStr, name: &[u8]) -> OsString {
-    if parent.is_empty() {
-        OsString::from_vec(name.to_vec())
-    } else {
-        let mut joined = parent.as_bytes().to_vec();
-        joined.push(b'/');
-        joined.extend_from_slice(name);
-        OsString::from_vec(joined)
-    }
-}
-
 fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString) -> Option<Entry> {
     let name_path = Path::new(OsStr::from_bytes(name));
     let stat = sys::stat::stat_at(dir, name_path).ok()?;
@@ -597,12 +593,7 @@ fn link_kind(dir: &OwnedFd, name: &[u8]) -> (SymlinkKind, EntryAccess) {
     match sys::stat::stat_at_following(dir, name_path) {
         Ok(target) => {
             let access = EntryAccess::from_probe(sys::stat::writable_at(dir, name_path));
-            let kind = match FileType::from_raw_mode(target.st_mode) {
-                FileType::Directory => SymlinkKind::Directory,
-                FileType::RegularFile => SymlinkKind::File,
-                _ => SymlinkKind::Other,
-            };
-            (kind, access)
+            (crate::fs::listing::symlink_kind_of(FileType::from_raw_mode(target.st_mode)), access)
         }
         Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
     }
@@ -622,10 +613,18 @@ fn push_hit(hits: &mut Vec<SearchHit>, hit: SearchHit) {
 }
 
 /// Push one hit into the session's shared vector.
-fn push_hit_locked(hits: &Mutex<Vec<SearchHit>>, hit: SearchHit) {
-    if let Ok(mut hits) = hits.lock() {
-        push_hit(&mut hits, hit);
+///
+/// The hit is cloned only when it can still be part of the best
+/// [`SEARCH_RESULT_LIMIT`] set, so a later worse hit costs no clone.
+fn push_hit_locked(hits: &Mutex<Vec<SearchHit>>, hit: &SearchHit) {
+    let Ok(mut hits) = hits.lock() else {
+        return;
+    };
+    if hits.len() >= SEARCH_RESULT_LIMIT && hits.last().is_some_and(|worst| compare_hits(hit, worst) != Ordering::Less)
+    {
+        return;
     }
+    push_hit(&mut hits, hit.clone());
 }
 
 #[cfg(test)]

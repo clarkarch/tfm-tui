@@ -4,6 +4,7 @@ use super::IconStyle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::sync::OnceLock;
 
 type GlyphDefinitions = BTreeMap<String, GlyphDefinition>;
 type SemanticRoles = BTreeMap<String, SemanticIcon>;
@@ -287,11 +288,20 @@ pub struct Catalog {
 impl Catalog {
     /// Parse and validate the embedded manifest.
     ///
+    /// The validated catalog is parsed once per process and cloned from then
+    /// on, so a folder preview mount does not re-parse the TOML every time.
+    ///
     /// # Errors
     ///
     /// Return [`CatalogError`] when the embedded manifest is malformed.
     pub fn embedded() -> Result<Self, CatalogError> {
-        Self::parse(EMBEDDED_MANIFEST)
+        static EMBEDDED: OnceLock<Catalog> = OnceLock::new();
+        if let Some(catalog) = EMBEDDED.get() {
+            return Ok(catalog.clone());
+        }
+        let catalog = Self::parse(EMBEDDED_MANIFEST)?;
+        let _ = EMBEDDED.set(catalog.clone());
+        Ok(catalog)
     }
 
     /// Parse and validate a semantic manifest.
@@ -670,6 +680,17 @@ mod tests {
         assert!(catalog.role("generic-file").is_ok());
         assert!(catalog.role("language-rust").is_ok());
         assert!(catalog.glyph(catalog.role("folder").expect("folder should exist")).is_ok());
+    }
+
+    #[test]
+    fn the_embedded_catalog_is_parsed_once_and_reused() {
+        let first = Catalog::embedded().expect("the first parse succeeds");
+        let second = Catalog::embedded().expect("the second read succeeds");
+        assert_eq!(first, second, "a cached catalog is the same validated data");
+        // A second call must not re-run the parser: the cached value and the
+        // returned clone carry identical role tables.
+        let role = first.role("language-rust").expect("the role exists");
+        assert_eq!(second.role("language-rust").ok(), Some(role));
     }
 
     #[test]

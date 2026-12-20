@@ -1,0 +1,88 @@
+//! Text and Markdown rendering helpers for the preview body.
+//!
+//! These build the fork widgets from preview content: the wrapped Markdown
+//! source with one code renderer per fence language, the wrap mapping, and the
+//! muted details line under the header. They hold no state.
+
+use opentui::prelude::App;
+use std::path::Path;
+
+pub(super) fn markdown_with_wrap(
+    app: &App,
+    text: &str,
+    wrap: crate::browser::geometry::WrapMode,
+) -> opentui::widget::Markdown {
+    use opentui::prelude::Widget;
+    let native = preview_wrap(wrap);
+    let mut markdown =
+        opentui::widget::Markdown::new(app).prose_wrap(native).table_options(opentui::widget::MarkdownTableOptions {
+            wrap: Some(native),
+            ..opentui::widget::MarkdownTableOptions::default()
+        });
+    for language in fence_languages(text) {
+        markdown = markdown.code_block_renderer(&language, move |block| {
+            Some(
+                opentui::widget::Code::new(block.app)
+                    .set_code(block.code)
+                    .filetype(block.language)
+                    .wrap(native)
+                    .focusable(false)
+                    .as_any(),
+            )
+        });
+    }
+    markdown.set_markdown(text.to_owned())
+}
+
+/// The distinct fence languages of one Markdown source, as filetypes.
+pub(super) fn fence_languages(text: &str) -> Vec<String> {
+    let mut languages: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("```").or_else(|| trimmed.strip_prefix("~~~")) else {
+            continue;
+        };
+        let Some(info) = rest.split_whitespace().next() else {
+            continue;
+        };
+        if let Some(language) = opentui::syntax::filetype_for_info_string(info)
+            && !languages.contains(&language)
+        {
+            languages.push(language);
+        }
+    }
+    languages
+}
+
+/// Map the configured wrap mode onto the fork's text wrap.
+pub(super) fn preview_wrap(mode: crate::browser::geometry::WrapMode) -> opentui::prelude::WrapMode {
+    match mode {
+        crate::browser::geometry::WrapMode::None => opentui::prelude::WrapMode::None,
+        crate::browser::geometry::WrapMode::Char => opentui::prelude::WrapMode::Char,
+        crate::browser::geometry::WrapMode::Word => opentui::prelude::WrapMode::Word,
+    }
+}
+
+/// One muted details line for the header.
+pub(super) fn details_text(
+    path: &Path,
+    folder: bool,
+    facts: Option<crate::preview::HeaderFacts>,
+    content: Option<&crate::preview::PreviewContent>,
+) -> String {
+    if folder {
+        let count = match content {
+            Some(crate::preview::PreviewContent::Folder(folder)) => folder.summary.total,
+            _ => 0,
+        };
+        return format!("Folder · {count} items");
+    }
+    let kind = crate::preview::kind_label(path, folder);
+    let size = facts.map_or_else(String::new, |facts| crate::text::human_size(facts.size));
+    let modified = facts.and_then(|facts| facts.modified).map_or_else(String::new, |modified| {
+        crate::shell::list::format_modified(Some(modified), std::time::SystemTime::now())
+    });
+    let parts: Vec<&str> =
+        [kind, size.as_str(), modified.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
+}

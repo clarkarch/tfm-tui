@@ -125,15 +125,14 @@ impl FolderPreview {
             return Vec::new();
         }
         let summary = self.summary;
-        let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
         let mut lines = vec![format!(
             "{} · {} · {}",
-            plural(summary.total, "item", "items"),
-            plural(summary.folders, "folder", "folders"),
-            plural(summary.files, "file", "files")
+            crate::text::plural(summary.total, "item"),
+            crate::text::plural(summary.folders, "folder"),
+            crate::text::plural(summary.files, "file")
         )];
         if summary.hidden > 0 {
-            lines.push(plural(summary.hidden, "hidden item", "hidden items"));
+            lines.push(crate::text::plural(summary.hidden, "hidden item"));
         }
         if summary.capped {
             lines.push(format!("Stopped at {} entries.", crate::preview::FOLDER_CAP));

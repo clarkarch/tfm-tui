@@ -220,6 +220,13 @@ impl EmbeddedTerminal {
         self.shell.set_program((!settings.shell().is_empty()).then_some(settings.shell()));
     }
 
+    /// Whether a shell process is live. Tests observe this; the runtime
+    /// reads the session phase directly.
+    #[cfg(test)]
+    pub(crate) const fn is_running(&self) -> bool {
+        self.session.phase().is_running()
+    }
+
     /// Whether the kept final screen belongs to an exited shell.
     pub(crate) const fn is_exited(&self) -> bool {
         matches!(self.session.phase(), Phase::Exited { .. })
