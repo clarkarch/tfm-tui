@@ -48,6 +48,7 @@ impl ShellState {
             preview_width: preview.width(),
             preview_wrap: preview.wrap(),
             preview_line_numbers: preview.line_numbers(),
+            preview_markdown_style: preview.markdown_style(),
             preview_info: preview.info(),
             preview_info_details: preview.info_details(),
             preview_divider: preview.divider(),

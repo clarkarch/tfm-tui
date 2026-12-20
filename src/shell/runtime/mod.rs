@@ -3579,6 +3579,50 @@ mod tests {
     }
 
     #[test]
+    fn a_markdown_style_change_remounts_the_cached_head_without_a_read() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("notes.md"), b"# Title\n\nBody\n").expect("the entry writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::FocusFirst);
+        open_preview(&app, &runtime);
+        assert_eq!(wait_preview_body(&app, &runtime, "markdown"), "markdown", "the rendered preview mounts");
+
+        let before = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned())
+        };
+
+        let effects = runtime
+            .borrow_mut()
+            .state
+            .apply_config_change(ConfigChange::PreviewMarkdownStyle(crate::config::preview::MarkdownStyle::Source));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_preview(&app);
+        let _ = app.render();
+        assert_eq!(runtime.borrow_mut().view.preview_mut().body_kind(), "text", "source mode mounts the text body");
+
+        let effects = runtime
+            .borrow_mut()
+            .state
+            .apply_config_change(ConfigChange::PreviewMarkdownStyle(crate::config::preview::MarkdownStyle::Rendered));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        runtime.borrow_mut().refresh_preview(&app);
+        let _ = app.render();
+        assert_eq!(runtime.borrow_mut().view.preview_mut().body_kind(), "markdown", "rendered mode comes back");
+
+        let after = {
+            let runtime = runtime.borrow();
+            (runtime.preview.generation(), runtime.preview.content_key().cloned())
+        };
+        assert_eq!(before, after, "the toggle never re-reads the file");
+    }
+
+    #[test]
     fn a_preview_settle_after_a_failed_thumbnail_repaints_instead_of_matching_a_stale_key() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

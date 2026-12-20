@@ -238,6 +238,7 @@ impl ShellRuntime {
             }
             ConfigChange::PreviewWrap(_)
             | ConfigChange::PreviewLineNumbers(_)
+            | ConfigChange::PreviewMarkdownStyle(_)
             | ConfigChange::PreviewInfo(_)
             | ConfigChange::PreviewInfoDetails(_)
             | ConfigChange::PreviewDivider(_)

@@ -22,13 +22,15 @@
 //!   so the pane never flashes empty.
 //! - A settle whose content key matches the mounted key changes nothing.
 //! - A theme change restyles the mounted text and never bumps the generation.
+//! - The Markdown style changes only the mounted widget, never the read, the
+//!   generation, or the content key.
 //! - A hidden preview resolves no target and arms no timer.
 //! - One worker reads at most one file at a time; a blocked read is settled by
 //!   its generation, not aborted.
 
 use super::{RuntimeEvent, ShellLayout, ShellRuntime, ThumbnailDecision};
 use crate::browser::Focus;
-use crate::config::preview::InfoMode;
+use crate::config::preview::{InfoMode, MarkdownStyle};
 use crate::fs::listing::{Entry, EntryAccess, EntryKind};
 use crate::fs::location::Location;
 use crate::preview::{ContentKey, FOLDER_CAP};
@@ -237,6 +239,9 @@ pub(super) fn config_changes(
     if state.preview_line_numbers() != config.preview.line_numbers() {
         changes.push(ConfigChange::PreviewLineNumbers(config.preview.line_numbers()));
     }
+    if state.preview_markdown_style() != config.preview.markdown_style() {
+        changes.push(ConfigChange::PreviewMarkdownStyle(config.preview.markdown_style()));
+    }
     if state.preview_info() != config.preview.info() {
         changes.push(ConfigChange::PreviewInfo(config.preview.info()));
     }
@@ -412,40 +417,16 @@ impl ShellRuntime {
     fn mount_preview_content(&mut self, app: &App, key: &ContentKey, content: &crate::preview::PreviewContent) {
         use crate::preview::PreviewContent;
         match content {
-            PreviewContent::Text { head } => {
-                let wrap = self.state.preview_wrap();
-                // Pad a short, complete body so the gutter and scrollbar run
-                // to the bottom of the viewport. A truncated head already
-                // overflows, and a wrapped line only makes the estimate taller,
-                // so padding by logical lines is the safe direction.
-                let rows = usize::from(self.preview_body_size().1);
-                let lines = head.text.split('\n').count();
-                let padding = if head.truncated { 0 } else { rows.saturating_sub(lines) };
-                let mut text = head.text.clone();
-                if padding > 0 {
-                    if !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&"\n".repeat(padding.saturating_sub(1)));
+            PreviewContent::Text { head } => self.mount_text_body(app, key, &head.text, head.truncated),
+            PreviewContent::Markdown { text, truncated } => match self.state.preview_markdown_style() {
+                MarkdownStyle::Rendered => {
+                    let markdown = markdown_with_wrap(app, text, self.state.preview_wrap());
+                    self.view.preview_mut().show_markdown(app, &markdown);
+                    self.preview.mounted = Some(Mounted::Markdown(key.clone()));
+                    self.view.preview_mut().reset_scroll();
                 }
-                let code = opentui::widget::Code::new(app)
-                    .set_code(text)
-                    .filetype(crate::preview::code_filetype(key.path()))
-                    .line_numbers(false)
-                    .wrap(preview_wrap(wrap));
-                let numbers = opentui::widget::LineNumbers::new(app, &code);
-                numbers.show_line_numbers(self.state.preview_line_numbers());
-                numbers.fg(crate::shell::theme_adapter::to_open_color(self.published_theme.text_faint));
-                self.view.preview_mut().show_text(app, &code, &numbers);
-                self.preview.mounted = Some(Mounted::Text(key.clone()));
-                self.view.preview_mut().reset_scroll();
-            }
-            PreviewContent::Markdown { text, .. } => {
-                let markdown = markdown_with_wrap(app, text, self.state.preview_wrap());
-                self.view.preview_mut().show_markdown(app, &markdown);
-                self.preview.mounted = Some(Mounted::Markdown(key.clone()));
-                self.view.preview_mut().reset_scroll();
-            }
+                MarkdownStyle::Source => self.mount_text_body(app, key, text, *truncated),
+            },
             PreviewContent::Folder(folder) => {
                 self.mount_folder(app, key, folder);
             }
@@ -458,6 +439,40 @@ impl ShellRuntime {
             PreviewContent::Empty => self.mount_preview_message_key(key, "Empty file"),
             PreviewContent::Unreadable { reason } => self.mount_preview_message_key(key, reason),
         }
+    }
+
+    /// Paint one text head with the gutter and the viewport padding.
+    ///
+    /// Both the plain-text body and Markdown source mode mount through here:
+    /// the source is the same capped head, highlighted by the Markdown grammar
+    /// through [`crate::preview::code_filetype`].
+    fn mount_text_body(&mut self, app: &App, key: &ContentKey, source: &str, truncated: bool) {
+        let wrap = self.state.preview_wrap();
+        // Pad a short, complete body so the gutter and scrollbar run
+        // to the bottom of the viewport. A truncated head already
+        // overflows, and a wrapped line only makes the estimate taller,
+        // so padding by logical lines is the safe direction.
+        let rows = usize::from(self.preview_body_size().1);
+        let lines = source.split('\n').count();
+        let padding = if truncated { 0 } else { rows.saturating_sub(lines) };
+        let mut text = source.to_owned();
+        if padding > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&"\n".repeat(padding.saturating_sub(1)));
+        }
+        let code = opentui::widget::Code::new(app)
+            .set_code(text)
+            .filetype(crate::preview::code_filetype(key.path()))
+            .line_numbers(false)
+            .wrap(preview_wrap(wrap));
+        let numbers = opentui::widget::LineNumbers::new(app, &code);
+        numbers.show_line_numbers(self.state.preview_line_numbers());
+        numbers.fg(crate::shell::theme_adapter::to_open_color(self.published_theme.text_faint));
+        self.view.preview_mut().show_text(app, &code, &numbers);
+        self.preview.mounted = Some(Mounted::Text(key.clone()));
+        self.view.preview_mut().reset_scroll();
     }
 
     /// Paint folder rows with the current style and entry icons.
@@ -615,14 +630,22 @@ impl ShellRuntime {
     }
 
     /// Repaint the header and the mounted body after a settings change.
+    ///
+    /// Folder rows and Markdown re-mount from the cached content, so a style
+    /// change never re-reads the file and never bumps the generation.
     pub(super) fn refresh_preview(&mut self, app: &App) {
         self.paint_preview_info();
         let wrap = self.state.preview_wrap();
         let numbers = self.state.preview_line_numbers();
         self.view.preview_mut().set_wrap(app, wrap);
         self.view.preview_mut().set_line_numbers(numbers);
-        if let Some((key, crate::preview::PreviewContent::Folder(folder))) = self.preview.content.clone() {
-            self.mount_folder(app, &key, &folder);
+        let Some((key, content)) = self.preview.content.clone() else {
+            return;
+        };
+        match &content {
+            crate::preview::PreviewContent::Folder(folder) => self.mount_folder(app, &key, folder),
+            crate::preview::PreviewContent::Markdown { .. } => self.mount_preview_content(app, &key, &content),
+            _ => {}
         }
     }
 

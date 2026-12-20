@@ -104,6 +104,7 @@ preview-width = 40                 # Preview pane width in cells, from 20 to 80.
 preview-enabled = false            # Start with the preview pane open. F3 toggles it any time.
 wrap = "none"                      # Wrap preview code and Markdown fences by character or word, or keep one line.
 line-numbers = false               # Show the line-number gutter beside code.
+markdown-style = "rendered"        # Show Markdown rendered, or as its source text.
 info = "none"                      # Show the name, the path, both, or no header at all.
 info-details = false               # Add a muted kind, size, and modified line under the header.
 divider = false                    # Draw a rule under the header. Ignored when the header is off.

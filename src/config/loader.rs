@@ -551,6 +551,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 preview.enabled.unwrap_or_default(),
                 preview.wrap.unwrap_or_default(),
                 preview.line_numbers.unwrap_or(false),
+                preview.markdown_style.unwrap_or_default(),
                 preview.info.unwrap_or_default(),
                 preview.info_details.unwrap_or_default(),
                 preview.divider.unwrap_or(false),
@@ -664,6 +665,7 @@ struct PreviewLoading {
     enabled: Option<bool>,
     wrap: Option<crate::browser::geometry::WrapMode>,
     line_numbers: Option<bool>,
+    markdown_style: Option<super::preview::MarkdownStyle>,
     info: Option<super::preview::InfoMode>,
     info_details: Option<bool>,
     divider: Option<bool>,
@@ -940,6 +942,7 @@ fn apply_preview(
             Ok(SettingValue::Wrap(mode)) => preview.wrap = Some(mode),
             Ok(SettingValue::InfoMode(mode)) => preview.info = Some(mode),
             Ok(SettingValue::FolderStyle(style)) => preview.folder_style = Some(style),
+            Ok(SettingValue::MarkdownStyle(style)) => preview.markdown_style = Some(style),
             Ok(SettingValue::TreeStyle(style)) => preview.tree_style = Some(style),
             Ok(_) => {}
             Err(error) => warnings.push(ConfigWarning::InvalidValue {

@@ -423,29 +423,28 @@ impl StatusBarSettings {
 
     /// Produce the next snapshot for one validated change, leaving other keys alone.
     #[must_use]
-    pub(crate) fn apply(self, change: &ConfigChange) -> Self {
-        let mut next = self;
+    pub(crate) fn apply(mut self, change: &ConfigChange) -> Self {
         match change {
-            ConfigChange::StatusBarEnabled(value) => next.enabled = *value,
-            ConfigChange::StatusBarAlign(value) => next.align = *value,
+            ConfigChange::StatusBarEnabled(value) => self.enabled = *value,
+            ConfigChange::StatusBarAlign(value) => self.align = *value,
             ConfigChange::StatusBarPadding(value) => {
-                next.padding = (*value).clamp(STATUS_PADDING_RANGE.0, STATUS_PADDING_RANGE.1);
+                self.padding = (*value).clamp(STATUS_PADDING_RANGE.0, STATUS_PADDING_RANGE.1);
             }
-            ConfigChange::StatusBarSurface(value) => next.surface = *value,
-            ConfigChange::StatusBarCount(value) => next.count = *value,
-            ConfigChange::StatusBarShowSize(value) => next.show_size = *value,
-            ConfigChange::StatusBarSizeFormat(value) => next.size_format = *value,
-            ConfigChange::StatusBarShowHidden(value) => next.show_hidden = *value,
-            ConfigChange::StatusBarShowBreakdown(value) => next.show_breakdown = *value,
-            ConfigChange::StatusBarShowSort(value) => next.show_sort = *value,
-            ConfigChange::StatusBarShowView(value) => next.show_view = *value,
-            ConfigChange::StatusBarClick(value) => next.click = *value,
-            ConfigChange::StatusBarPosition(value) => next.position = *value,
-            ConfigChange::StatusBarTransient(value) => next.transient = *value,
+            ConfigChange::StatusBarSurface(value) => self.surface = *value,
+            ConfigChange::StatusBarCount(value) => self.count = *value,
+            ConfigChange::StatusBarShowSize(value) => self.show_size = *value,
+            ConfigChange::StatusBarSizeFormat(value) => self.size_format = *value,
+            ConfigChange::StatusBarShowHidden(value) => self.show_hidden = *value,
+            ConfigChange::StatusBarShowBreakdown(value) => self.show_breakdown = *value,
+            ConfigChange::StatusBarShowSort(value) => self.show_sort = *value,
+            ConfigChange::StatusBarShowView(value) => self.show_view = *value,
+            ConfigChange::StatusBarClick(value) => self.click = *value,
+            ConfigChange::StatusBarPosition(value) => self.position = *value,
+            ConfigChange::StatusBarTransient(value) => self.transient = *value,
             ConfigChange::StatusBarTransientMs(value) => {
-                next.transient_ms = (*value).clamp(TRANSIENT_MS_RANGE.0, TRANSIENT_MS_RANGE.1);
+                self.transient_ms = (*value).clamp(TRANSIENT_MS_RANGE.0, TRANSIENT_MS_RANGE.1);
             }
-            ConfigChange::StatusBarTransientNavigation(value) => next.transient_navigation = *value,
+            ConfigChange::StatusBarTransientNavigation(value) => self.transient_navigation = *value,
             ConfigChange::ContextMenuDocument(_)
             | ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
@@ -482,6 +481,7 @@ impl StatusBarSettings {
             | ConfigChange::PreviewEnabled(_)
             | ConfigChange::PreviewWrap(_)
             | ConfigChange::PreviewLineNumbers(_)
+            | ConfigChange::PreviewMarkdownStyle(_)
             | ConfigChange::PreviewInfo(_)
             | ConfigChange::PreviewInfoDetails(_)
             | ConfigChange::PreviewDivider(_)
@@ -523,7 +523,7 @@ impl StatusBarSettings {
             | ConfigChange::TerminalOpenAtHome(_)
             | ConfigChange::TerminalShell(_) => {}
         }
-        next
+        self
     }
 
     /// Whether the bar is visible.

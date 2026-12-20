@@ -97,6 +97,46 @@ impl FolderStyle {
     }
 }
 
+/// How a Markdown preview is mounted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkdownStyle {
+    /// The rendered document.
+    #[default]
+    Rendered,
+    /// The same head as highlighted Markdown source.
+    Source,
+}
+
+impl MarkdownStyle {
+    /// Parse a Markdown style name.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "rendered" => Some(Self::Rendered),
+            "source" => Some(Self::Source),
+            _ => None,
+        }
+    }
+
+    /// The config name of this style.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rendered => "rendered",
+            Self::Source => "source",
+        }
+    }
+
+    /// The label shown in Settings.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rendered => "Rendered",
+            Self::Source => "Source",
+        }
+    }
+}
+
 /// The branch connector dialect of a folder tree preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreeStyle {
@@ -155,6 +195,7 @@ pub struct PreviewSettings {
     enabled: bool,
     wrap: WrapMode,
     line_numbers: bool,
+    markdown_style: MarkdownStyle,
     info: InfoMode,
     info_details: bool,
     divider: bool,
@@ -172,6 +213,7 @@ impl Default for PreviewSettings {
             enabled: false,
             wrap: WrapMode::None,
             line_numbers: false,
+            markdown_style: MarkdownStyle::Rendered,
             info: InfoMode::None,
             info_details: false,
             divider: false,
@@ -194,6 +236,7 @@ impl PreviewSettings {
         enabled: bool,
         wrap: WrapMode,
         line_numbers: bool,
+        markdown_style: MarkdownStyle,
         info: InfoMode,
         info_details: bool,
         divider: bool,
@@ -208,6 +251,7 @@ impl PreviewSettings {
             enabled,
             wrap,
             line_numbers,
+            markdown_style,
             info,
             info_details,
             divider,
@@ -241,6 +285,12 @@ impl PreviewSettings {
     #[must_use]
     pub const fn line_numbers(self) -> bool {
         self.line_numbers
+    }
+
+    /// How a Markdown preview is mounted.
+    #[must_use]
+    pub const fn markdown_style(self) -> MarkdownStyle {
+        self.markdown_style
     }
 
     /// What the header shows.
@@ -294,7 +344,9 @@ impl PreviewSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderStyle, InfoMode, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle};
+    use super::{
+        FolderStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle,
+    };
     use crate::browser::geometry::WrapMode;
 
     #[test]
@@ -305,6 +357,7 @@ mod tests {
         assert!(!settings.enabled(), "the preview starts closed");
         assert_eq!(settings.wrap(), WrapMode::None);
         assert!(!settings.line_numbers(), "the gutter starts off");
+        assert_eq!(settings.markdown_style(), MarkdownStyle::Rendered);
         assert_eq!(settings.info(), InfoMode::None);
         assert!(!settings.info_details());
         assert!(!settings.divider(), "the divider starts off");
@@ -333,6 +386,7 @@ mod tests {
             true,
             WrapMode::None,
             true,
+            MarkdownStyle::Rendered,
             InfoMode::None,
             true,
             true,
@@ -353,12 +407,17 @@ mod tests {
         for style in [FolderStyle::Tree, FolderStyle::List] {
             assert_eq!(FolderStyle::parse(style.as_str()), Some(style));
         }
+        for style in [MarkdownStyle::Rendered, MarkdownStyle::Source] {
+            assert_eq!(MarkdownStyle::parse(style.as_str()), Some(style), "as_str round-trips");
+            assert!(!style.label().is_empty(), "every Markdown style has a label");
+        }
         for style in [TreeStyle::Line, TreeStyle::Rounded, TreeStyle::Hybrid, TreeStyle::Ascii] {
             assert_eq!(TreeStyle::parse(style.as_str()), Some(style), "as_str round-trips");
             assert!(!style.label().is_empty(), "every tree style has a label");
         }
         assert_eq!(InfoMode::parse("nope"), None);
         assert_eq!(FolderStyle::parse("nope"), None);
+        assert_eq!(MarkdownStyle::parse("nope"), None);
         assert_eq!(TreeStyle::parse("nope"), None);
     }
 
@@ -368,6 +427,7 @@ mod tests {
             true,
             WrapMode::None,
             true,
+            MarkdownStyle::Rendered,
             InfoMode::Name,
             false,
             true,

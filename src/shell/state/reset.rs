@@ -45,6 +45,7 @@ impl ShellState {
         self.preview_width = defaults.preview.width();
         self.preview_wrap = defaults.preview.wrap();
         self.preview_line_numbers = defaults.preview.line_numbers();
+        self.preview_markdown_style = defaults.preview.markdown_style();
         self.preview_info = defaults.preview.info();
         self.preview_info_details = defaults.preview.info_details();
         self.preview_divider = defaults.preview.divider();
@@ -117,6 +118,7 @@ impl ShellState {
             ConfigChange::PreviewEnabled(self.preview_open),
             ConfigChange::PreviewWrap(self.preview_wrap),
             ConfigChange::PreviewLineNumbers(self.preview_line_numbers),
+            ConfigChange::PreviewMarkdownStyle(self.preview_markdown_style),
             ConfigChange::PreviewInfo(self.preview_info),
             ConfigChange::PreviewInfoDetails(self.preview_info_details),
             ConfigChange::PreviewDivider(self.preview_divider),

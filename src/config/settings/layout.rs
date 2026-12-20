@@ -135,6 +135,13 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::PreviewLineNumbers(!context.preview_line_numbers()),
             }),
+            SettingsRowId::PreviewMarkdownStyle => choice_adjustment(
+                self,
+                &[crate::config::preview::MarkdownStyle::Rendered, crate::config::preview::MarkdownStyle::Source],
+                context.preview_markdown_style(),
+                direction,
+                ConfigChange::PreviewMarkdownStyle,
+            ),
             SettingsRowId::PreviewInfo => choice_adjustment(
                 self,
                 &[

@@ -84,6 +84,8 @@ pub enum ConfigChange {
     PreviewWrap(crate::browser::geometry::WrapMode),
     /// Change whether the preview code gutter is shown.
     PreviewLineNumbers(bool),
+    /// Change how a Markdown preview is mounted.
+    PreviewMarkdownStyle(crate::config::preview::MarkdownStyle),
     /// Change what the preview header shows.
     PreviewInfo(crate::config::preview::InfoMode),
     /// Change whether the preview header details line is shown.
@@ -243,6 +245,7 @@ impl ConfigChange {
             Self::PreviewEnabled(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Enabled),
             Self::PreviewWrap(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Wrap),
             Self::PreviewLineNumbers(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::LineNumbers),
+            Self::PreviewMarkdownStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::MarkdownStyle),
             Self::PreviewInfo(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Info),
             Self::PreviewInfoDetails(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::InfoDetails),
             Self::PreviewDivider(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Divider),
@@ -341,6 +344,7 @@ impl ConfigChange {
             Self::PreviewInfo(value) => Some(value.as_str()),
             Self::PreviewFolderStyle(value) => Some(value.as_str()),
             Self::PreviewTreeStyle(value) => Some(value.as_str()),
+            Self::PreviewMarkdownStyle(value) => Some(value.as_str()),
             Self::PreviewWrap(value) => Some(value.as_str()),
             Self::ScrimStyle(value) => Some(value.as_str()),
             Self::ContextMenuDocument(_)
@@ -515,6 +519,7 @@ impl ConfigChange {
             | Self::PreviewInfo(_)
             | Self::PreviewFolderStyle(_)
             | Self::PreviewTreeStyle(_)
+            | Self::PreviewMarkdownStyle(_)
             | Self::PreviewWrap(_)
             | Self::ScrimStyle(_) => {
                 self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))

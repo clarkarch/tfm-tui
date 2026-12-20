@@ -171,6 +171,8 @@ settings_context! {
     preview_wrap: WrapMode,
     /// Whether the preview code gutter is shown.
     preview_line_numbers: bool,
+    /// How a Markdown preview is mounted.
+    preview_markdown_style: crate::config::preview::MarkdownStyle,
     /// What the preview header shows.
     preview_info: crate::config::preview::InfoMode,
     /// Whether the preview header details line is shown.
@@ -380,6 +382,12 @@ impl SettingsContext {
     #[must_use]
     pub(crate) const fn preview_folder_icons(&self) -> bool {
         self.preview_folder_icons
+    }
+
+    /// How a Markdown preview is mounted.
+    #[must_use]
+    pub(crate) const fn preview_markdown_style(&self) -> crate::config::preview::MarkdownStyle {
+        self.preview_markdown_style
     }
 
     /// Whether a bare printable key starts a search.
@@ -622,6 +630,7 @@ impl SettingsModel {
             | SettingsRowId::PreviewEnabled
             | SettingsRowId::PreviewWrap
             | SettingsRowId::PreviewLineNumbers
+            | SettingsRowId::PreviewMarkdownStyle
             | SettingsRowId::PreviewInfo
             | SettingsRowId::PreviewInfoDetails
             | SettingsRowId::PreviewDivider
@@ -950,6 +959,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -986,7 +996,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 173);
+        assert_eq!(rows.len(), 174);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1023,71 +1033,72 @@ mod tests {
         assert_eq!(rows[34].id, SettingsRowId::PreviewEnabled);
         assert_eq!(rows[35].id, SettingsRowId::PreviewWrap);
         assert_eq!(rows[36].id, SettingsRowId::PreviewLineNumbers);
-        assert_eq!(rows[37].id, SettingsRowId::PreviewInfo);
-        assert_eq!(rows[38].id, SettingsRowId::PreviewInfoDetails);
-        assert_eq!(rows[39].id, SettingsRowId::PreviewDivider);
-        assert_eq!(rows[40].id, SettingsRowId::PreviewFolderStyle);
-        assert_eq!(rows[41].id, SettingsRowId::PreviewFolderSummary);
-        assert_eq!(rows[42].id, SettingsRowId::PreviewTreeStyle);
-        assert_eq!(rows[43].id, SettingsRowId::PreviewTreeConnectorColor);
-        assert_eq!(rows[44].id, SettingsRowId::PreviewFolderIcons);
-        assert_eq!(rows[45].id, SettingsRowId::Terminal(TerminalKey::Height));
-        assert_eq!(rows[46].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
-        assert_eq!(rows[47].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
-        assert_eq!(rows[48].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
-        assert_eq!(rows[49].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
-        assert_eq!(rows[50].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
-        assert_eq!(rows[51].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
-        assert_eq!(rows[52].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[53].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[54].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[55].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[56].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[57].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[58].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[59].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[60].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[61].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[62].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[63].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[64].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[65].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[66].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[67].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[68].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[69].id, SettingsRowId::DragThresholdCells);
-        assert_eq!(rows[70].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[71].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[72].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[73].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[75].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[76].id, SettingsRowId::NotificationVerbosity);
-        assert_eq!(rows[77].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[78].id, SettingsRowId::NotificationPosition);
-        assert_eq!(rows[79].id, SettingsRowId::NotificationBarStyle);
-        assert_eq!(rows[80].id, SettingsRowId::NotificationShowIcons);
-        assert_eq!(rows[81].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[82].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[83].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[84].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[85].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[86].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[87].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[88].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[89].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[90].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[91].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[92].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[93].id, SettingsRowId::StreamedLoading);
-        assert_eq!(rows[94].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[95].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[96].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[97].id, SettingsRowId::IconCache);
-        assert_eq!(rows[98].id, SettingsRowId::ArchiveIndexCache);
-        assert_eq!(rows[99].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[100].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[171].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[172].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[37].id, SettingsRowId::PreviewMarkdownStyle);
+        assert_eq!(rows[38].id, SettingsRowId::PreviewInfo);
+        assert_eq!(rows[39].id, SettingsRowId::PreviewInfoDetails);
+        assert_eq!(rows[40].id, SettingsRowId::PreviewDivider);
+        assert_eq!(rows[41].id, SettingsRowId::PreviewFolderStyle);
+        assert_eq!(rows[42].id, SettingsRowId::PreviewFolderSummary);
+        assert_eq!(rows[43].id, SettingsRowId::PreviewTreeStyle);
+        assert_eq!(rows[44].id, SettingsRowId::PreviewTreeConnectorColor);
+        assert_eq!(rows[45].id, SettingsRowId::PreviewFolderIcons);
+        assert_eq!(rows[46].id, SettingsRowId::Terminal(TerminalKey::Height));
+        assert_eq!(rows[47].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
+        assert_eq!(rows[48].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
+        assert_eq!(rows[49].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
+        assert_eq!(rows[50].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
+        assert_eq!(rows[51].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
+        assert_eq!(rows[52].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
+        assert_eq!(rows[53].id, SettingsRowId::StatusEnabled);
+        assert_eq!(rows[54].id, SettingsRowId::StatusAlign);
+        assert_eq!(rows[55].id, SettingsRowId::StatusPadding);
+        assert_eq!(rows[56].id, SettingsRowId::StatusSurface);
+        assert_eq!(rows[57].id, SettingsRowId::StatusCount);
+        assert_eq!(rows[58].id, SettingsRowId::StatusShowSize);
+        assert_eq!(rows[59].id, SettingsRowId::StatusSizeFormat);
+        assert_eq!(rows[60].id, SettingsRowId::StatusShowHidden);
+        assert_eq!(rows[61].id, SettingsRowId::StatusShowBreakdown);
+        assert_eq!(rows[62].id, SettingsRowId::StatusShowSort);
+        assert_eq!(rows[63].id, SettingsRowId::StatusShowView);
+        assert_eq!(rows[64].id, SettingsRowId::StatusClick);
+        assert_eq!(rows[65].id, SettingsRowId::StatusPosition);
+        assert_eq!(rows[66].id, SettingsRowId::StatusTransient);
+        assert_eq!(rows[67].id, SettingsRowId::StatusTransientMs);
+        assert_eq!(rows[68].id, SettingsRowId::StatusTransientNavigation);
+        assert_eq!(rows[69].id, SettingsRowId::DoubleClickMs);
+        assert_eq!(rows[70].id, SettingsRowId::DragThresholdCells);
+        assert_eq!(rows[71].id, SettingsRowId::LoadingDelayMs);
+        assert_eq!(rows[72].id, SettingsRowId::WheelStep);
+        assert_eq!(rows[73].id, SettingsRowId::SmoothScrolling);
+        assert_eq!(rows[74].id, SettingsRowId::SmoothScrollMs);
+        assert_eq!(rows[76].id, SettingsRowId::NotificationDurationMs);
+        assert_eq!(rows[77].id, SettingsRowId::NotificationVerbosity);
+        assert_eq!(rows[78].id, SettingsRowId::NotificationDesktop);
+        assert_eq!(rows[79].id, SettingsRowId::NotificationPosition);
+        assert_eq!(rows[80].id, SettingsRowId::NotificationBarStyle);
+        assert_eq!(rows[81].id, SettingsRowId::NotificationShowIcons);
+        assert_eq!(rows[82].id, SettingsRowId::NotificationAnimation);
+        assert_eq!(rows[83].id, SettingsRowId::KeymapPreset);
+        assert_eq!(rows[84].id, SettingsRowId::ContextEnabled);
+        assert_eq!(rows[85].id, SettingsRowId::ContextShowIcons);
+        assert_eq!(rows[86].id, SettingsRowId::ContextShowShortcuts);
+        assert_eq!(rows[87].id, SettingsRowId::ContextLabelCounts);
+        assert_eq!(rows[88].id, SettingsRowId::ContextShowHeader);
+        assert_eq!(rows[89].id, SettingsRowId::ContextShowCustomizeRow);
+        assert_eq!(rows[90].id, SettingsRowId::ContextTypeAhead);
+        assert_eq!(rows[91].id, SettingsRowId::ContextAnimateReorder);
+        assert_eq!(rows[92].id, SettingsRowId::ContextReorderMs);
+        assert_eq!(rows[93].id, SettingsRowId::WindowedRendering);
+        assert_eq!(rows[94].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[95].id, SettingsRowId::Thumbnails);
+        assert_eq!(rows[96].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[97].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[98].id, SettingsRowId::IconCache);
+        assert_eq!(rows[99].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[100].id, SettingsRowId::DebugOverlay);
+        assert!(matches!(rows[101].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[172].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[173].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 72);
@@ -1363,6 +1374,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -1416,6 +1428,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -1477,6 +1490,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -1585,6 +1599,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -1671,6 +1686,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -2089,6 +2105,7 @@ mod tests {
             false,
             WrapMode::None,
             true,
+            crate::config::preview::MarkdownStyle::Rendered,
             crate::config::preview::InfoMode::Name,
             false,
             true,
@@ -2150,7 +2167,17 @@ mod tests {
             .expect("the tree style cycles back");
         assert_eq!(adjustment.change, ConfigChange::PreviewTreeStyle(crate::config::preview::TreeStyle::Ascii));
 
+        let adjustment = model
+            .adjust(SettingsRowId::PreviewMarkdownStyle, SettingDirection::Next, &base)
+            .expect("the Markdown style cycles");
+        assert_eq!(
+            adjustment.change,
+            ConfigChange::PreviewMarkdownStyle(crate::config::preview::MarkdownStyle::Source)
+        );
+
         let rows = model.rows("", &base, Some(super::SettingsCategory::Preview));
+        let markdown = rows.iter().find(|row| row.id == SettingsRowId::PreviewMarkdownStyle).expect("the row shows");
+        assert_eq!(markdown.value, "Rendered");
         let summary = rows.iter().find(|row| row.id == SettingsRowId::PreviewFolderSummary).expect("the row shows");
         assert_eq!(summary.value, "Off");
         let tree = rows.iter().find(|row| row.id == SettingsRowId::PreviewTreeStyle).expect("the row shows");

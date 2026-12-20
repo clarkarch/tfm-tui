@@ -548,6 +548,7 @@ pub(crate) struct ShellState {
     preview_width: u16,
     preview_wrap: crate::browser::geometry::WrapMode,
     preview_line_numbers: bool,
+    preview_markdown_style: crate::config::preview::MarkdownStyle,
     preview_info: crate::config::preview::InfoMode,
     preview_info_details: bool,
     preview_divider: bool,

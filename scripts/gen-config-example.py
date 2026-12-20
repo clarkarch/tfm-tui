@@ -47,8 +47,10 @@ for m in re.finditer(r'\((\w+), "([^"]*)", "([^"]*)", "([^"]*)", "([^"]*)", &\[(
     actions.append((m.group(3), re.findall(r'"([^"]*)"', m.group(6)), m.group(5)))
 
 assets = open('src/theme/assets.rs').read()
-start = assets.index('slug: "tokyonight"')
-dark = assets[start:assets.index('light: ResolvedTheme {', start)]
+# The Tokyo Night dark preset reuses DEFAULT_THEME, so read that constant:
+# slicing the BUILT_INS entry would stop at the `dark: DEFAULT_THEME,` line.
+start = assets.index('const DEFAULT_THEME: ResolvedTheme = ResolvedTheme {')
+dark = assets[start:assets.index('\n};', start)]
 
 
 def rgb(fieldname):

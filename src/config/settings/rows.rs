@@ -88,6 +88,7 @@ impl SettingsModel {
                 PreviewKey::Enabled => SettingsRowId::PreviewEnabled,
                 PreviewKey::Wrap => SettingsRowId::PreviewWrap,
                 PreviewKey::LineNumbers => SettingsRowId::PreviewLineNumbers,
+                PreviewKey::MarkdownStyle => SettingsRowId::PreviewMarkdownStyle,
                 PreviewKey::Info => SettingsRowId::PreviewInfo,
                 PreviewKey::InfoDetails => SettingsRowId::PreviewInfoDetails,
                 PreviewKey::Divider => SettingsRowId::PreviewDivider,
@@ -201,6 +202,7 @@ impl SettingsModel {
             SettingsRowId::PreviewEnabled => on_off(context.preview_enabled()),
             SettingsRowId::PreviewWrap => context.preview_wrap().label().to_owned(),
             SettingsRowId::PreviewLineNumbers => on_off(context.preview_line_numbers()),
+            SettingsRowId::PreviewMarkdownStyle => context.preview_markdown_style().label().to_owned(),
             SettingsRowId::PreviewInfo => context.preview_info().label().to_owned(),
             SettingsRowId::PreviewInfoDetails => on_off(context.preview_info_details()),
             SettingsRowId::PreviewDivider => on_off(context.preview_divider()),
@@ -353,6 +355,8 @@ pub(crate) enum SettingsRowId {
     PreviewWrap,
     /// Whether the preview code gutter is shown.
     PreviewLineNumbers,
+    /// How a Markdown preview is mounted.
+    PreviewMarkdownStyle,
     /// What the preview header shows.
     PreviewInfo,
     /// Whether the preview header details line is shown.

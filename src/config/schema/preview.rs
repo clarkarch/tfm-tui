@@ -2,7 +2,7 @@
 
 use super::{ConfigKey, SettingGate, SettingKind, SettingSpec, SettingValue, SettingsCategory, ValidationError};
 use crate::browser::geometry::WrapMode;
-use crate::config::{FolderStyle, InfoMode, PREVIEW_WIDTH_RANGE, TreeStyle};
+use crate::config::{FolderStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_RANGE, TreeStyle};
 use toml::Value;
 
 /// One preview pane setting.
@@ -16,6 +16,8 @@ pub enum PreviewKey {
     Wrap,
     /// Whether the code gutter is shown.
     LineNumbers,
+    /// How a Markdown preview is mounted.
+    MarkdownStyle,
     /// What the header shows.
     Info,
     /// Whether the muted details line is shown.
@@ -85,6 +87,20 @@ pub(super) const LINE_NUMBERS_SPEC: SettingSpec = SettingSpec {
     category: SettingsCategory::Preview,
     default_text: "false",
     help: "Show the line-number gutter beside code.",
+    tradeoff: None,
+    presentation: super::SettingsPresentation::Choice,
+    gate: None,
+};
+
+pub(super) const MARKDOWN_STYLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Preview(PreviewKey::MarkdownStyle),
+    section: "preview",
+    toml_key: "markdown-style",
+    kind: SettingKind::MarkdownStyle,
+    label: "Markdown style",
+    category: SettingsCategory::Preview,
+    default_text: "rendered",
+    help: "Show Markdown rendered, or as its source text.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
     gate: None,
@@ -235,6 +251,14 @@ pub(super) fn validate(key: PreviewKey, value: &Value) -> Result<SettingValue, V
             };
             FolderStyle::parse(text).map(SettingValue::FolderStyle).ok_or_else(ValidationError::preview_folder_style)
         }
+        PreviewKey::MarkdownStyle => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::preview_markdown_style());
+            };
+            MarkdownStyle::parse(text)
+                .map(SettingValue::MarkdownStyle)
+                .ok_or_else(ValidationError::preview_markdown_style)
+        }
     }
 }
 
@@ -261,6 +285,10 @@ impl ValidationError {
 
     fn preview_folder_style() -> Self {
         Self { expected: "one of tree, list", fallback: "'tree'" }
+    }
+
+    fn preview_markdown_style() -> Self {
+        Self { expected: "one of rendered, source", fallback: "'rendered'" }
     }
 
     fn preview_tree_style() -> Self {
