@@ -236,8 +236,64 @@ pub(super) fn run_disk_job(job: DiskJob, sink: &DiskSink) {
             if live_mode.load(Ordering::Relaxed) != mode_byte(CacheMode::Disk) {
                 return;
             }
-            let wrote = tier.write_coverage_guarded(&key, &coverage, || !clear.is_cancelled()).is_ok();
+            // The guard runs under the disk gate, so record its verdict: a
+            // persist it rejects wrote nothing and must not report a write.
+            let accepted = AtomicBool::new(false);
+            let wrote = tier
+                .write_coverage_guarded(&key, &coverage, || {
+                    let keep = !clear.is_cancelled();
+                    accepted.store(keep, Ordering::Relaxed);
+                    keep
+                })
+                .is_ok()
+                && accepted.load(Ordering::Relaxed);
             (sink)(DiskResult::Persist { wrote });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiskJob, DiskResult, DiskSink, RasterToken, run_disk_job};
+    use crate::cache::CacheMode;
+    use crate::icons::disk::IconDiskTier;
+    use crate::icons::raster::{Coverage, PixelBox};
+    use crate::icons::state::RasterKey;
+    use crate::icons::{FileCategory, IconRecipe};
+    use std::sync::atomic::AtomicU8;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_guard_rejected_persist_reports_no_write() {
+        let root = std::env::temp_dir().join(format!("tfm-icon-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = Arc::new(IconDiskTier::open(root.clone()).expect("the tier opens"));
+        let recipe = IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Code };
+        let key = RasterKey::new(&recipe, PixelBox::new(8, 8).expect("the box is valid"), "font-1", 2);
+        let coverage = Coverage::from_alpha(8, 8, vec![9_u8; 64]).expect("the coverage is valid");
+        let clear = RasterToken::new();
+        clear.cancel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = Arc::clone(&seen);
+        let sink: DiskSink = Arc::new(move |result| sink_seen.lock().expect("the sink locks").push(result));
+
+        run_disk_job(
+            DiskJob::Persist {
+                key,
+                coverage,
+                tier: Arc::clone(&tier),
+                live_mode: Arc::new(AtomicU8::new(super::mode_byte(CacheMode::Disk))),
+                clear,
+            },
+            &sink,
+        );
+
+        let seen = seen.lock().expect("the results lock");
+        assert!(
+            matches!(seen.as_slice(), [DiskResult::Persist { wrote: false }]),
+            "a guard-rejected persist is not a write"
+        );
+        assert_eq!(std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

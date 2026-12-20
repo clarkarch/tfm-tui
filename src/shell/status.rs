@@ -38,7 +38,6 @@ use crate::text::{format_size, plural};
 use opentui::prelude::App;
 
 /// Which job the live progress line reports.
-#[allow(dead_code, reason = "the progress wiring that constructs these stages lands in a later stage")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProgressStage {
     /// Reading one directory; the count of entries read so far.
@@ -221,13 +220,9 @@ impl StatusModel {
     /// The bar settings decide which messages are timed at all.
     pub(crate) fn transition(&mut self, event: StatusEvent, settings: StatusBarSettings) -> Vec<StatusEffect> {
         match event {
-            StatusEvent::SummaryChanged => {
-                if matches!(self.content, StatusContent::Transient { .. }) {
-                    Vec::new()
-                } else {
-                    vec![]
-                }
-            }
+            // The summary is read from the live listing at paint time, and a
+            // transient keeps priority, so a summary change needs no effect.
+            StatusEvent::SummaryChanged => Vec::new(),
             StatusEvent::TransientShown(message) => {
                 if self.is_progress() && matches!(message, StatusMessage::Navigation { .. }) {
                     self.generation = self.generation.saturating_add(1);

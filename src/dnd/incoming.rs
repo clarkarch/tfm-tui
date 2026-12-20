@@ -20,9 +20,11 @@
 //! ## Invariants
 //!
 //! - [`Incoming::transition`] is the only mutator; every field stays private.
-//! - One drop at a time: `Enter` is the hover entry and is answered with agree
-//!   or reject every time, including while live, so the terminal keeps showing
-//!   the drop as accepted. Only `Landed` (`t=M`) requests the data.
+//! - One drop at a time: `Enter` is the hover entry. While the drag only
+//!   hovers it is answered with agree or reject, so the terminal keeps showing
+//!   the drop as accepted; once the drop has landed (`Receiving` or
+//!   `Fetching`) a repeated enter changes nothing. Only `Landed` (`t=M`)
+//!   requests the data.
 //! - A refusal for a missing `text/uri-list` writes the reject frame.
 //! - A chunk is matched to the receiving index; another index is ignored, and a
 //!   keyless `Continue` is accepted there too.
@@ -318,6 +320,7 @@ impl Incoming {
         }
         let mut effects = vec![Effect::Write(protocol::cancel_drop()), Effect::Cancel];
         effects.extend(self.drain_fetch());
+        self.state = State::Idle;
         effects.push(Effect::ReportToast(report_text(errno, description)));
         effects
     }
@@ -348,8 +351,13 @@ impl Incoming {
     }
 
     /// Abort the fetch silently and pass its releases on.
+    ///
+    /// Only a `Fetching` drop owns a fetch; every other phase is left alone.
     fn drain_fetch(&mut self) -> Vec<Effect> {
-        let State::Fetching { mut fetch } = std::mem::take(&mut self.state) else {
+        if !self.is_fetching() {
+            return Vec::new();
+        }
+        let State::Fetching { mut fetch } = std::mem::replace(&mut self.state, State::Idle) else {
             return Vec::new();
         };
         fetch
@@ -671,6 +679,23 @@ mod tests {
         assert_eq!(
             effects,
             vec![write(CANCEL), Effect::Cancel, Effect::ReportToast("the remote drop failed: EPERM".to_owned()),]
+        );
+        assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn a_report_mid_fetch_aborts_it_and_releases_the_handle() {
+        let mut machine = Incoming::new();
+        fetching(&mut machine);
+        let effects = machine.transition(Event::Report { errno: "EPERM".to_owned(), description: String::new() });
+        assert_eq!(
+            effects,
+            vec![
+                write(CANCEL),
+                Effect::Cancel,
+                Effect::Fetch(remote::Effect::ReleaseHandle(9)),
+                Effect::ReportToast("Drop failed: EPERM".to_owned()),
+            ]
         );
         assert!(!machine.is_live());
     }

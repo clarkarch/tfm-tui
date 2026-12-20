@@ -153,7 +153,7 @@ impl ShellRuntime {
         );
         if let Some(batch) = self.batches.get_mut(&batch_id) {
             batch.tag = BatchTag::extracted(Vec::new());
-            batch.extract = Some(ExtractBatch { destination, sources: Vec::new(), members: 0, skipped: 0 });
+            batch.extract = Some(ExtractBatch { destination, sources: Vec::new(), skipped: 0 });
         }
     }
 
@@ -207,7 +207,7 @@ impl ShellRuntime {
         self.last_archive_format = format;
         let root = write::common_parent(&sources);
         let name = write::output_name_for(&sources, &root, format);
-        let output = super::notify_ops::unique_path(&root.join(name), "archive");
+        let output = super::notify_ops::unique_path(&root.join(name));
         let job = CompressJob { id: OpId::new(0), sources, root, format, output: output.clone() };
         let batch_id = self.next_batch;
         self.start_job_batch(

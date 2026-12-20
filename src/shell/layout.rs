@@ -524,7 +524,7 @@ pub(crate) fn top_bar_layout(bar_width: u16, crumb_widths: &[u16]) -> TopBarLayo
     }
 
     // When every older crumb fits, keep them all with no ellipsis.
-    let older_total: u16 = older.iter().copied().sum();
+    let older_total: u16 = older.iter().copied().fold(0, u16::saturating_add);
     let needed_all = older_total
         .saturating_add(CRUMB_SEPARATOR_WIDTH.saturating_mul(u16::try_from(older.len()).unwrap_or(u16::MAX)));
     if needed_all <= remaining {

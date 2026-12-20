@@ -88,7 +88,6 @@ impl Rows {
         let match_fg = paint.match_fg;
         let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &ranges, muted, context.now);
         let signature = cell_plan.match_ranges.clone();
-        let _ = cell_plan.icon;
         let thumb_cells = self.geometry.thumb_cells();
         let priority = if self.visible_rows.contains(&self.geometry.row_of(index)) {
             ThumbnailPriority::Window

@@ -302,7 +302,7 @@ fn project_archive(
         };
         entries.push(FolderEntry { name, kind });
     }
-    entries.sort_by(compare);
+    sort_entries(&mut entries);
     (entries, capped)
 }
 
@@ -354,7 +354,7 @@ fn scan(
         };
         entries.push(FolderEntry { name, kind });
     }
-    entries.sort_by(compare);
+    sort_entries(&mut entries);
     Ok((entries, capped))
 }
 
@@ -386,10 +386,33 @@ fn count_entry(summary: &mut FolderSummary, name: &str, folder: bool) {
 }
 
 /// Folders first, then by case-insensitive name, then by exact name.
-fn compare(left: &FolderEntry, right: &FolderEntry) -> std::cmp::Ordering {
-    right
-        .is_folder()
-        .cmp(&left.is_folder())
-        .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-        .then_with(|| left.name.cmp(&right.name))
+///
+/// The cached-key sort lowercases each name once per entry instead of twice
+/// per comparison.
+fn sort_entries(entries: &mut [FolderEntry]) {
+    entries.sort_by_cached_key(|entry| (!entry.is_folder(), entry.name.to_lowercase(), entry.name.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FolderEntry, FolderEntryKind, sort_entries};
+
+    fn entry(name: &str, folder: bool) -> FolderEntry {
+        let kind = if folder {
+            FolderEntryKind::Folder { children: Vec::new(), capped: false }
+        } else {
+            FolderEntryKind::File
+        };
+        FolderEntry { name: name.to_owned(), kind }
+    }
+
+    #[test]
+    fn entries_sort_folders_first_then_case_insensitively() {
+        let mut entries = vec![entry("beta", false), entry("Alpha", true), entry("alpha", false), entry("Gamma", true)];
+
+        sort_entries(&mut entries);
+
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Gamma", "alpha", "beta"]);
+    }
 }

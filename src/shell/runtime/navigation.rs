@@ -641,39 +641,40 @@ impl ShellRuntime {
     }
 
     fn navigate_with(&mut self, app: &App, location: Location, selected: Option<PathBuf>, focus: FreshFocus) {
-        // The visible row will unmount, so typing must go to the model until
-        // the listing decides whether the edited path is mounted again.
-        self.view.focus_adapter().set_inline_focused(false);
-        for effect in self.state.transition(ShellEvent::CloseToolbar) {
-            self.apply_effect(app, effect);
-        }
+        self.prepare_navigation(app);
         self.active_pane_mut()
             .tabs
             .history_mut()
             .transition(HistoryEvent::Visit { location: location.clone(), selected: selected.clone() });
-        self.active_pane_mut().grid.reset_scroll();
-        self.active_pane_mut().list.reset_scroll();
-        self.active_pane_mut().click_state = super::ClickState::None;
+        let changed = location != *self.active_pane_mut().tabs.browser().location();
+        let target = super::files::location_name(&location);
         let event = match focus {
             FreshFocus::Entry => BrowserEvent::Navigate { location, selected },
             FreshFocus::None => BrowserEvent::NavigateUnfocused { location },
         };
-        let target = match &event {
-            BrowserEvent::Navigate { location, .. } | BrowserEvent::NavigateUnfocused { location } => {
-                super::files::location_name(location)
-            }
-            _ => String::new(),
-        };
-        let changed = match &event {
-            BrowserEvent::Navigate { location, .. } | BrowserEvent::NavigateUnfocused { location } => {
-                location != self.active_pane_mut().tabs.browser().location()
-            }
-            _ => false,
-        };
+        self.announce_navigation(app, target, changed);
+        self.apply_browser_event(app, event);
+    }
+
+    /// Reset the views for a navigation that leaves the current listing.
+    ///
+    /// The visible row will unmount, so typing must go to the model until the
+    /// listing decides whether the edited path is mounted again.
+    fn prepare_navigation(&mut self, app: &App) {
+        self.view.focus_adapter().set_inline_focused(false);
+        for effect in self.state.transition(ShellEvent::CloseToolbar) {
+            self.apply_effect(app, effect);
+        }
+        self.active_pane_mut().grid.reset_scroll();
+        self.active_pane_mut().list.reset_scroll();
+        self.active_pane_mut().click_state = super::ClickState::None;
+    }
+
+    /// Announce a navigation that actually leaves the current location.
+    fn announce_navigation(&mut self, app: &App, target: String, changed: bool) {
         if changed {
             super::dispatch::status::show_navigation_transient(self, app, target);
         }
-        self.apply_browser_event(app, event);
     }
 
     /// Replay history without recording a new visit.
@@ -684,22 +685,10 @@ impl ShellRuntime {
         else {
             return;
         };
-        self.view.focus_adapter().set_inline_focused(false);
-        for effect in self.state.transition(ShellEvent::CloseToolbar) {
-            self.apply_effect(app, effect);
-        }
-        self.active_pane_mut().grid.reset_scroll();
-        self.active_pane_mut().list.reset_scroll();
-        self.active_pane_mut().click_state = super::ClickState::None;
-        let Some((target, changed)) = Some((
-            super::files::location_name(&location),
-            location != *self.active_pane_mut().tabs.browser().location(),
-        )) else {
-            return;
-        };
-        if changed {
-            super::dispatch::status::show_navigation_transient(self, app, target);
-        }
+        self.prepare_navigation(app);
+        let changed = location != *self.active_pane_mut().tabs.browser().location();
+        let target = super::files::location_name(&location);
+        self.announce_navigation(app, target, changed);
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
     }
 }

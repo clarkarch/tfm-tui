@@ -20,6 +20,8 @@ pub(super) enum Json {
     Bool(bool),
     /// A number, kept as `f64`; the session only stores integers.
     Number(f64),
+    /// An exact count the writer produced, so it round-trips without an `f64`.
+    Integer(usize),
     /// A string.
     String(String),
     /// An array.
@@ -31,6 +33,9 @@ pub(super) enum Json {
 impl Json {
     /// Parse one complete JSON document.
     pub(super) fn parse(text: &str) -> Option<Self> {
+        // A UTF-8 BOM is legal at the start of a text file but not a JSON
+        // value, so it is skipped instead of failing the whole document.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut parser = Parser { text: text.as_bytes(), pos: 0, depth: 0 };
         let value = parser.value()?;
         parser.whitespace();
@@ -70,7 +75,10 @@ impl Json {
     )]
     pub(super) fn as_usize(&self) -> Option<usize> {
         match self {
-            Self::Number(number) if number.is_finite() && *number >= 0.0 => usize::try_from(number.trunc() as u64).ok(),
+            Self::Integer(value) => Some(*value),
+            Self::Number(number) if number.is_finite() && *number >= 0.0 && number.fract() == 0.0 => {
+                usize::try_from(number.trunc() as u64).ok()
+            }
             _ => None,
         }
     }
@@ -96,6 +104,7 @@ impl Json {
             Self::Bool(true) => out.push_str("true"),
             Self::Bool(false) => out.push_str("false"),
             Self::Number(number) => out.push_str(&number.to_string()),
+            Self::Integer(value) => out.push_str(&value.to_string()),
             Self::String(text) => write_string(text, out),
             Self::Array(items) => {
                 out.push('[');
@@ -280,6 +289,8 @@ impl Parser<'_> {
                     b'u' => out.push(self.unicode_escape()?),
                     _ => return None,
                 },
+                // A raw control byte is not legal JSON text; it must be escaped.
+                control if control < 0x20 => return None,
                 ascii if ascii < 0x80 => out.push(char::from(ascii)),
                 _ => {
                     // A multi-byte UTF-8 sequence: rewind and copy the whole
@@ -353,6 +364,22 @@ mod tests {
         let value = Json::parse(r#"{"p":"/tmp/\u00e9/日本","q":"a\nb"}"#).expect("valid json");
         assert_eq!(value.get("p").and_then(Json::as_str), Some("/tmp/é/日本"));
         assert_eq!(value.get("q").and_then(Json::as_str), Some("a\nb"));
+    }
+
+    #[test]
+    fn a_raw_control_byte_in_a_string_is_refused() {
+        assert!(Json::parse("{\"a\":\"line\nbreak\"}").is_none(), "a raw newline is not JSON text");
+        assert_eq!(
+            Json::parse("{\"a\":\"line\\nbreak\"}").and_then(|value| value.get("a").cloned()),
+            Some(Json::String("line\nbreak".to_owned())),
+            "the escaped form is the legal one"
+        );
+    }
+
+    #[test]
+    fn a_fractional_number_is_not_an_index() {
+        assert_eq!(Json::parse("3.5").and_then(|value| value.as_usize()), None);
+        assert_eq!(Json::parse("3.0").and_then(|value| value.as_usize()), Some(3));
     }
 
     #[test]

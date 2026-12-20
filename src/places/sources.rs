@@ -120,7 +120,11 @@ pub fn load(environment: &PlacesEnvironment) -> PlacesData {
     let user_dirs = read_user_dirs(environment.config_home(), environment.home());
     let bookmarks = read_bookmarks(environment.config_home());
     let trash_dir = trash_files_dir(environment.data_home());
-    let trash = if trash_dir.is_dir() { TrashPlace::Present(trash_dir) } else { TrashPlace::Absent };
+    let trash = if sys::stat::stat(&trash_dir).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
+        TrashPlace::Present(trash_dir)
+    } else {
+        TrashPlace::Absent
+    };
     PlacesData::new(home, user_dirs, bookmarks, trash)
 }
 
@@ -315,6 +319,17 @@ mod tests {
             }
         }
         uri
+    }
+
+    #[test]
+    fn the_trash_place_is_present_only_when_its_files_directory_exists() {
+        let tree = TempTree::new();
+        let environment = PlacesEnvironment::new(tree.home.clone(), tree.config.clone());
+        let trash = environment.data_home().join("Trash").join("files");
+        fs::create_dir_all(&trash).expect("the trash tree");
+        assert_eq!(load(&environment).trash(), &crate::places::model::TrashPlace::Present(trash.clone()));
+        fs::remove_dir_all(&trash).expect("the trash leaves");
+        assert_eq!(load(&environment).trash(), &crate::places::model::TrashPlace::Absent);
     }
 
     #[test]

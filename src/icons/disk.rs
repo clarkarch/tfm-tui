@@ -109,13 +109,16 @@ impl IconDiskTier {
         coverage: &Coverage,
         keep: impl FnOnce() -> bool,
     ) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(HEADER.saturating_add(coverage.alpha().len()));
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&DISK_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&coverage.width().to_le_bytes());
-        bytes.extend_from_slice(&coverage.height().to_le_bytes());
-        bytes.extend_from_slice(coverage.alpha());
-        self.store.write_guarded(key.disk_hash(), &bytes, keep)
+        use std::io::Write as _;
+        // The header is built in one stack array and written beside the borrowed
+        // alpha run, so a persist never copies the coverage into a second buffer.
+        let mut header = [0_u8; HEADER];
+        let mut rest = header.as_mut_slice();
+        rest.write_all(MAGIC)?;
+        rest.write_all(&DISK_VERSION.to_le_bytes())?;
+        rest.write_all(&coverage.width().to_le_bytes())?;
+        rest.write_all(&coverage.height().to_le_bytes())?;
+        self.store.write_guarded_parts(key.disk_hash(), &[&header, coverage.alpha()], keep)
     }
 
     /// Remove every icon entry and abandoned temp file from the open tier.
@@ -265,6 +268,9 @@ mod tests {
         let tier = tier(&root);
         let stale = tier.root().join("stale.1.2.tmp");
         std::fs::write(&stale, b"half").expect("the temp writes");
+        let file = std::fs::OpenOptions::new().write(true).open(&stale).expect("the temp opens");
+        let old = std::time::SystemTime::now().checked_sub(Duration::from_secs(3600)).expect("an old time");
+        file.set_times(std::fs::FileTimes::new().set_modified(old)).expect("the old time writes");
         tier.prune();
         assert!(!stale.exists());
     }

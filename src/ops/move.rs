@@ -65,7 +65,7 @@ pub(super) fn run(
     if stat::is_dir(&metadata) {
         refuse_descendant(&job.from, &job.to)?;
     }
-    let transfer = decide(&job.from, &job.to)?;
+    let transfer = decide(metadata.st_dev, &job.to)?;
     run_with(sink, devices, controls, job, transfer)
 }
 
@@ -82,8 +82,9 @@ pub(super) fn run_with(
     }
 }
 
-fn decide(from: &Path, to: &Path) -> Result<Transfer, Fault> {
-    let from_dev = stat::lstat(from)?.st_dev;
+/// Picks the transfer from the source device (already statted by the caller)
+/// and the destination device.
+fn decide(from_dev: u64, to: &Path) -> Result<Transfer, Fault> {
     let to_dev = match stat::lstat(to) {
         Ok(metadata) => metadata.st_dev,
         Err(Errno::NOENT) => {
@@ -160,7 +161,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
 
 /// Renames with `RENAME_NOREPLACE`, never replacing when the kernel rejects
 /// the flag.
-fn rename_noreplace(
+pub(super) fn rename_noreplace(
     from_parent: &rustix::fd::OwnedFd,
     from: &Path,
     to_parent: &rustix::fd::OwnedFd,

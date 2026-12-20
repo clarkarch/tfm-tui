@@ -768,8 +768,8 @@ pub fn catalog_role(role: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        BuiltinCommand, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, ExpandTarget, MenuCommand,
-        MenuEntry, MenuSurface, expand_argv, expand_shell, tokenize,
+        BuiltinCommand, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, ExpandTarget,
+        MAX_SURFACE_ENTRIES, MenuCommand, MenuEntry, MenuSurface, expand_argv, expand_shell, tokenize,
     };
     use std::ffi::OsString;
     use toml::Value;
@@ -846,6 +846,22 @@ mod tests {
             .filter(|entry| entry.command() == Some(MenuCommand::Builtin(BuiltinCommand::Copy)))
             .count();
         assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn the_layout_cap_counts_accepted_rows_not_raw_tokens() {
+        let mut tokens: Vec<Value> =
+            (0..MAX_SURFACE_ENTRIES).map(|_| Value::String("not-a-token".to_owned())).collect();
+        tokens.push(Value::String("open".to_owned()));
+        let mut layout = toml::Table::new();
+        layout.insert("files".to_owned(), Value::Array(tokens));
+        let mut table = toml::Table::new();
+        table.insert("layout".to_owned(), Value::Table(layout));
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        assert!(
+            parsed.layout().surface(MenuSurface::Files).contains(&MenuEntry::builtin(BuiltinCommand::Open)),
+            "unknown tokens do not consume the row cap"
+        );
     }
 
     #[test]
@@ -960,6 +976,15 @@ mod tests {
     fn unknown_placeholders_fail() {
         let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo {nope}".to_owned());
         assert!(expand_argv(&command, &target()).is_err());
+    }
+
+    #[test]
+    fn an_unclosed_placeholder_brace_fails() {
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo {path".to_owned());
+        assert!(matches!(expand_argv(&command, &target()), Err(super::ExpandError::UnclosedPlaceholder)));
+        let mut shell = command;
+        shell.shell = true;
+        assert!(matches!(expand_shell(&shell, &target()), Err(super::ExpandError::UnclosedPlaceholder)));
     }
 
     #[test]

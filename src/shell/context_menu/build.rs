@@ -30,13 +30,11 @@ pub struct Build<'a> {
     pub read_only: bool,
 }
 
-/// The built menu plus its unfiltered rows.
+/// The built menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltMenu {
     /// The menu.
     pub menu: ContextMenu,
-    /// Every built row before filtering.
-    pub all_rows: Vec<MenuRow>,
 }
 
 impl ContextMenu {
@@ -63,9 +61,6 @@ impl ContextMenu {
         };
         let entries = input.document.layout().surface(input.surface);
         let mut rows = menu.entry_rows(entries);
-        if input.document.show_header() && !input.title.is_empty() {
-            // The view paints the target header itself, above these rows.
-        }
         // The header text is painted by the view; rows start with the blank below it.
         if rows.iter().all(|row| !row.actionable()) {
             rows.retain(|row| !matches!(row, MenuRow::Divider | MenuRow::Blank));
@@ -90,8 +85,8 @@ impl ContextMenu {
             }
             rows.push(menu.command_row(BuiltinCommand::Customize));
         }
-        menu.all_rows = Some(rows.clone());
-        menu.rows = rows;
-        BuiltMenu { all_rows: menu.all_rows.clone().unwrap_or_default(), menu }
+        menu.rows.clone_from(&rows);
+        menu.all_rows = Some(rows);
+        BuiltMenu { menu }
     }
 }

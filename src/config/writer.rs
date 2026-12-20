@@ -111,7 +111,7 @@ impl ConfigWriter {
     }
 
     fn write_table(&self, table: &Table) -> Result<(), ConfigSaveError> {
-        let path = resolve_write_path(&self.location.path);
+        let path = resolve_write_path(&self.location.path)?;
         let path = path.as_path();
         let rendered = render_table(table)?;
         let parent = parent_directory(path).unwrap_or_else(|| Path::new("."));
@@ -160,29 +160,37 @@ impl ConfigWriter {
 /// Resolve a symlinked config path to the file that actually receives the
 /// write. Relative link targets resolve against the link's parent. A chain is
 /// followed until a non-link or a 40-hop bound.
-fn resolve_write_path(path: &Path) -> PathBuf {
+///
+/// A link that cannot be read is an error, never a fallback to the link path:
+/// renaming over the link would replace it with a regular file.
+fn resolve_write_path(path: &Path) -> Result<PathBuf, ConfigSaveError> {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
-        let Ok(stat) = sys::stat::lstat(&current) else {
-            return current;
+        let stat = match sys::stat::lstat(&current) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(current),
+            Err(source) => {
+                return Err(ConfigSaveError::ResolveTarget { path: current, source: io::Error::from(source) });
+            }
         };
         if !sys::stat::is_symlink(&stat) {
-            return current;
+            return Ok(current);
         }
         let parent = parent_directory(&current).map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
         let Some(name) = current.file_name() else {
-            return current;
+            return Ok(current);
         };
-        let Ok(directory) = sys::dir::open_dir(&parent) else {
-            return current;
-        };
-        let Ok(target) = sys::dir::readlinkat(&directory, Path::new(name)) else {
-            return current;
-        };
+        let directory = sys::dir::open_dir(&parent).map_err(|source| ConfigSaveError::ResolveTarget {
+            path: current.clone(),
+            source: io::Error::from(source),
+        })?;
+        let target = sys::dir::readlinkat(&directory, Path::new(name)).map_err(|source| {
+            ConfigSaveError::ResolveTarget { path: current.clone(), source: io::Error::from(source) }
+        })?;
         let target = PathBuf::from(std::ffi::OsString::from_vec(target.into_bytes()));
         current = if target.is_absolute() { target } else { parent.join(target) };
     }
-    current
+    Err(ConfigSaveError::ResolveTarget { path: current, source: io::Error::from(Errno::LOOP) })
 }
 
 fn write_temporary(
@@ -320,6 +328,13 @@ pub enum ConfigSaveError {
         /// The filesystem error.
         source: io::Error,
     },
+    /// A symlinked config path could not be resolved to the file it names.
+    ResolveTarget {
+        /// The link that failed to resolve.
+        path: PathBuf,
+        /// The filesystem error.
+        source: io::Error,
+    },
     /// The renamed config could not be made durable: the parent directory sync failed.
     ///
     /// The file already holds the new settings. Only crash durability is in
@@ -371,6 +386,9 @@ impl fmt::Display for ConfigSaveError {
             Self::ReplaceTarget { path, source } => {
                 write!(formatter, "couldn't replace {}: {source}", quoted_path(path))
             }
+            Self::ResolveTarget { path, source } => {
+                write!(formatter, "couldn't resolve the settings link {}: {source}", quoted_path(path))
+            }
             Self::SyncDirectoryAfterReplace { path, source } => write!(
                 formatter,
                 "settings were saved, but the settings folder {} couldn't be synced: {source}",
@@ -391,6 +409,7 @@ impl std::error::Error for ConfigSaveError {
             | Self::SyncTemporary { source, .. }
             | Self::ChmodTemporary { source, .. }
             | Self::ReplaceTarget { source, .. }
+            | Self::ResolveTarget { source, .. }
             | Self::SyncDirectoryAfterReplace { source, .. } => Some(source),
             Self::Utf8Existing { source, .. } => Some(source),
             Self::ParseExisting { source, .. } => Some(source),
@@ -1305,6 +1324,22 @@ mod review_tests {
         writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
         let mode = fs::metadata(real.join("dotfiles.toml")).expect("target").permissions().mode() & 0o777;
         assert_eq!(mode, 0o640, "the target keeps its mode");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_symlink_loop_is_reported_instead_of_replacing_the_link() {
+        use std::os::unix::fs::symlink;
+        let directory = std::env::temp_dir().join(format!("tfm-writer-loop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        let first = directory.join("first.toml");
+        let second = directory.join("second.toml");
+        symlink(&second, &first).expect("first link");
+        symlink(&first, &second).expect("second link");
+        let error = super::resolve_write_path(&first).expect_err("a loop cannot resolve");
+        assert!(matches!(error, super::ConfigSaveError::ResolveTarget { .. }), "{error}");
+        assert!(fs::symlink_metadata(&first).expect("link").file_type().is_symlink(), "the link stays a link");
         let _ = fs::remove_dir_all(&directory);
     }
 

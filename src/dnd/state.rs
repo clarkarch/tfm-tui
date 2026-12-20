@@ -910,6 +910,26 @@ mod tests {
     }
 
     #[test]
+    fn a_release_past_the_threshold_without_a_move_is_a_drag_not_a_click() {
+        let mut machine = Dnd::new();
+        let _ = machine.transition(
+            DndEvent::PressEntry {
+                payload: payload(&["a", "b"]),
+                pending: Some(toggle("a", false)),
+                collapse: Some("/t/a".into()),
+                mods: PressMods::default(),
+                at: (10, 10),
+            },
+            1,
+        );
+        let effects = machine.transition(DndEvent::Release((10, 20)), 1);
+        assert!(!effects.contains(&DndEffect::Collapse("/t/a".into())), "a far release never collapses");
+        assert_eq!(machine.pending(), None, "a far release never toggles");
+        assert!(effects.contains(&DndEffect::StatusClear));
+        assert!(!machine.is_live());
+    }
+
+    #[test]
     fn a_band_commits_only_after_the_threshold() {
         let mut machine = Dnd::new();
         let _ = machine.transition(DndEvent::PressBackground((4, 4)), 1);

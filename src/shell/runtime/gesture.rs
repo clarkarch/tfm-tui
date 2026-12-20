@@ -291,7 +291,10 @@ impl ShellRuntime {
                 DndEffect::Write(frame) => super::dnd::write(self, app, &frame),
                 DndEffect::Serve(index) => super::dnd::serve(self, app, index),
                 DndEffect::SelfDrop(target) => super::dnd::self_drop(self, app, target),
-                DndEffect::Trash(paths) => self.trash_paths(app, paths, None),
+                DndEffect::Trash(paths) => {
+                    let paths = super::dnd::real_paths(paths);
+                    self.trash_paths(app, paths, None);
+                }
                 DndEffect::Notify { level, title, message } => {
                     let text = if title.is_empty() { message } else { format!("{title}: {message}") };
                     match level {

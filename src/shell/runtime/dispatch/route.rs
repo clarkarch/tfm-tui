@@ -186,23 +186,27 @@ impl ShellRuntime {
                 let (side, generation, kind) = (*side, *generation, *kind);
                 self.in_pane(cx.app(), side, true, |this| super::super::watch::due(this, cx.app(), generation, kind));
             }
-            RuntimeEvent::SearchDue { side, generation } => {
-                let (side, generation) = (*side, *generation);
-                self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, generation));
+            RuntimeEvent::SearchDue { side, epoch, generation } => {
+                let (side, epoch, generation) = (*side, *epoch, *generation);
+                self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, epoch, generation));
             }
-            RuntimeEvent::FilterRanked { side, generation, listing_generation, paths } => {
-                let (side, generation, listing_generation) = (*side, *generation, *listing_generation);
+            RuntimeEvent::FilterRanked { side, epoch, generation, listing_generation, paths } => {
+                let (side, epoch, generation, listing_generation) = (*side, *epoch, *generation, *listing_generation);
                 self.in_pane(cx.app(), side, true, |this| {
-                    super::search::filter_ranked(this, cx, generation, listing_generation, paths);
+                    super::search::filter_ranked(this, cx, epoch, generation, listing_generation, paths);
                 });
             }
-            RuntimeEvent::SearchBatch { side, generation, hits, visited } => {
-                let (side, generation, hits, visited) = (*side, *generation, hits.clone(), *visited);
-                self.in_pane(cx.app(), side, true, |this| super::search::batch(this, cx, generation, hits, visited));
+            RuntimeEvent::SearchBatch { side, epoch, generation, hits, visited } => {
+                let (side, epoch, generation, hits, visited) = (*side, *epoch, *generation, hits.clone(), *visited);
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::search::batch(this, cx, epoch, generation, hits, visited);
+                });
             }
-            RuntimeEvent::SearchSettled { side, generation, outcome } => {
-                let (side, generation) = (*side, *generation);
-                self.in_pane(cx.app(), side, true, |this| super::search::settled(this, cx, generation, outcome));
+            RuntimeEvent::SearchSettled { side, epoch, generation, outcome } => {
+                let (side, epoch, generation) = (*side, *epoch, *generation);
+                self.in_pane(cx.app(), side, true, |this| {
+                    super::search::settled(this, cx, epoch, generation, outcome);
+                });
             }
             RuntimeEvent::ListingBatch { side, epoch, generation, entries, done } => {
                 let (side, epoch, generation, done) = (*side, *epoch, *generation, *done);

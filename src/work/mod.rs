@@ -42,7 +42,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How soon a job should run.
@@ -252,17 +252,20 @@ impl<J: Send + 'static> WorkPool<J> {
     /// The running phase.
     #[must_use]
     pub fn phase(&self) -> PhaseView {
-        match self.shared.queue.lock().map(|queue| queue.phase) {
-            Ok(Phase::Running) => PhaseView::Running,
-            Ok(Phase::Stopped) => PhaseView::Stopped,
-            Ok(Phase::Idle) | Err(_) => PhaseView::Idle,
+        // A poisoned queue still holds a readable phase; reporting it as idle
+        // would hide a stopped or busy pool.
+        let queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        match queue.phase {
+            Phase::Running => PhaseView::Running,
+            Phase::Stopped => PhaseView::Stopped,
+            Phase::Idle => PhaseView::Idle,
         }
     }
 
     /// The queued job count, excluding jobs in flight.
     #[must_use]
     pub fn queued(&self) -> usize {
-        self.shared.queue.lock().map_or(0, |queue| queue.jobs.len())
+        self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).jobs.len()
     }
 
     /// Push one job, to run after `delay`.
@@ -276,7 +279,10 @@ impl<J: Send + 'static> WorkPool<J> {
             return;
         }
         let seq = self.next_seq.fetch_add(1, AtomicOrdering::Relaxed);
-        queue.jobs.push(Queued { seq, job, priority, not_before: Instant::now() + delay });
+        // An absurd delay must not panic the enqueuer; it saturates to now.
+        let now = Instant::now();
+        let not_before = now.checked_add(delay).unwrap_or(now);
+        queue.jobs.push(Queued { seq, job, priority, not_before });
         queue.phase = Phase::Running;
         drop(queue);
         self.shared.wake.notify_one();
@@ -587,5 +593,26 @@ mod tests {
             pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
         }
         assert_eq!(finished.recv_timeout(Duration::from_secs(2)), Ok(()), "the worker survives dropping its own pool");
+    }
+
+    #[test]
+    fn an_absurd_delay_does_not_panic_the_enqueuer() {
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(|_: u64| {});
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Backlog, Duration::MAX);
+        pool.shutdown();
+    }
+
+    #[test]
+    fn a_poisoned_queue_still_reports_its_phase() {
+        let pool = WorkPool::<u64>::stopped();
+        let shared = Arc::clone(&pool.shared);
+        let _ = std::thread::spawn(move || {
+            let _guard = shared.queue.lock().expect("the queue locks");
+            panic!("poison the queue");
+        })
+        .join();
+
+        assert_eq!(pool.phase(), PhaseView::Stopped, "a poisoned queue reports the stored phase, not idle");
     }
 }

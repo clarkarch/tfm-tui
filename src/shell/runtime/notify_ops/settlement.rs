@@ -50,13 +50,12 @@ impl ShellRuntime {
                     batch.landed_order.push((*id, path.clone(), *identity));
                 }
             }
-            OpEvent::Staged { id, stage, final_path, members, skipped } => {
+            OpEvent::Staged { id, stage, final_path, skipped, .. } => {
                 if let Some(batch_id) = id_batch(&self.batches, *id).ok()
                     && let Some(batch) = self.batches.get_mut(&batch_id)
                     && let Some(extract) = &mut batch.extract
                 {
                     extract.sources.push((stage.clone(), final_path.clone()));
-                    extract.members = extract.members.saturating_add(*members);
                     extract.skipped = extract.skipped.saturating_add(*skipped);
                 }
             }

@@ -5,7 +5,6 @@ use crate::config::schema::TerminalKey;
 use crate::config::writer::ConfigChange;
 
 impl SettingsModel {
-    #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
     pub(super) fn adjust_terminal(
         &self,
         key: TerminalKey,

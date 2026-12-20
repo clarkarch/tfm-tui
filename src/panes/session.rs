@@ -231,7 +231,9 @@ pub(crate) fn parse(document: &str, resolve: &dyn Fn(&str) -> Option<Location>) 
             let panes = root.get("panes")?.as_array()?;
             let split = root.get("split").and_then(Json::as_bool).unwrap_or(false);
             let active_pane = if split { root.get("activePane").and_then(Json::as_usize).unwrap_or(0) } else { 0 };
-            finish(panes.iter().map(|pane| read_v3_pane(pane, resolve)).collect(), active_pane, split, split)
+            // A version 3 document records real pane slots: an unreadable
+            // pane is never mirrored over the other one.
+            finish(panes.iter().map(|pane| read_v3_pane(pane, resolve)).collect(), active_pane, split, false)
         }
         Some(_) => None,
         None => read_legacy(&root, resolve),
@@ -240,10 +242,10 @@ pub(crate) fn parse(document: &str, resolve: &dyn Fn(&str) -> Option<Location>) 
 
 /// One non-negative count as a JSON number.
 ///
-/// The reader keeps numbers as `f64`, so the exact integer is rendered through
-/// its decimal text instead of clamping anything above `u32::MAX`.
+/// The reader keeps parsed numbers as `f64`, but a count this build writes is
+/// exact: it is stored as an integer so no value above 2^53 loses a digit.
 fn number(value: usize) -> Json {
-    Json::Number(value.to_string().parse().unwrap_or(f64::MAX))
+    Json::Integer(value)
 }
 
 /// Read one version 3 pane.
@@ -284,7 +286,16 @@ fn read_v3_pane(pane: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Opti
 fn selected_belongs(location: &Location, selected: &Path) -> bool {
     match location {
         Location::Directory(path) => selected.starts_with(path),
-        Location::Archive { file, .. } => selected.starts_with(file),
+        // A member is selected by its synthetic `archive://` address, not by a
+        // path under the archive file; a real path inside the archive's folder
+        // still counts.
+        Location::Archive { file, .. } => {
+            selected.starts_with(file)
+                || selected
+                    .to_str()
+                    .and_then(|text| crate::fs::archive::scheme::parse(text).ok())
+                    .is_some_and(|(member_file, _)| member_file == *file)
+        }
         Location::Recent | Location::Starred => selected.is_absolute(),
     }
 }
@@ -385,19 +396,30 @@ fn read_legacy_tab(tab: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Op
 /// two pane records without ever saying whether the split was on.
 #[allow(clippy::fn_params_excessive_bools, reason = "split and mirror_missing are independent reader rules")]
 fn finish(records: Vec<Option<PaneRecord>>, active_pane: usize, split: bool, mirror_missing: bool) -> Option<Session> {
-    let mut panes: Vec<PaneRecord> = records.into_iter().flatten().collect();
+    // A record that failed to sanitize keeps its slot: a readable second pane
+    // never slides into the first pane's position.
+    let mut slots: [Option<PaneRecord>; 2] = [None, None];
+    for (slot, record) in slots.iter_mut().zip(records) {
+        *slot = record;
+    }
+    // A missing first slot is padded from the second, so the right record
+    // stays at index one. This is only meaningful when a second pane exists.
+    let [first, second] = &mut slots;
+    if first.is_none() && (split || mirror_missing) {
+        first.clone_from(second);
+    }
+    // The legacy reader mirrored a missing second pane; a version 3 document
+    // knows its split, so an unreadable second pane keeps the launch tab.
+    if mirror_missing && second.is_none() {
+        second.clone_from(first);
+    }
+    let panes: Vec<PaneRecord> = slots.into_iter().flatten().collect();
     if panes.is_empty() {
         return None;
     }
-    if panes.len() == 1
-        && mirror_missing
-        && let Some(base) = panes.first().cloned()
-    {
-        panes.push(base);
-    }
     // The workspace has exactly two pane slots; a document with more keeps the
     // first two so encode never round-trips a pane the runtime cannot hold.
-    panes.truncate(2);
+    let panes: Vec<PaneRecord> = panes.into_iter().take(2).collect();
     let active_pane = if split { active_pane.min(panes.len().saturating_sub(1)) } else { 0 };
     Some(Session { panes, active_pane, split })
 }
@@ -634,6 +656,72 @@ mod tests {
         let text = r#"{"version":3,"split":true,"panes":[{"tabs":[{"history":[{"path":"/a"}]}]},{"tabs":[{"history":[{"path":"/b"}]}]},{"tabs":[{"history":[{"path":"/c"}]}]}]}"#;
         let restored = parse(text, &resolve).expect("reads");
         assert_eq!(restored.panes.len(), 2);
+    }
+
+    #[test]
+    fn a_fractional_version_is_not_truncated_to_a_known_one() {
+        assert_eq!(parse(r#"{"version":3.5,"panes":[{"tabs":[{"history":[{"path":"/a"}]}]}]}"#, &resolve), None);
+    }
+
+    #[test]
+    fn a_utf8_bom_is_skipped() {
+        let text = format!("\u{feff}{}", encode(&session()));
+        assert_eq!(parse(&text, &resolve), Some(session()));
+    }
+
+    #[test]
+    fn a_v3_document_with_only_the_right_pane_readable_keeps_it_on_the_right() {
+        let text = r#"{"version":3,"split":true,"activePane":1,"panes":[{"tabs":[{"history":[{"path":"relative"}]}]},{"tabs":[{"history":[{"path":"/right"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the readable pane restores");
+        assert_eq!(restored.panes.len(), 2, "the first slot is padded, not skipped");
+        let location = |pane: usize| {
+            restored
+                .panes
+                .get(pane)
+                .and_then(|pane| pane.tabs.first())
+                .and_then(|tab| tab.history.first())
+                .map(|entry| entry.location.clone())
+        };
+        assert_eq!(location(1), Some(Location::Directory(PathBuf::from("/right"))), "the right pane stays right");
+        assert_eq!(restored.active_pane, 1);
+    }
+
+    #[test]
+    fn a_v3_document_with_only_the_left_pane_readable_does_not_mirror_it() {
+        let text = r#"{"version":3,"split":true,"panes":[{"tabs":[{"history":[{"path":"/left"}]}]},{"tabs":[{"history":[{"path":"relative"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the readable pane restores");
+        assert_eq!(restored.panes.len(), 1, "the unreadable second pane keeps the launch tab");
+        assert_eq!(
+            restored
+                .panes
+                .first()
+                .and_then(|pane| pane.tabs.first())
+                .and_then(|tab| tab.history.first())
+                .map(|entry| entry.location.clone()),
+            Some(Location::Directory(PathBuf::from("/left")))
+        );
+    }
+
+    #[test]
+    fn an_archive_member_selection_is_restored() {
+        let text = r#"{"version":3,"panes":[{"tabs":[{"cursor":0,"history":[{"path":"archive:///tmp/a.zip!/inner","selected":"archive:///tmp/a.zip!/inner/one.txt"},{"path":"archive:///tmp/a.zip!/inner","selected":"archive:///tmp/other.zip!/inner/one.txt"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the archive tab survives");
+        let selected = |index: usize| {
+            restored
+                .panes
+                .first()
+                .and_then(|pane| pane.tabs.first())
+                .and_then(|tab| tab.history.get(index))
+                .and_then(|entry| entry.selected.clone())
+        };
+        assert_eq!(selected(0), Some(PathBuf::from("archive:///tmp/a.zip!/inner/one.txt")));
+        assert_eq!(selected(1), None, "a member of another archive is not this location's");
+    }
+
+    #[test]
+    fn a_count_above_two_to_the_fifty_third_keeps_its_last_digit() {
+        let exact = (1usize << 53) + 1;
+        assert_eq!(super::number(exact).as_usize(), Some(exact), "an exact integer never passes through f64");
     }
 
     #[test]

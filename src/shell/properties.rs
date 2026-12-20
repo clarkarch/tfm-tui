@@ -14,7 +14,8 @@
 //!
 //! - A stale generation mutates nothing.
 //! - A `Gone` target keeps the dialog open with no actions.
-//! - `selected` is an index into [`Properties::actions`].
+//! - `selected` is an index into [`Properties::actions`], or 0 while the list
+//!   is empty (a loading or gone target).
 //! - A `Multi` has no mode and no popup.
 //! - Escape closes the class popup first, then the dialog.
 //! - The class popup carries the class and its current choice.
@@ -517,6 +518,7 @@ mod tests {
         properties.settle(1, PropsOutcome::Gone("/tmp/a".to_owned()));
         assert!(matches!(properties.phase(), super::PropsPhase::Gone(_)));
         assert_eq!(properties.actions(), []);
+        assert_eq!(properties.action(properties.selected()), None, "the cursor has no row to point at");
         assert_eq!(properties.mode(), None);
     }
 

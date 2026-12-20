@@ -256,10 +256,14 @@ impl ShellRuntime {
         self.cancel_listing_scan(app);
         self.cancel_search_work(app);
         self.cancel_stats_timer(app);
+        super::dispatch::status::cancel_timer(self, app);
+        let settings = self.state.status_bar();
+        let _ = self.active_pane_mut().status.transition(crate::shell::status::StatusEvent::TransientCleared, settings);
         let generation = self.active_pane_mut().tabs.browser().listing_generation();
         self.reset_stats(generation);
         self.active_pane_mut().hovered = None;
         self.active_pane_mut().click_state = super::ClickState::None;
+        self.active_pane_mut().crumb_press.clear();
         self.active_pane_mut().tab_hovered = None;
         let side = self.active_side();
         self.thumbs.clear_pane(side);

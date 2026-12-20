@@ -6,6 +6,7 @@ use opentui::testing::TestApp;
 use std::error::Error;
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -1136,6 +1137,26 @@ fn the_enable_switch_flips_and_saves() -> TestResult {
     let text = app.render().text();
     let line = text.lines().find(|line| line.contains("Enable right-click menus")).expect("the master row");
     assert!(line.contains("Off"), "the toggle paints its new state:\n{line}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_save_is_reported_on_the_page() -> TestResult {
+    let tree = Tree::new("save-fail")?;
+    let app = TestApp::new(120, 30);
+    let _shell = open_page(&app, &tree);
+    click_text(&app, "Extras");
+    // The writer creates its temporary file next to config.toml, so an
+    // unwritable home is a save that cannot land.
+    let config_dir = tree.home.clone();
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o500))?;
+    click_row_arrow(&app, "Enable right-click menus", '‹');
+    let noticed = app.wait_until(Duration::from_secs(5), || {
+        app.advance(Duration::from_millis(20));
+        app.render().text().contains("Settings not saved")
+    });
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o700))?;
+    assert!(noticed, "the failed save is visible:\n{}", app.render().text());
     Ok(())
 }
 

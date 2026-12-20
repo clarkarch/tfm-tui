@@ -12,8 +12,6 @@
 //! - Activation closes the menu before any command runs.
 //! - A built-in action runs against the frozen target set.
 
-#![allow(clippy::single_match_else, clippy::indexing_slicing, reason = "one activation table reads top to bottom")]
-
 use super::ShellRuntime;
 use super::input::TerminalIntent;
 use crate::config::context_menu::{BuiltinCommand, MenuSurface};
@@ -190,11 +188,13 @@ impl ShellRuntime {
                 let trash = matches!(location, Location::Directory(path) if self.is_trash_path(path));
                 // Trash gets Empty Trash instead of Paste, like the old app:
                 // a pasted file would land without trash metadata.
-                let destination = match location {
-                    Location::Directory(path) if !trash && crate::sys::stat::writable(path).unwrap_or(false) => {
-                        Some(path.clone())
-                    }
-                    _ => None,
+                let destination = if let Location::Directory(path) = location
+                    && !trash
+                    && crate::sys::stat::writable(path).unwrap_or(false)
+                {
+                    Some(path.clone())
+                } else {
+                    None
                 };
                 (Some(location.clone()), destination, trash, None)
             }
@@ -456,10 +456,13 @@ impl ShellRuntime {
                 | MenuTargets::Place { destination: Some(path), .. } => {
                     self.open_properties(cx, PropsTarget::Single(path.clone()));
                 }
-                MenuTargets::Items(many) => match many.as_slice() {
-                    [one] => self.open_properties(cx, PropsTarget::Single(one.clone())),
-                    _ => self.open_properties(cx, PropsTarget::Multi(many.clone().into())),
-                },
+                MenuTargets::Items(many) => {
+                    if let [one] = many.as_slice() {
+                        self.open_properties(cx, PropsTarget::Single(one.clone()));
+                    } else {
+                        self.open_properties(cx, PropsTarget::Multi(many.clone().into()));
+                    }
+                }
                 MenuTargets::EmptyArea { directory: None } | MenuTargets::Place { destination: None, .. } => {
                     self.push_info(app, "Can't show properties: this item has no path.");
                 }
@@ -520,8 +523,11 @@ impl ShellRuntime {
             self.push_info(cx.app(), "The command was skipped: it needs an item.");
             return;
         }
-        let runs: Vec<std::path::PathBuf> =
-            if command.targets == crate::config::CommandTargets::All { vec![all[0].clone()] } else { all.clone() };
+        let runs: Vec<std::path::PathBuf> = if command.targets == crate::config::CommandTargets::All {
+            all.first().cloned().into_iter().collect()
+        } else {
+            all.clone()
+        };
         let mut specs = Vec::new();
         for path in runs {
             let expand = crate::config::context_menu::ExpandTarget {
@@ -609,10 +615,10 @@ impl ShellRuntime {
 }
 
 fn click_target(targets: &MenuTargets) -> Option<std::path::PathBuf> {
-    match targets {
-        MenuTargets::Items(paths) => paths.first().cloned(),
-        MenuTargets::EmptyArea { .. } | MenuTargets::Place { .. } => None,
-    }
+    let MenuTargets::Items(paths) = targets else {
+        return None;
+    };
+    paths.first().cloned()
 }
 
 /// What a terminal command does once the drawer is open.

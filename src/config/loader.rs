@@ -3,7 +3,7 @@
 use super::browser::{BrowserView, ThumbnailFit};
 use super::fallback::{display_value, fallback_for};
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path_with_warnings};
-use super::schema::{ConfigKey, SettingValue, key, validate};
+use super::schema::{ConfigKey, PerformanceKey, SettingValue, key, validate};
 use super::scrim::{SCRIM_STRENGTH_DEFAULT, ScrimSettings, ScrimStyle};
 use super::ui::{TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
@@ -1087,25 +1087,24 @@ fn apply_performance(
         let setting = setting.clone();
         match validate(*config_key, value) {
             Ok(SettingValue::Boolean(enabled)) => match config_key {
-                ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
+                ConfigKey::Performance(PerformanceKey::WindowedRendering) => {
                     performance.windowed_rendering = Some(enabled);
                 }
-                ConfigKey::Performance(super::schema::PerformanceKey::StreamedLoading) => {
+                ConfigKey::Performance(PerformanceKey::StreamedLoading) => {
                     performance.streamed_loading = Some(enabled);
                 }
-                ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
+                ConfigKey::Performance(PerformanceKey::Thumbnails) => {
                     performance.thumbnails = Some(enabled);
                 }
                 _ => {}
             },
             Ok(SettingValue::CacheMode(mode)) => match config_key {
-                ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
-                    performance.icon_cache = Some(mode);
-                }
-                ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache) => {
+                ConfigKey::Performance(PerformanceKey::IconCache) => performance.icon_cache = Some(mode),
+                ConfigKey::Performance(PerformanceKey::ArchiveIndexCache) => {
                     performance.archive_index_cache = Some(mode);
                 }
-                _ => performance.thumbnail_cache = Some(mode),
+                ConfigKey::Performance(PerformanceKey::ThumbnailCache) => performance.thumbnail_cache = Some(mode),
+                _ => {}
             },
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(value) = u16::try_from(number) {
@@ -1121,25 +1120,25 @@ fn apply_performance(
                     fallback: fallback_for(*config_key, &error),
                 });
                 match config_key {
-                    ConfigKey::Performance(super::schema::PerformanceKey::WindowedRendering) => {
+                    ConfigKey::Performance(PerformanceKey::WindowedRendering) => {
                         performance.windowed_rendering = Some(crate::config::WINDOWED_RENDERING_DEFAULT);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::StreamedLoading) => {
+                    ConfigKey::Performance(PerformanceKey::StreamedLoading) => {
                         performance.streamed_loading = Some(crate::config::STREAMED_LOADING_DEFAULT);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::Thumbnails) => {
+                    ConfigKey::Performance(PerformanceKey::Thumbnails) => {
                         performance.thumbnails = Some(crate::config::THUMBNAILS_DEFAULT);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailFileCap) => {
+                    ConfigKey::Performance(PerformanceKey::ThumbnailFileCap) => {
                         performance.thumbnail_file_cap = Some(crate::config::THUMBNAIL_FILE_CAP_DEFAULT_MIB);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::ThumbnailCache) => {
+                    ConfigKey::Performance(PerformanceKey::ThumbnailCache) => {
                         performance.thumbnail_cache = Some(crate::config::THUMBNAIL_CACHE_DEFAULT);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::IconCache) => {
+                    ConfigKey::Performance(PerformanceKey::IconCache) => {
                         performance.icon_cache = Some(crate::config::ICON_CACHE_DEFAULT);
                     }
-                    ConfigKey::Performance(super::schema::PerformanceKey::ArchiveIndexCache) => {
+                    ConfigKey::Performance(PerformanceKey::ArchiveIndexCache) => {
                         performance.archive_index_cache = Some(crate::config::ARCHIVE_INDEX_CACHE_DEFAULT);
                     }
                     _ => {}
@@ -2036,6 +2035,20 @@ mod tests {
             loaded.warnings[0].to_string(),
             "Settings warning: 'performance.icon-cache' = 'sometimes' isn't valid; expected one of off, memory, disk. Using 'disk'."
         );
+    }
+
+    #[test]
+    fn each_cache_mode_reaches_its_own_setting() {
+        let path = TestPath::new("three-caches");
+        let loaded = load_text(
+            &path,
+            "[performance]\nthumbnail-cache = \"memory\"\nicon-cache = \"off\"\narchive-index-cache = \"memory\"\n",
+        )
+        .expect("the cache modes should load");
+        assert_eq!(loaded.config.performance.thumbnail_cache(), crate::thumbs::CacheMode::Memory);
+        assert_eq!(loaded.config.performance.icon_cache(), crate::thumbs::CacheMode::Off);
+        assert_eq!(loaded.config.performance.archive_index_cache(), crate::thumbs::CacheMode::Memory);
+        assert_eq!(loaded.warnings, Vec::new());
     }
 
     #[test]

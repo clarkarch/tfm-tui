@@ -135,7 +135,8 @@ impl ResolveState {
             match WorkPool::try_new(1, processor) {
                 Ok(pool) => self.pool = Some(Arc::new(pool)),
                 Err(error) => {
-                    self.phase = ResolvePhase::Idle;
+                    // Stay `Resolving`: the error below is this generation's
+                    // settle, and `settle` drops it once the phase is idle.
                     let _ = proxy.send(RuntimeEvent::PathResolved {
                         generation,
                         result: Err(format!("couldn't start the path worker: {error}")),

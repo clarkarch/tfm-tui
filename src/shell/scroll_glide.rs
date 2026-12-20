@@ -155,7 +155,6 @@ impl Glide {
         self.extend(current, shift(target, delta), now, budget)
     }
 
-    /// Aim at one caller-chosen focus target.
     /// Aim at one focus target.
     ///
     /// A repaint can re-run the reveal for the same target while icon work is
@@ -279,7 +278,7 @@ impl Glide {
     fn extend(&mut self, current: u32, target: u32, now: Instant, budget: Duration) -> GlideStep {
         let target = clamp_target(current, target);
         let ahead = self.progress_milli(now);
-        let base = current.saturating_add(ahead / MILLI_CELL);
+        let base = carried_cell(current, target, ahead);
         if target == base {
             return GlideStep { write: None, gliding: true };
         }
@@ -290,6 +289,11 @@ impl Glide {
         self.phase = GlidePhase::Gliding { last, target, ahead, started: now, deadline };
         GlideStep { write: None, gliding: true }
     }
+}
+
+/// The cell a carried ramp fraction points at, in the burst's direction.
+fn carried_cell(base: u32, target: u32, ahead: u32) -> u32 {
+    if target >= base { base.saturating_add(ahead / MILLI_CELL) } else { base.saturating_sub(ahead / MILLI_CELL) }
 }
 
 /// Move one base by a signed delta, saturating.
@@ -611,6 +615,13 @@ mod tests {
         assert_eq!(step_from(30, 10, 2_500), 28);
         assert_eq!(step_from(30, 28, 2_500), 28);
         assert_eq!(step_from(10, 30, 400), 10);
+    }
+
+    #[test]
+    fn a_carried_fraction_follows_the_burst_direction() {
+        assert_eq!(super::carried_cell(10, 15, 1_500), 11, "forward adds the whole cells");
+        assert_eq!(super::carried_cell(10, 5, 1_500), 9, "backward subtracts them");
+        assert_eq!(super::carried_cell(10, 5, 999), 10, "a sub-cell fraction moves nothing");
     }
 
     #[test]

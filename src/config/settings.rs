@@ -363,22 +363,22 @@ impl SettingsModel {
 
     /// The visible rows that match a search query and category filter.
     ///
-    /// A non-empty query searches every category; an empty query shows the
-    /// selected category only.
+    /// The category filter applies to every query. A search caller passes
+    /// `None` so a query reaches every category; an empty query with a category
+    /// shows that category only.
     #[must_use]
-    #[allow(clippy::too_many_lines, reason = "one exhaustive builder for every visible row shape")]
     pub(crate) fn rows(
         &self,
         query: &str,
         context: &SettingsContext,
         category: Option<SettingsCategory>,
     ) -> Vec<SettingsRow> {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         let mut rows: Vec<SettingsRow> = visible_specs()
             .filter(|spec| category.is_none_or(|wanted| spec.category == wanted))
             .filter(|spec| gate_open(spec, context))
             .filter_map(|spec| self.row_for(spec, context))
-            .filter(|row| row_matches(row, &query))
+            .filter(|row| row_matches(row, query))
             .collect();
         if category.is_none_or(|wanted| wanted == SettingsCategory::Keys) {
             let table = context.keys().binding_table();
@@ -393,13 +393,13 @@ impl SettingsModel {
                     tradeoff: None,
                     value,
                 };
-                if row_matches(&row, &query) {
+                if row_matches(&row, query) {
                     rows.push(row);
                 }
             }
         }
         if category.is_none_or(|wanted| wanted == SettingsCategory::Advanced) {
-            rows.extend(actions::rows(&query));
+            rows.extend(actions::rows(query));
         }
         rows
     }
@@ -1566,6 +1566,8 @@ mod tests {
         assert_eq!(super::match_ranges("中文 theme", "theme"), vec![7..12]);
         assert_eq!(super::match_ranges("Theme", "  "), Vec::<std::ops::Range<usize>>::new());
         assert_eq!(super::match_ranges("Theme", ""), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(super::match_ranges("Café", "café"), vec![0..5], "non-ASCII letters compare exactly");
+        assert_eq!(super::match_ranges("É", "é"), Vec::<std::ops::Range<usize>>::new(), "only ASCII folds");
     }
 
     #[test]

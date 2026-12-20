@@ -1,7 +1,5 @@
 //! Inline create and rename, trash actions, and undo/redo replay.
 
-#![allow(clippy::indexing_slicing, reason = "path lists are checked non-empty before indexing")]
-
 use super::super::ShellRuntime;
 use super::batch::{BatchKind, OperationPlace};
 use crate::fs::location::Location;
@@ -59,8 +57,8 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Select a file or folder first.");
             return;
         }
-        let body = if paths.len() == 1 {
-            format!("'{}' can't be recovered.", paths[0].display())
+        let body = if let [only] = paths.as_slice() {
+            format!("'{}' can't be recovered.", only.display())
         } else {
             format!("{} can't be recovered.", items(paths.len()))
         };
@@ -210,7 +208,7 @@ impl ShellRuntime {
                     jobs.push(Self::delete_job(path.clone(), *identity));
                 }
                 UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
-                    jobs.push(Self::move_job(to.clone(), from.clone(), *identity, false));
+                    jobs.push(Self::move_job(to.clone(), from.clone(), *identity));
                 }
                 UndoStep::Trashed { trash_name, identity, .. }
                 | UndoStep::VictimStashed { trash_name, original: _, identity } => {
@@ -263,7 +261,7 @@ impl ShellRuntime {
                     jobs.push((Job::Create(CreateJob::new(path.clone(), *kind)), path.clone(), path.clone()));
                 }
                 UndoStep::MoveLanded { from, to, identity } | UndoStep::Renamed { from, to, identity } => {
-                    jobs.push(Self::move_job(from.clone(), to.clone(), *identity, false));
+                    jobs.push(Self::move_job(from.clone(), to.clone(), *identity));
                 }
                 // A redo of a trash (or of a stashed replacement victim) trashes
                 // again through the trash writer, so its info file is recreated.
@@ -296,13 +294,7 @@ impl ShellRuntime {
         (Job::Delete(job), path.clone(), path)
     }
 
-    fn move_job(
-        from: PathBuf,
-        to: PathBuf,
-        identity: crate::fs::identity::FileId,
-        force: bool,
-    ) -> (Job, PathBuf, PathBuf) {
-        let _ = force;
+    fn move_job(from: PathBuf, to: PathBuf, identity: crate::fs::identity::FileId) -> (Job, PathBuf, PathBuf) {
         let mut job = MoveJob::new(from.clone(), to.clone(), false, Landing::Unique, Conflict::Fail);
         job.guard = Guard::Same(identity);
         (Job::Move(job), from, to)

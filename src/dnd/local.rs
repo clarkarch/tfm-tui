@@ -91,6 +91,15 @@ impl Dnd {
             let hits = hits.clone();
             return self.end_band(moved, &hits);
         }
+        // A release past the threshold is a drag even when no move arrived:
+        // it never clicks, toggles, or collapses.
+        if let Local::Pressed { origin, .. } = &self.local
+            && past(*origin, at, threshold)
+        {
+            let effects = self.end_effects();
+            self.local = Local::Idle;
+            return effects;
+        }
         self.end_press()
     }
 }

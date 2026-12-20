@@ -113,7 +113,7 @@ impl Rows {
 
 /// The cells of one grid row.
 fn grid_cells(label: String, fg: OpenColor, background: OpenColor, match_ranges: Vec<(usize, usize)>) -> CellPlan {
-    CellPlan { cells: vec![label], fgs: vec![fg], background, icon: true, match_ranges }
+    CellPlan { cells: vec![label], fgs: vec![fg], background, match_ranges }
 }
 
 /// The cells of one list row: name and the modified-and-size metadata.
@@ -134,5 +134,5 @@ fn list_cells(
         (false, true) => age,
         (false, false) => format!("{age} · {size}"),
     };
-    CellPlan { cells: vec![label, meta], fgs: vec![name_fg, meta_fg], background, icon: true, match_ranges }
+    CellPlan { cells: vec![label, meta], fgs: vec![name_fg, meta_fg], background, match_ranges }
 }

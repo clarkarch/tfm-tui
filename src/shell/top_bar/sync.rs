@@ -89,58 +89,21 @@ impl TopBarView {
         // The old button paints the hover surface from the pointer only; an
         // open box does not keep the control lit.
         let hovered = self.search_phase == ButtonPhase::Hovered;
-        let (tint, flatten, background) = if hovered {
-            (
-                paint.resolved.text_base,
-                paint.resolved.surface_high,
-                crate::shell::theme_adapter::to_open_color(paint.resolved.surface_high),
-            )
-        } else {
-            (paint.resolved.text_base, paint.resting_base, OpenColor::TRANSPARENT)
-        };
-        self.search_control.bg(background);
-        let generation = paint.icon_runtime.generation();
-        let stale = self.search_icon.is_pending()
-            || self.search_mounted.is_none_or(|mounted| {
-                mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-            });
-        if stale {
-            let request = IconSemanticRequest::new(SEARCH_ROLE, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
-            if paint.icon_runtime.present_semantic(&mut self.search_icon, request).is_ok() {
-                self.search_mounted = Some(IconMounted { tint, flatten, generation, role: SEARCH_ROLE });
-            } else {
-                self.search_mounted = None;
-            }
-        }
+        sync_icon_control(
+            &self.search_control,
+            &mut self.search_icon,
+            &mut self.search_mounted,
+            SEARCH_ROLE,
+            hovered,
+            paint,
+        );
     }
 
     pub(super) fn sync_sort_control(&mut self, sort_open: bool, paint: &mut TopBarPaint<'_>) {
         self.sort_control.width(SORT_ICON_WIDTH);
         self.sort_width = SORT_ICON_WIDTH;
         let hovered = self.sort_phase == ButtonPhase::Hovered || sort_open;
-        let (tint, flatten, background) = if hovered {
-            (
-                paint.resolved.text_base,
-                paint.resolved.surface_high,
-                crate::shell::theme_adapter::to_open_color(paint.resolved.surface_high),
-            )
-        } else {
-            (paint.resolved.text_base, paint.resting_base, OpenColor::TRANSPARENT)
-        };
-        self.sort_control.bg(background);
-        let generation = paint.icon_runtime.generation();
-        let stale = self.sort_icon.is_pending()
-            || self.sort_mounted.is_none_or(|mounted| {
-                mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
-            });
-        if stale {
-            let request = IconSemanticRequest::new(SORT_ROLE, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
-            if paint.icon_runtime.present_semantic(&mut self.sort_icon, request).is_ok() {
-                self.sort_mounted = Some(IconMounted { tint, flatten, generation, role: SORT_ROLE });
-            } else {
-                self.sort_mounted = None;
-            }
-        }
+        sync_icon_control(&self.sort_control, &mut self.sort_icon, &mut self.sort_mounted, SORT_ROLE, hovered, paint);
     }
 
     pub(super) fn sync_crumbs(
@@ -323,6 +286,40 @@ impl TopBarView {
                 (paint.resolved.text_base, resting_flatten)
             };
             sync_row_icon(row, tint, flatten, paint);
+        }
+    }
+}
+
+/// Recolors one toolbar icon control and re-presents its icon when stale.
+fn sync_icon_control(
+    control: &View,
+    icon: &mut IconView,
+    mounted: &mut Option<IconMounted>,
+    role: &'static str,
+    hovered: bool,
+    paint: &mut TopBarPaint<'_>,
+) {
+    let (tint, flatten, background) = if hovered {
+        (
+            paint.resolved.text_base,
+            paint.resolved.surface_high,
+            crate::shell::theme_adapter::to_open_color(paint.resolved.surface_high),
+        )
+    } else {
+        (paint.resolved.text_base, paint.resting_base, OpenColor::TRANSPARENT)
+    };
+    control.bg(background);
+    let generation = paint.icon_runtime.generation();
+    let stale = icon.is_pending()
+        || mounted.is_none_or(|mounted| {
+            mounted.tint != tint || mounted.flatten != flatten || mounted.generation != generation
+        });
+    if stale {
+        let request = IconSemanticRequest::new(role, BAR_ICON_SLOT, paint.icons, tint, flatten, false);
+        if paint.icon_runtime.present_semantic(icon, request).is_ok() {
+            *mounted = Some(IconMounted { tint, flatten, generation, role });
+        } else {
+            *mounted = None;
         }
     }
 }

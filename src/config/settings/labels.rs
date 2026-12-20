@@ -20,7 +20,8 @@ pub(super) fn row_matches(row: &SettingsRow, query: &str) -> bool {
 /// The byte ranges of every non-overlapping, ASCII-case-insensitive query
 /// occurrence in one text.
 ///
-/// Ranges stay on character boundaries, so a caller can tint the text without
+/// Only ASCII letters fold; every other character must match exactly. Ranges
+/// stay on character boundaries, so a caller can tint the text without
 /// re-slicing it.
 pub(crate) fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let query = query.trim();

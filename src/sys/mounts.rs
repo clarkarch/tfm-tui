@@ -84,6 +84,13 @@ impl MountTable {
     }
 
     fn parse_capped(text: &str, truncated: bool) -> Self {
+        // A capped read can end mid-line; that tail is not a mount row, so it
+        // is dropped. A complete last line without its newline is still kept.
+        let text = match (truncated, text.rfind('\n')) {
+            (true, Some(end)) => text.get(..=end).unwrap_or(""),
+            (true, None) => "",
+            (false, _) => text,
+        };
         let mut mounts = Vec::new();
         for line in text.lines() {
             if let Some(mount) = parse_line(line) {
@@ -190,7 +197,10 @@ fn parse_line(line: &str) -> Option<Mount> {
         }
     }
     let filesystem = fields.next()?.to_owned();
-    let source = decode_escapes(fields.next().unwrap_or_default());
+    let source = decode_escapes(fields.next()?);
+    if filesystem.is_empty() || source.is_empty() {
+        return None;
+    }
     Some(Mount { major, minor, mount_point: PathBuf::from(mount_point), filesystem, source, source_device: None })
 }
 
@@ -299,6 +309,22 @@ mod tests {
     fn a_truncated_table_is_reported() {
         assert!(!MountTable::parse(SAMPLE).truncated());
         assert!(MountTable::parse_capped(SAMPLE, true).truncated());
+    }
+
+    #[test]
+    fn a_malformed_line_is_dropped_and_a_partial_tail_is_not_a_row() {
+        let table = MountTable::parse("36 29 0:32 / / rw - ext4\n");
+        assert!(table.mounts().is_empty(), "a line without a source is not a mount");
+        let table = MountTable::parse("36 29 0:32 / / rw - ext4  rw\n");
+        assert!(table.mounts().is_empty(), "an empty source is not a mount");
+        let table = MountTable::parse_capped(
+            "36 29 0:32 / / rw - ext4 /dev/sda2 rw\n37 29 8:1 / /media/stick rw - vfat /dev/sd",
+            true,
+        );
+        assert_eq!(table.mounts().len(), 1, "the partial tail is dropped");
+        assert_eq!(table.mounts()[0].source, "/dev/sda2");
+        let table = MountTable::parse_capped("36 29 0:32 / / rw - ext4 /dev/sda2 rw", true);
+        assert!(table.mounts().is_empty(), "a single partial line is dropped");
     }
 
     #[test]

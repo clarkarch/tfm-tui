@@ -316,6 +316,9 @@ impl ShellRuntime {
     pub(super) fn close_dialog(&mut self, cx: &mut Cx<'_>) {
         // Drop any in-flight command test: its editor is going away.
         self.test_generation = self.test_generation.wrapping_add(1);
+        // A chmod follow-up belongs to the dialog that asked for it; a closed
+        // dialog must never run it against a later one.
+        self.props_followup = None;
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }

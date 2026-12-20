@@ -28,7 +28,8 @@
 //! - A held toast keeps its remaining time frozen and resumes with that value.
 //! - A sticky toast never auto-dismisses. The cap only evicts a sticky toast
 //!   when every visible toast is sticky.
-//! - The cap evicts the oldest non-sticky toast and counts it as overflow.
+//! - The cap counts visible toasts, never a fading one, and evicts the oldest
+//!   non-sticky toast as overflow.
 //! - Overflow resets when the stack becomes empty.
 //! - An expanded body is capped at the smaller of 12 rows and half the
 //!   viewport minus the card chrome.
@@ -545,12 +546,13 @@ impl ToastModel {
 
     /// Make room for one new toast.
     ///
-    /// The oldest non-sticky, non-error toast leaves first, then the oldest
-    /// non-sticky error, and only then a sticky toast. If every entry is
-    /// sticky the oldest one still leaves so a new toast always fits.
+    /// Only visible toasts count against the cap, so a fading one never costs
+    /// another its slot. The oldest non-sticky, non-error toast leaves first,
+    /// then the oldest non-sticky error, and only then a sticky toast. If every
+    /// entry is sticky the oldest one still leaves so a new toast always fits.
     fn evict_for_capacity(&mut self, incoming_rows: u16) -> Vec<Effect> {
         let mut effects = Vec::new();
-        while self.toasts.len() >= self.cap_with(incoming_rows) {
+        while self.toasts.iter().filter(|toast| toast.visible()).count() >= self.cap_with(incoming_rows) {
             let evicted = self
                 .toasts
                 .iter()
@@ -1136,6 +1138,21 @@ mod tests {
         assert!(model.toasts().iter().any(|toast| toast.id() == id));
         assert!(model.overflow() > 0);
         assert!(effects.iter().any(|effect| matches!(effect, Effect::OverflowChanged)));
+    }
+
+    #[test]
+    fn fading_toasts_do_not_count_against_the_cap() {
+        let mut model = ToastModel::default();
+        for index in 0..3 {
+            let id = push(&mut model, &format!("a{index}"), "a");
+            let _ = model.dismiss(id);
+        }
+        assert_eq!(model.toasts().len(), 3, "the fading toasts are still held for the view");
+        for index in 0..4 {
+            push(&mut model, &format!("b{index}"), "b");
+        }
+        assert_eq!(model.toasts().iter().filter(|toast| toast.visible()).count(), 4);
+        assert_eq!(model.overflow(), 0, "a fading toast never costs a visible one its slot");
     }
 
     #[test]

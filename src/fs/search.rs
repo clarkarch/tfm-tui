@@ -112,7 +112,9 @@ pub struct SearchHit {
 struct SinkState {
     pending: Vec<SearchHit>,
     last_emit: Instant,
-    emit: EmitBatch,
+    /// A callback is running on another thread; nothing else may emit until it
+    /// returns, so a re-entrant push never deadlocks on the callback lock.
+    emitting: bool,
 }
 
 /// When a [`SearchSink`] emits.
@@ -130,8 +132,13 @@ enum SinkPolicy {
 /// sends one event per hit. A held sink keeps every hit until [`Self::flush`],
 /// which is what streamed loading off wants: one batch before the settle. The
 /// callback receives the pending hits and the entries visited so far.
+///
+/// The callback runs without the pending-hits lock held, so it may call back
+/// into this sink. A callback lock serializes two threads that both want to
+/// emit, and `emitting` keeps a re-entrant call from waiting on itself.
 pub struct SearchSink {
     state: Mutex<SinkState>,
+    emit: Mutex<EmitBatch>,
     visited: AtomicUsize,
     policy: SinkPolicy,
 }
@@ -151,7 +158,8 @@ impl SearchSink {
     #[must_use]
     pub fn new(emit: EmitBatch) -> Self {
         Self {
-            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emit }),
+            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emitting: false }),
+            emit: Mutex::new(emit),
             visited: AtomicUsize::new(0),
             policy: SinkPolicy::Coalescing,
         }
@@ -161,7 +169,8 @@ impl SearchSink {
     #[must_use]
     pub fn held(emit: EmitBatch) -> Self {
         Self {
-            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emit }),
+            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emitting: false }),
+            emit: Mutex::new(emit),
             visited: AtomicUsize::new(0),
             policy: SinkPolicy::Held,
         }
@@ -185,27 +194,57 @@ impl SearchSink {
         };
         state.pending.push(hit);
         let due = state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL;
-        if self.policy == SinkPolicy::Coalescing && due {
-            self.emit_locked(&mut state);
+        let drained = if self.policy == SinkPolicy::Coalescing { claim(&mut state, due) } else { None };
+        drop(state);
+        if let Some(hits) = drained {
+            self.deliver(hits);
         }
     }
 
     /// Emit every pending hit now; a no-op when none is pending.
     pub fn flush(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            self.emit_locked(&mut state);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let drained = claim(&mut state, true);
+        drop(state);
+        if let Some(hits) = drained {
+            self.deliver(hits);
         }
     }
 
-    fn emit_locked(&self, state: &mut SinkState) {
-        if state.pending.is_empty() {
-            return;
+    /// Run the callback for one batch, then drain anything that queued while it
+    /// ran. A poisoned callback lock drops the batch (the session's own hit list
+    /// is still the authoritative result) but always clears `emitting`.
+    fn deliver(&self, mut hits: Vec<SearchHit>) {
+        loop {
+            let visited = self.visited();
+            if let Ok(mut emit) = self.emit.lock() {
+                emit(hits, visited);
+            }
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.emitting = false;
+            let due = self.policy == SinkPolicy::Coalescing
+                && (state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL);
+            let Some(next) = claim(&mut state, due) else {
+                return;
+            };
+            hits = next;
         }
-        let hits = std::mem::take(&mut state.pending);
-        let visited = self.visited();
-        state.last_emit = Instant::now();
-        (state.emit)(hits, visited);
     }
+}
+
+/// Take the pending hits when a callback is not already running and the batch
+/// is due, marking the sink as emitting.
+fn claim(state: &mut SinkState, due: bool) -> Option<Vec<SearchHit>> {
+    if !due || state.emitting || state.pending.is_empty() {
+        return None;
+    }
+    state.emitting = true;
+    state.last_emit = Instant::now();
+    Some(std::mem::take(&mut state.pending))
 }
 
 /// The outcome of one walk.
@@ -466,7 +505,7 @@ impl SearchSession {
             display.clear();
             path_display::encode_bytes_into(&relative_bytes, &mut display);
             let matched = match_name(&display, &self.query);
-            let is_dir = entry.file_type() == FileType::Directory;
+            let is_dir = entry_is_dir(&dir.fd, name, entry.file_type());
             if matched.is_none() && !is_dir {
                 continue;
             }
@@ -489,19 +528,19 @@ impl SearchSession {
     }
 
     /// Flush the sink, then sort, truncate, and return the best ranked hits.
+    ///
+    /// A poisoned hit list is recovered rather than reported as no results: the
+    /// vector is still a valid best-effort set, and an empty answer would hide
+    /// every hit the walk found.
     #[must_use]
     pub fn finish(&self) -> SearchOutcome {
         if let Some(sink) = &self.sink {
             sink.flush();
         }
-        match self.hits.lock() {
-            Ok(mut hits) => {
-                hits.sort_by(compare_hits);
-                hits.truncate(SEARCH_RESULT_LIMIT);
-                SearchOutcome::Found(std::mem::take(&mut *hits))
-            }
-            Err(_) => SearchOutcome::Found(Vec::new()),
-        }
+        let mut hits = self.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        hits.sort_by(compare_hits);
+        hits.truncate(SEARCH_RESULT_LIMIT);
+        SearchOutcome::Found(std::mem::take(&mut *hits))
     }
 
     fn record_failure(&self, error: SearchError) {
@@ -558,6 +597,20 @@ pub fn search_tree(
         }
     }
     Ok(session.finish())
+}
+
+/// Whether one dirent is a directory, statting only when the kernel left the
+/// type unknown (FUSE, NFS, and some overlay filesystems report `DT_UNKNOWN`).
+///
+/// The stat is no-follow, like the listing's fallback, so a symlink to a
+/// directory is never descended.
+fn entry_is_dir(dir: &OwnedFd, name: &[u8], reported: FileType) -> bool {
+    match reported {
+        FileType::Directory => true,
+        FileType::Unknown => sys::stat::stat_at(dir, Path::new(OsStr::from_bytes(name)))
+            .is_ok_and(|metadata| FileType::from_raw_mode(metadata.st_mode) == FileType::Directory),
+        _ => false,
+    }
 }
 
 fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString) -> Option<Entry> {
@@ -689,6 +742,21 @@ mod tests {
         }
     }
 
+    fn hit(name: &str) -> SearchHit {
+        SearchHit {
+            entry: Entry {
+                path: PathBuf::from(name),
+                name: std::ffi::OsString::from(name),
+                kind: EntryKind::File,
+                access: EntryAccess::Unknown,
+                size: None,
+                modified: None,
+                executable: false,
+            },
+            rank: Rank { class: RankClass::Prefix, start: 0, gaps: 0, ranges: Vec::new() },
+        }
+    }
+
     #[test]
     fn a_prefix_outranks_a_word_start_which_outranks_substring_and_subsequence() {
         let query = "cat";
@@ -792,6 +860,68 @@ mod tests {
         let names = names(search(&tree.root, "needle", false));
 
         assert_eq!(names, Vec::<String>::new(), "the outside file needs an explicit descent");
+    }
+
+    #[test]
+    fn an_unknown_dirent_type_falls_back_to_a_no_follow_stat() {
+        use super::entry_is_dir;
+        use rustix::fs::FileType;
+
+        let tree = TempTree::new();
+        tree.dir("folder");
+        tree.file("plain.txt");
+        let fd = crate::sys::dir::open_dir(&tree.root).expect("the root opens");
+
+        assert!(entry_is_dir(&fd, b"folder", FileType::Unknown), "a stat recovers a real directory");
+        assert!(!entry_is_dir(&fd, b"plain.txt", FileType::Unknown), "a file is not descended");
+        assert!(!entry_is_dir(&fd, b"missing", FileType::Unknown), "a vanished name is not descended");
+        assert!(entry_is_dir(&fd, b"folder", FileType::Directory));
+        assert!(!entry_is_dir(&fd, b"folder", FileType::RegularFile), "a known type is never re-statted");
+    }
+
+    #[test]
+    fn a_callback_that_reenters_the_sink_does_not_deadlock() {
+        use std::sync::{Mutex as StdMutex, Weak};
+
+        let slot: Arc<StdMutex<Option<Weak<SearchSink>>>> = Arc::new(StdMutex::new(None));
+        let unlocked = Arc::new(AtomicBool::new(false));
+        let sink = Arc::new(SearchSink::new(Box::new({
+            let slot = Arc::clone(&slot);
+            let unlocked = Arc::clone(&unlocked);
+            move |_hits, _visited| {
+                let reentered = slot.lock().ok().and_then(|slot| slot.as_ref().and_then(Weak::upgrade));
+                if let Some(sink) = reentered {
+                    unlocked.store(sink.state.try_lock().is_ok(), Ordering::Relaxed);
+                    sink.push(hit("from-callback"));
+                    sink.flush();
+                }
+            }
+        })));
+        *slot.lock().expect("the slot") = Some(Arc::downgrade(&sink));
+
+        for index in 0..BATCH_MIN {
+            sink.push(hit(&format!("needle-{index}")));
+        }
+        sink.flush();
+
+        assert!(unlocked.load(Ordering::Relaxed), "the callback runs without the pending-hits lock");
+    }
+
+    #[test]
+    fn a_poisoned_hit_list_still_settles_its_hits() {
+        let session =
+            SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)));
+        super::push_hit_locked(&session.hits, &hit("needle.txt"));
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = session.hits.lock().expect("the hits lock");
+            panic!("poison the hit list");
+        }));
+        assert!(poisoned.is_err());
+
+        match session.finish() {
+            SearchOutcome::Found(hits) => assert_eq!(hits.len(), 1, "the hit is recovered, not reported as empty"),
+            other => panic!("expected hits, got {other:?}"),
+        }
     }
 
     #[test]

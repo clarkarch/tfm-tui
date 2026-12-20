@@ -41,16 +41,36 @@ def _load_production_tree():
 production_tree = _load_production_tree()
 
 
+def count_code_lines(production: str) -> int:
+    """Count non-blank lines that are not comment-only, including block comments."""
+    count = 0
+    in_block = False
+    for line in production.splitlines():
+        stripped = line.strip()
+        if in_block:
+            if "*/" in stripped:
+                in_block = False
+                if stripped.split("*/", 1)[1].strip():
+                    count += 1
+            continue
+        if not stripped or stripped.startswith("//"):
+            continue
+        if stripped.startswith("/*"):
+            if "*/" in stripped:
+                if stripped.split("*/", 1)[1].strip():
+                    count += 1
+            else:
+                in_block = True
+            continue
+        count += 1
+    return count
+
+
 def code_lines(path: Path) -> tuple[int, list[str]]:
     """Production line count and any test-ordering violations for one file."""
     source = path.read_text(encoding="utf-8", errors="replace")
     production, violations = production_tree.strip_test_code(source)
-    count = 0
-    for line in production.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("//"):
-            count += 1
-    return count, violations
+    return count_code_lines(production), violations
 
 
 def load_budget() -> dict:
@@ -66,15 +86,13 @@ def _self_check() -> int:
         "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n": 1,
         "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() {}\n": 2,
         "struct S {\n    #[cfg(test)]\n    hidden: u8,\n    kept: u8,\n}\n": 3,
+        "fn a() {}\n/* note\n * more\n */\nfn b() {}\n": 2,
+        "/* one line */\nfn a() {}\n": 1,
     }
     failures = []
     for source, expected in cases.items():
         production, _ = production_tree.strip_test_code(source)
-        count = sum(
-            1
-            for line in production.splitlines()
-            if line.strip() and not line.strip().startswith("//")
-        )
+        count = count_code_lines(production)
         if count != expected:
             failures.append(f"expected {expected} lines, counted {count} for {source!r}")
     if failures:

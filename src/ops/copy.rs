@@ -297,6 +297,9 @@ fn copy_entry(
     copy_xattrs(&src, &dst);
     file::fchmod(&dst, mode)?;
     file::futimens(&dst, &metadata)?;
+    // A nested member is staged like a top-level one: sync it before the
+    // parent directory is renamed into place.
+    file::fsync(&dst)?;
     progress(plan, total.min(copied));
     end_member(plan, copied);
     Ok(())

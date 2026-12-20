@@ -10,8 +10,10 @@ These files are development aids rather than production code and should not be i
 `dupe-cap.json`. `production-tree.py` mirrors `src/` without `#[cfg(test)]`
 modules so only production code is measured. `check-file-size.py` fails when a
 source file grows past its budget in `file-size-budget.json`. Both run in CI and
-before the final build. The first needs `jscpd` on `PATH` or in `~/.local/bin`,
-and both accept an update mode that tightens the ratchet.
+before the final build. The first needs `jscpd` on `PATH` or in `~/.local/bin`.
+Both accept an update mode that rewrites the ratchet from the current counts:
+after a split that lowers a ceiling, but it can also raise one when a file grew,
+so read the diff before keeping it.
 
 ## Icon benchmark
 

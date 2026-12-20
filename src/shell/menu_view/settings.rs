@@ -324,7 +324,10 @@ fn centered_value_content(
 ) -> opentui::prelude::Content {
     let length = usize::try_from(crate::shell::label::width_of(app, value)).unwrap_or(usize::MAX);
     if length >= width {
-        let text: String = value.chars().take(width).collect();
+        // `width` is display cells, so the cut must measure cells too: a
+        // character count would let a wide glyph run past the value area.
+        let measure = |text: &str| crate::shell::label::width_of(app, text);
+        let text = crate::text::truncate(value, width, &measure);
         return crate::shell::label::styled_content(&text, ranges, match_fg);
     }
     let padding = width - length;
@@ -624,5 +627,21 @@ impl MenuView {
     pub(super) fn set_footer_literal(&mut self, text: &str, with_icon: bool) {
         self.footer.text.set_text(text.to_owned());
         self.footer.icon_slot.visible(with_icon);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::centered_value_content;
+    use opentui::prelude::Color;
+    use opentui::testing::TestApp;
+
+    #[test]
+    fn a_wide_value_is_cut_by_display_cells_not_characters() {
+        let app = TestApp::new(40, 5);
+        let content = centered_value_content(&app, "中文测试中文测试", 8, &[], Color::GREEN);
+        let text = content.plain_text();
+        assert!(crate::shell::label::width_of(&app, &text) <= 8, "{text:?} overflows the 8-cell value");
+        assert!(text.chars().count() < 8, "the cut follows cells, not characters: {text:?}");
     }
 }

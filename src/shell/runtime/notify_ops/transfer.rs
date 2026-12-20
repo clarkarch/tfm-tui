@@ -175,7 +175,7 @@ impl ShellRuntime {
                 continue;
             };
             let target = parent.join(name);
-            let target = unique_path(&target, "copy");
+            let target = unique_path(&target);
             entries.push((from, target));
         }
         let destination = entries.first().and_then(|(_, path)| path.parent().map(Path::to_path_buf));

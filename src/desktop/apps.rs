@@ -117,6 +117,16 @@ pub fn parse_gio_mime(output: &str) -> (Option<AppId>, Vec<AppId>) {
         if trimmed.is_empty() {
             continue;
         }
+        // The default line is recognized wherever it appears: `gio` does not
+        // promise an order between it and the registered section.
+        if trimmed.starts_with("Default application for") {
+            if default.is_none()
+                && let Some(id) = desktop_id_in(trimmed)
+            {
+                default = Some(AppId::new(id));
+            }
+            continue;
+        }
         if trimmed.starts_with("Registered applications:") {
             registered = true;
             continue;
@@ -129,12 +139,8 @@ pub fn parse_gio_mime(output: &str) -> (Option<AppId>, Vec<AppId>) {
             continue;
         };
         let id = AppId::new(id);
-        if registered {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        } else if default.is_none() && trimmed.starts_with("Default application for") {
-            default = Some(id);
+        if registered && !ids.contains(&id) {
+            ids.push(id);
         }
     }
     if let Some(default) = &default {
@@ -164,7 +170,10 @@ pub fn desktop_path(dirs: AppDirs<'_>, id: &AppId) -> Option<PathBuf> {
     if id.as_str().is_empty() || id.as_str().contains('/') {
         return None;
     }
-    dirs.list().into_iter().map(|directory| directory.join(id.as_str())).find(|path| stat(path).is_ok())
+    dirs.list()
+        .into_iter()
+        .map(|directory| directory.join(id.as_str()))
+        .find(|path| stat(path).is_ok_and(|stat| crate::sys::stat::is_file(&stat)))
 }
 
 /// The first non-localized `Name=` inside `[Desktop Entry]`.
@@ -265,15 +274,9 @@ pub fn apps_for_with(
     if let Some(mime) = extension.as_deref().and_then(&mime_for_extension)
         && probed.as_deref() != Some(mime.as_str())
     {
-        match collect(&mime, &mut run, dirs) {
-            Ok(apps) => return Ok(apps),
-            Err(error) if tried_any => return Err(error),
-            Err(error) => return Err(error),
-        }
-    } else if tried_any {
-        return Ok(Vec::new());
+        return collect(&mime, &mut run, dirs);
     }
-    Err(AppError::Unavailable)
+    if tried_any { Ok(Vec::new()) } else { Err(AppError::Unavailable) }
 }
 
 fn collect(
@@ -340,6 +343,22 @@ mod tests {
         let (default, ids) = parse_gio_mime(output);
         assert_eq!(default, None);
         assert_eq!(ids.first().map(AppId::as_str), Some("b.App.desktop"));
+    }
+
+    #[test]
+    fn a_directory_named_like_a_desktop_file_is_not_an_app() {
+        let (data, home) = dirs();
+        let dirs = AppDirs { data_home: &data, home: &home };
+        std::fs::create_dir_all(data.join("applications/fake.App.desktop")).expect("the fake app directory");
+        assert_eq!(desktop_path(dirs, &AppId::new("fake.App.desktop")), None, "only a file is an app");
+    }
+
+    #[test]
+    fn the_default_is_read_even_after_the_registered_section() {
+        let output = "Registered applications:\n\ta.App.desktop\nDefault application for “text/plain”: b.App.desktop\n";
+        let (default, ids) = parse_gio_mime(output);
+        assert_eq!(default, Some(AppId::new("b.App.desktop")));
+        assert_eq!(ids.first().map(AppId::as_str), Some("b.App.desktop"), "the default is still first");
     }
 
     #[test]

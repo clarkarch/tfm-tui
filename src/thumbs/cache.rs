@@ -294,13 +294,15 @@ impl ThumbnailCache {
         self.mode
     }
 
-    /// Replace the cache mode. Turning it off frees the decoded pixels.
+    /// Replace the cache mode. Turning it off frees the decoded pixels and the
+    /// failure sentinels, so a later session never inherits them.
     pub fn set_mode(&mut self, mode: CacheMode) {
         if mode == CacheMode::Off {
             self.entries.clear();
             self.bytes = 0;
             self.hot.clear();
             self.hot_order.clear();
+            self.failures.clear();
         }
         self.mode = mode;
     }
@@ -413,8 +415,11 @@ impl ThumbnailCache {
     }
 
     /// Record one failure, bounding the sentinel list.
+    ///
+    /// `Off` keeps no cache state at all, so it stores no sentinel a later
+    /// `Memory` or `Disk` session would wrongly trust.
     pub fn mark_failed(&mut self, key: ThumbnailKey) {
-        if self.is_failed(&key) {
+        if self.mode == CacheMode::Off || self.is_failed(&key) {
             return;
         }
         while self.failures.len() >= self.failure_cap {
@@ -710,6 +715,9 @@ mod tests {
         let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
         let stale = root.join("stale.png.1.2.tmp");
         std::fs::write(&stale, b"half").expect("the temp writes");
+        let file = std::fs::OpenOptions::new().write(true).open(&stale).expect("the temp opens");
+        let old = SystemTime::now().checked_sub(Duration::from_secs(3600)).expect("an old time");
+        file.set_times(std::fs::FileTimes::new().set_modified(old)).expect("the old time writes");
         tier.prune(1024);
         assert!(!stale.exists(), "the abandoned temp entry is gone");
         let _ = std::fs::remove_dir_all(&root);
@@ -875,5 +883,30 @@ mod tests {
 
         assert!(tier.read(&key).expect("the entry reads").is_none(), "the corrupt entry is gone");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn off_mode_stores_no_failure_sentinel() {
+        let mut cache = ThumbnailCache::new(1 << 20, 8, None);
+        let key = key("a.png");
+        cache.set_mode(CacheMode::Off);
+        cache.mark_failed(key.clone());
+        cache.set_mode(CacheMode::Memory);
+
+        assert!(!cache.is_failed(&key), "an off session leaves no sentinel for the next one");
+        assert_eq!(cache.failures_len(), 0);
+    }
+
+    #[test]
+    fn entering_off_drops_the_failure_sentinels() {
+        let mut cache = ThumbnailCache::new(1 << 20, 8, None);
+        let key = key("a.png");
+        cache.mark_failed(key.clone());
+        assert_eq!(cache.failures_len(), 1);
+
+        cache.set_mode(CacheMode::Off);
+        cache.set_mode(CacheMode::Disk);
+
+        assert!(!cache.is_failed(&key), "a later session does not inherit the old failure");
     }
 }

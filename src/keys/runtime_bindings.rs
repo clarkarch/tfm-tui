@@ -21,8 +21,9 @@
 //! - An action with an empty shortcut list has no binding anywhere.
 //! - A shortcut that the engine cannot parse binds nothing; `new` and
 //!   `reload` return one [`BindingError`] for it instead of dropping it.
-//! - The engine handle is shared with the input closure as an `Rc` clone;
-//!   replacing the layer updates every handle.
+//! - The engine handle is shared with the input closure by cloning `Keymap`
+//!   (which holds an `Rc` internally); replacing the layer updates every
+//!   handle.
 
 use super::action::Action;
 use super::presets::{BindingTable, KEY_ALIASES};

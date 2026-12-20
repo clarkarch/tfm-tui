@@ -169,9 +169,6 @@ pub fn resolve(settings: &ThemeSettings, terminal: &TerminalThemeInput) -> Resul
         ResolvedMode::Dark => preset.dark,
         ResolvedMode::Light => preset.light,
     };
-    if theme.mode != mode {
-        theme.mode = mode;
-    }
     apply_overrides(&mut theme, settings.overrides());
     Ok(ThemeResolution { theme, fallback })
 }
@@ -446,6 +443,14 @@ mod tests {
                     resolve(&settings(theme.slug, mode), &TerminalThemeInput::new()).expect("every built-in resolves");
                 assert_eq!(resolution.theme(), &authored, "{} {mode:?}", theme.slug);
             }
+        }
+    }
+
+    #[test]
+    fn every_builtin_palette_declares_the_mode_it_was_authored_for() {
+        for preset in BUILT_INS {
+            assert_eq!(preset.dark.mode, ResolvedMode::Dark, "{} dark", preset.slug);
+            assert_eq!(preset.light.mode, ResolvedMode::Light, "{} light", preset.slug);
         }
     }
 

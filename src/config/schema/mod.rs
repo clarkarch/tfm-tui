@@ -1591,7 +1591,6 @@ static BASE_SPECS: &[SettingSpec] = &[
 ];
 
 /// Visit every supported setting in schema order.
-#[allow(clippy::too_many_lines, reason = "one ordered table is the schema's single source of truth")]
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
     BASE_SPECS.iter().copied().chain(ThemeOverrides::keys().map(override_spec)).chain(Action::all().map(binding_spec))
 }

@@ -19,7 +19,7 @@
 //!   per worker, a waiter can never starve a thread that is holding nothing.
 //! - A permit releases on drop, so a failed or panicking decode cannot leak one.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// A bounded permit gate that keeps the CPU queue shallow.
 #[derive(Debug)]
@@ -39,17 +39,13 @@ impl Gate {
 
     /// Take one permit, waiting while none is free.
     ///
-    /// The returned permit releases on drop.
+    /// The returned permit releases on drop. A poisoned permit mutex is
+    /// recovered, never bypassed, so an acquire and its release stay paired.
     #[must_use]
     pub fn acquire(self: &Arc<Self>) -> Permit {
-        let Ok(mut permits) = self.permits.lock() else {
-            return Permit { gate: Arc::clone(self) };
-        };
+        let mut permits = self.permits.lock().unwrap_or_else(PoisonError::into_inner);
         while *permits == 0 {
-            match self.released.wait(permits) {
-                Ok(next) => permits = next,
-                Err(poisoned) => permits = poisoned.into_inner(),
-            }
+            permits = self.released.wait(permits).unwrap_or_else(PoisonError::into_inner);
         }
         *permits = permits.saturating_sub(1);
         Permit { gate: Arc::clone(self) }
@@ -57,7 +53,8 @@ impl Gate {
 
     /// Return one permit and wake one waiter.
     fn release(&self) {
-        if let Ok(mut permits) = self.permits.lock() {
+        {
+            let mut permits = self.permits.lock().unwrap_or_else(PoisonError::into_inner);
             *permits = permits.saturating_add(1).min(self.bound);
         }
         self.released.notify_one();
@@ -114,5 +111,29 @@ mod tests {
         drop(held_permit);
         assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "one release wakes it");
         let _ = handle.join();
+    }
+
+    #[test]
+    fn a_poisoned_permit_mutex_still_counts_acquisitions_and_releases() {
+        let gate = Arc::new(Gate::new(1));
+        let poisoner = Arc::clone(&gate);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.permits.lock().expect("the permits lock");
+            panic!("poison the permits");
+        })
+        .join();
+
+        let permit = gate.acquire();
+        assert_eq!(
+            *gate.permits.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            0,
+            "the acquire decremented the recovered count"
+        );
+        drop(permit);
+        assert_eq!(
+            *gate.permits.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            1,
+            "the release returned it"
+        );
     }
 }

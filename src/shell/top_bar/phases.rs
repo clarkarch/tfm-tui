@@ -17,22 +17,39 @@ pub(super) enum NavPhase {
     EnabledHovered,
 }
 
+/// Whether the pointer is over one navigation button, the hover axis of
+/// [`NavPhase`]. A two-variant state keeps the shared phase table free of a
+/// second boolean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hover {
+    /// The pointer is elsewhere.
+    Resting,
+    /// The pointer is over the button.
+    Hovered,
+}
+
+impl Hover {
+    const fn of(hovered: bool) -> Self {
+        if hovered { Self::Hovered } else { Self::Resting }
+    }
+}
+
 impl NavPhase {
     pub(super) const fn with_enabled(self, enabled: bool) -> Self {
-        match (enabled, self.hovered()) {
-            (false, false) => Self::DisabledResting,
-            (false, true) => Self::DisabledHovered,
-            (true, false) => Self::EnabledResting,
-            (true, true) => Self::EnabledHovered,
-        }
+        Self::of(enabled, Hover::of(self.hovered()))
     }
 
     pub(super) const fn with_hovered(self, hovered: bool) -> Self {
-        match (self.enabled(), hovered) {
-            (false, false) => Self::DisabledResting,
-            (false, true) => Self::DisabledHovered,
-            (true, false) => Self::EnabledResting,
-            (true, true) => Self::EnabledHovered,
+        Self::of(self.enabled(), Hover::of(hovered))
+    }
+
+    /// The one phase table both setters share.
+    const fn of(enabled: bool, hovered: Hover) -> Self {
+        match (enabled, hovered) {
+            (false, Hover::Resting) => Self::DisabledResting,
+            (false, Hover::Hovered) => Self::DisabledHovered,
+            (true, Hover::Resting) => Self::EnabledResting,
+            (true, Hover::Hovered) => Self::EnabledHovered,
         }
     }
 
@@ -116,6 +133,29 @@ impl CrumbEmphasis {
         match kind {
             CrumbKind::Current | CrumbKind::Virtual => Self::Current,
             CrumbKind::Base | CrumbKind::Segment => Self::Parent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NavPhase;
+
+    #[test]
+    fn the_two_phase_setters_agree_on_every_combination() {
+        let phases =
+            [NavPhase::DisabledResting, NavPhase::DisabledHovered, NavPhase::EnabledResting, NavPhase::EnabledHovered];
+        for phase in phases {
+            for enabled in [false, true] {
+                let next = phase.with_enabled(enabled);
+                assert_eq!(next.enabled(), enabled, "the enabled setter takes its axis");
+                assert_eq!(next.hovered(), phase.hovered(), "the enabled setter keeps hover");
+            }
+            for hovered in [false, true] {
+                let next = phase.with_hovered(hovered);
+                assert_eq!(next.enabled(), phase.enabled(), "the hover setter keeps enabled");
+                assert_eq!(next.hovered(), hovered, "the hover setter takes its axis");
+            }
         }
     }
 }

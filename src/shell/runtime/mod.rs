@@ -6360,6 +6360,7 @@ mod tests {
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
                 side: PaneSide::First,
+                epoch: 0,
                 generation,
                 hits: vec![search_hit("one"), search_hit("two")],
                 visited: 17,
@@ -6371,6 +6372,7 @@ mod tests {
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
                 side: PaneSide::First,
+                epoch: 0,
                 generation,
                 hits: vec![search_hit("three")],
                 visited: 33,
@@ -6382,6 +6384,7 @@ mod tests {
         app.proxy()
             .send(super::RuntimeEvent::SearchSettled {
                 side: PaneSide::First,
+                epoch: 0,
                 generation,
                 outcome: crate::fs::search::SearchOutcome::Found(Vec::new()),
             })
@@ -6393,6 +6396,7 @@ mod tests {
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
                 side: PaneSide::First,
+                epoch: 0,
                 generation,
                 hits: vec![search_hit("again")],
                 visited: 4,
@@ -7179,8 +7183,9 @@ mod tests {
             "both panes share a search generation, the case the pane context must separate"
         );
 
+        let epoch = runtime.borrow().pane(PaneSide::Second).listing_epoch;
         runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
-            this.search_batch(&app, generation, vec![search_hit("hit")], 7);
+            this.search_batch(&app, epoch, generation, vec![search_hit("hit")], 7);
         });
 
         let walking = |side| match runtime.borrow().pane(side).tabs.browser().search() {
@@ -7191,6 +7196,71 @@ mod tests {
         };
         assert_eq!(walking(PaneSide::Second), Some((7, 1)), "the owner applies the batch");
         assert_eq!(walking(PaneSide::First), Some((0, 0)), "the other pane keeps its own progress");
+    }
+
+    #[test]
+    fn a_search_batch_from_a_hidden_tab_cannot_land_in_the_visible_one() {
+        use crate::browser::{Event as BrowserEvent, Search, SearchPhase, SearchScope};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("the sub folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+
+        // The first tab starts a recursive walk and keeps its pane stamp.
+        let (epoch, generation) = {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, BrowserEvent::OpenSearch { query: "x".to_owned(), recursive: true });
+            let generation = runtime.active_pane().tabs.browser().search_generation();
+            let _ = runtime.active_pane_mut().tabs.browser_mut().transition(BrowserEvent::SearchDue { generation });
+            (runtime.active_pane().listing_epoch, generation)
+        };
+
+        // A second tab becomes visible and starts its own walk. Its browser
+        // counter collides with the first tab's, so only the epoch can tell
+        // the two walks apart.
+        runtime.borrow_mut().open_tab_at(&app, Location::Directory(sub), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                !matches!(
+                    runtime.borrow().active_pane().tabs.browser().phase(),
+                    crate::browser::Phase::Loading { .. } | crate::browser::Phase::Streaming { .. }
+                )
+            }),
+            "the new tab's listing settles before its search starts"
+        );
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, BrowserEvent::OpenSearch { query: "x".to_owned(), recursive: true });
+            let visible = runtime.active_pane().tabs.browser().search_generation();
+            assert_eq!(visible, generation, "both browsers share a generation");
+            let _ = runtime
+                .active_pane_mut()
+                .tabs
+                .browser_mut()
+                .transition(BrowserEvent::SearchDue { generation: visible });
+        }
+        assert!(runtime.borrow().active_pane().listing_epoch > epoch, "the tab switch bumps the epoch");
+
+        app.proxy()
+            .send(super::RuntimeEvent::SearchBatch {
+                side: PaneSide::First,
+                epoch,
+                generation,
+                hits: vec![search_hit("stale")],
+                visited: 7,
+            })
+            .expect("the stale batch sends");
+        app.advance(Duration::ZERO);
+
+        let walking = match runtime.borrow().active_pane().tabs.browser().search() {
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Walking { hits, visited }), .. } => {
+                Some((*visited, hits.len()))
+            }
+            _ => None,
+        };
+        assert_eq!(walking, Some((0, 0)), "the hidden tab's batch never lands in the visible one");
     }
 
     #[test]

@@ -11,15 +11,15 @@
 
 [appearance]
 # Palette and interface appearance settings.
-name = "tokyonight"                # Pick a theme, or System to match your terminal.
-mode = "dark"                      # Choose dark or light, or let the terminal decide.
-ui-style = "solid"                 # Choose solid or outlined surfaces.
-transparent-bg = "off"             # Show your terminal background behind the app; off keeps the set color.
-icon-style = "filled"              # Choose filled or outline icon artwork.
-icon-transparency = "flatten"      # Choose how transparent icons look.
-icon-mode = "raster"               # Choose pictures, half blocks, or text symbols.
-scrim-style = "fill"               # Fill paints a translucent layer, dim fades the content, none leaves it clear.
-scrim-strength = 50                # How much a modal backdrop darkens, from 0 to 80 percent.
+name = "tokyonight"                        # Pick a theme, or System to match your terminal.
+mode = "dark"                              # Choose dark or light, or let the terminal decide.
+ui-style = "solid"                         # Choose solid or outlined surfaces.
+transparent-bg = "off"                     # Show your terminal background behind the app; off keeps the set color.
+icon-style = "filled"                      # Choose filled or outline icon artwork.
+icon-transparency = "flatten"              # Choose how transparent icons look.
+icon-mode = "raster"                       # Choose pictures, half blocks, or text symbols.
+scrim-style = "fill"                       # Fill paints a translucent layer, dim fades the content, none leaves it clear.
+scrim-strength = 50                        # How much a modal backdrop darkens, from 0 to 80 percent.
 # Flat color overrides, applied after the preset and mode resolve.
 # Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.
 # Uncomment any line to pin that color. Values below are the Tokyo
@@ -62,214 +62,197 @@ scrim-strength = 50                # How much a modal backdrop darkens, from 0 t
 
 [file-view]
 # File view settings.
-# view = "grid"                    # Choose the startup file view.
-show-hidden = false                # Show dotfiles in the file area.
-sort = "name"                      # Choose the file sort mode.
-sort-direction = "ascending"       # Flip the sort order.
-zoom = 0                           # Scale grid tiles from -2 to 4.
-wrap = "none"                      # Wrap file names by character or word, or keep one line.
-truncate-position = "right"        # Where the ellipsis sits when a name is cut: left, middle, or right.
-tile-width = 20                    # Grid tile width in cells, from 8 to 32. Zoom scales it.
-tile-height = 5                    # Grid tile height in cells, from 3 to 16. Zoom scales it.
-tile-gap = 0                       # Space between grid tiles in cells, from 0 to 4.
-icon-size = 3                      # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
-thumbnail-fit = "fit"              # Fit shows it all, crop fills the box, stretch distorts.
-list-row-height = 1                # List row height in cells, from 1 to 4.
-# type-to-search = true            # Start a search by typing a printable key in the file area.
-navigate-during-search = true      # Arrow keys move the highlight while the search box is open, not the text cursor.
-recursive-search = false           # Search every folder inside this one, not just the open folder.
-match-highlight = true             # Tint the matched characters in search results.
-hidden-muted = true                # Dim dotfiles and their icons.
-folder-icons = true                # Show identity, lock, and link artwork on folder tiles.
-tab-bar = false                    # Always show the tab strip, even with one tab.
-dual-pane = false                  # Show two file panes side by side.
+# view = "grid"                            # Choose the startup file view.
+show-hidden = false                        # Show dotfiles in the file area.
+sort = "name"                              # Choose the file sort mode.
+sort-direction = "ascending"               # Flip the sort order.
+zoom = 0                                   # Scale grid tiles from -2 to 4.
+wrap = "none"                              # Wrap file names by character or word, or keep one line.
+truncate-position = "right"                # Where the ellipsis sits when a name is cut: left, middle, or right.
+tile-width = 20                            # Grid tile width in cells, from 8 to 32. Zoom scales it.
+tile-height = 5                            # Grid tile height in cells, from 3 to 16. Zoom scales it.
+tile-gap = 0                               # Space between grid tiles in cells, from 0 to 4.
+icon-size = 3                              # Grid icon height in cells, from 1 to 8. The slot is twice as wide.
+thumbnail-fit = "fit"                      # Fit shows it all, crop fills the box, stretch distorts.
+list-row-height = 1                        # List row height in cells, from 1 to 4.
+# type-to-search = true                    # Start a search by typing a printable key in the file area.
+navigate-during-search = true              # Arrow keys move the highlight while the search box is open, not the text cursor.
+recursive-search = false                   # Search every folder inside this one, not just the open folder.
+match-highlight = true                     # Tint the matched characters in search results.
+hidden-muted = true                        # Dim dotfiles and their icons.
+folder-icons = true                        # Show identity, lock, and link artwork on folder tiles.
+tab-bar = false                            # Always show the tab strip, even with one tab.
+dual-pane = false                          # Show two file panes side by side.
 
 [sidebar]
 # Places sidebar settings.
-sidebar-width = 24                 # Places sidebar width in cells, from 12 to 48.
-section-titles = false             # Name each sidebar group instead of using dividers.
-title = "tfm"                      # Show the tfm wordmark, the Files wordmark, or nothing above the sidebar.
-folder-icons = true                # Show the icon for each user folder.
-section-title-position = "left"    # Place section titles left, middle, or right.
-show-recent = true                 # Show the Recent place in the sidebar.
-show-starred = true                # Show the Starred place in the sidebar.
-show-trash = true                  # Show Trash in the sidebar when it exists.
-show-user-dirs = true              # Show folders like Documents and Downloads.
-show-bookmarks = true              # Show your saved bookmarks.
-show-devices = true                # Show drives in the sidebar.
+sidebar-width = 24                         # Places sidebar width in cells, from 12 to 48.
+section-titles = false                     # Name each sidebar group instead of using dividers.
+title = "tfm"                              # Show the tfm wordmark, the Files wordmark, or nothing above the sidebar.
+folder-icons = true                        # Show the icon for each user folder.
+section-title-position = "left"            # Place section titles left, middle, or right.
+show-recent = true                         # Show the Recent place in the sidebar.
+show-starred = true                        # Show the Starred place in the sidebar.
+show-trash = true                          # Show Trash in the sidebar when it exists.
+show-user-dirs = true                      # Show folders like Documents and Downloads.
+show-bookmarks = true                      # Show your saved bookmarks.
+show-devices = true                        # Show drives in the sidebar.
 
 [preview]
 # Preview pane settings.
-preview-width = 40                 # Preview pane width in cells, from 20 to 80.
-preview-enabled = false            # Start with the preview pane open. F3 toggles it any time.
-wrap = "none"                      # Wrap preview code and Markdown fences by character or word, or keep one line.
-line-numbers = false               # Show the line-number gutter beside code.
-markdown-style = "rendered"        # Show Markdown rendered, or as its source text.
-info = "none"                      # Show the name, the path, both, or no header at all.
-info-details = false               # Add a muted kind, size, and modified line under the header.
-divider = false                    # Draw a rule under the header. Ignored when the header is off.
-entry-style = "tree"               # Show a preview's entries as a tree with counts or as a flat list.
-folder-summary = false             # Show the counts above a folder tree.
-tree-style = "line"                # Choose the branch connectors of a folder tree.
-tree-connector-color = false       # Color a folder tree's branch connectors like their entry. Off keeps them muted.
-folder-icons = true                # Show an icon beside each folder preview entry.
+preview-width = 40                         # Preview pane width in cells, from 20 to 80.
+preview-enabled = false                    # Start with the preview pane open. F3 toggles it any time.
+wrap = "none"                              # Wrap preview code and Markdown fences by character or word, or keep one line.
+line-numbers = false                       # Show the line-number gutter beside code.
+markdown-style = "rendered"                # Show Markdown rendered, or as its source text.
+info = "none"                              # Show the name, the path, both, or no header at all.
+info-details = false                       # Add a muted kind, size, and modified line under the header.
+divider = false                            # Draw a rule under the header. Ignored when the header is off.
+entry-style = "tree"                       # Show a preview's entries as a tree with counts or as a flat list.
+folder-summary = false                     # Show the counts above a folder tree.
+tree-style = "line"                        # Choose the branch connectors of a folder tree.
+tree-connector-color = false               # Color a folder tree's branch connectors like their entry. Off keeps them muted.
+folder-icons = true                        # Show an icon beside each folder preview entry.
 
 [terminal]
 # Embedded terminal settings.
-height = 12                        # Drawer height in rows, from 4 to 30.
-inside-file-view = true            # Place the drawer inside the file area instead of below the workspace.
-scrollback-mb = 10                 # Scrollback size in MiB, from 1 to 64.
-theme-sync = true                  # Recolor the shell when the theme changes.
-keep-open-on-exit = false          # Keep the final screen after the shell exits.
-paste-on-drop = true               # Paste dropped paths into the shell.
-open-at-home = false               # Start the shell in your home folder.
-shell = ""                         # The shell to run. Empty uses your login shell.
+height = 12                                # Drawer height in rows, from 4 to 30.
+inside-file-view = true                    # Place the drawer inside the file area instead of below the workspace.
+scrollback-mb = 10                         # Scrollback size in MiB, from 1 to 64.
+theme-sync = true                          # Recolor the shell when the theme changes.
+keep-open-on-exit = false                  # Keep the final screen after the shell exits.
+paste-on-drop = true                       # Paste dropped paths into the shell.
+open-at-home = false                       # Start the shell in your home folder.
+shell = ""                                 # The shell to run. Empty uses your login shell.
 
 [status-bar]
 # Status bar settings.
-enabled = true                     # Show the selection bar in the file area.
-align = "right"                    # Place the bar text left, center, or right.
-padding = 1                        # Horizontal padding in cells, from 0 to 4.
-surface = "transparent"            # Follow the file surface, use the raised surface, or stay transparent.
-count = "selected"                 # Show no count, the selected count, or the selected count with the visible total.
-show-size = true                   # Show the total size of the selection.
-size-format = "human"              # Show short units or the exact byte count.
-show-hidden = false                # Count hidden items in the open folder.
-show-breakdown = false             # Split the count into folders and files.
-show-sort = false                  # Show the live sort mode and direction.
-show-view = false                  # Show the live grid or list view.
-click-action = "none"              # Run nothing, invert the selection, or clear it when the bar is clicked.
-position = "bottom"                # Place the bar at the bottom or above the path bar.
-transient = true                   # Briefly replace the summary with a navigation message.
-transient-ms = 2500                # Milliseconds a transient message stays, from 500 to 10000.
-transient-navigation = true        # Name the target folder after navigation.
+enabled = true                             # Show the selection bar in the file area.
+align = "right"                            # Place the bar text left, center, or right.
+padding = 1                                # Horizontal padding in cells, from 0 to 4.
+surface = "transparent"                    # Follow the file surface, use the raised surface, or stay transparent.
+count = "selected"                         # Show no count, the selected count, or the selected count with the visible total.
+show-size = true                           # Show the total size of the selection.
+size-format = "human"                      # Show short units or the exact byte count.
+show-hidden = false                        # Count hidden items in the open folder.
+show-breakdown = false                     # Split the count into folders and files.
+show-sort = false                          # Show the live sort mode and direction.
+show-view = false                          # Show the live grid or list view.
+click-action = "none"                      # Run nothing, invert the selection, or clear it when the bar is clicked.
+position = "bottom"                        # Place the bar at the bottom or above the path bar.
+transient = true                           # Briefly replace the summary with a navigation message.
+transient-ms = 2500                        # Milliseconds a transient message stays, from 500 to 10000.
+transient-navigation = true                # Name the target folder after navigation.
 
 [behavior]
 # Interaction threshold settings.
-double-click-ms = 300              # Milliseconds between two clicks that open an item, from 100 to 2000.
-drag-threshold-cells = 1           # Cells of movement before a press becomes a drag, from 1 to 5.
-loading-delay-ms = 150             # Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing.
-wheel-step = 1                     # Wheel notch step, from 1 to 20: rows in list view, cells in grid view.
-smooth-scrolling = false           # Glide wheel notches and focus reveals instead of jumping.
-smooth-scroll-ms = 160             # How long a scroll takes to settle, from 0 to 800; 0 is instant.
-restore-session = false            # Reopen the last session's tabs on startup.
+double-click-ms = 300                      # Milliseconds between two clicks that open an item, from 100 to 2000.
+drag-threshold-cells = 1                   # Cells of movement before a press becomes a drag, from 1 to 5.
+loading-delay-ms = 150                     # Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing.
+wheel-step = 1                             # Wheel notch step, from 1 to 20: rows in list view, cells in grid view.
+smooth-scrolling = false                   # Glide wheel notches and focus reveals instead of jumping.
+smooth-scroll-ms = 160                     # How long a scroll takes to settle, from 0 to 800; 0 is instant.
+restore-session = false                    # Reopen the last session's tabs on startup.
 
 [notifications]
 # Notification settings.
-duration-ms = 3000                 # Milliseconds a toast stays, from 1000 to 10000.
-verbosity = "all"                  # Show every toast, results only, or errors only. Errors always show.
-desktop = "auto"                   # Send a desktop notice when the terminal is unfocused: auto, always, or off.
-position = "top-right"             # Anchor the toast stack in a corner: top or bottom, left or right.
-bar-style = "blocks"               # Pick the progress bar glyphs; the percent shows whenever the total is known.
-show-icons = false                 # Show a level icon on each toast; off colors the sentence by level.
-animation = true                   # Slide and fade toasts, and reflow the stack with motion.
+duration-ms = 3000                         # Milliseconds a toast stays, from 1000 to 10000.
+verbosity = "all"                          # Show every toast, results only, or errors only. Errors always show.
+desktop = "auto"                           # Send a desktop notice when the terminal is unfocused: auto, always, or off.
+position = "top-right"                     # Anchor the toast stack in a corner: top or bottom, left or right.
+bar-style = "blocks"                       # Pick the progress bar glyphs; the percent shows whenever the total is known.
+show-icons = false                         # Show a level icon on each toast; off colors the sentence by level.
+animation = true                           # Slide and fade toasts, and reflow the stack with motion.
 
 [keys]
 # Keybinding settings.
-preset = "tfm"                     # Choose the TfM or Yazi shortcuts.
+preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # One list per action. An empty list unbinds the action.
 # Aliases like enter/return and ctrl/control mean the same key.
 # One item may be a comma list of keys, such as ctrl+a,ctrl+b.
-# app actions
-# "app.quit" = ["ctrl+q"]          # Leave tfm.
-# "app.restart" = ["ctrl+alt+r"]   # Restart tfm.
-# "app.menu" = ["escape"]          # Open the main menu.
-# "app.help" = ["f1"]              # Open the help panel.
-# "app.palette" = ["ctrl+p"]       # Search commands.
-# "app.debug-overlay" = ["f9"]     # Show frame statistics.
-# file actions
-# "file.copy" = ["ctrl+c"]         # Copy the selected items.
-# "file.cut" = ["ctrl+x"]          # Cut the selected items.
-# "file.paste" = ["ctrl+v"]        # Paste copied items.
-# "file.duplicate" = ["ctrl+d"]    # Copy items next to the originals.
-# "file.trash" = ["delete"]        # Move items to Trash.
-# "file.delete-forever" = ["shift+delete"]# Delete items for good.
-# "file.rename" = ["f2"]           # Rename one item in place.
-# "file.undo" = ["ctrl+z"]         # Undo the last file change.
-# "file.redo" = ["ctrl+y"]         # Redo the undone change.
-# "file.new-file" = ["ctrl+alt+n"] # Create a file in place.
-# "file.new-folder" = ["ctrl+shift+n"]# Create a folder in place.
-# nav actions
-# "nav.parent" = ["backspace", "alt+up"]# Go up one folder.
-# "nav.back" = ["alt+left"]        # Go to the previous place.
-# "nav.forward" = ["alt+right"]    # Go to the next place.
-# "nav.home" = ["alt+home"]        # Go to your home folder.
-# "nav.path-editor" = ["ctrl+l"]   # Edit the path.
-# move actions
-# "move.up" = ["up"]               # Move up one row, or one item in the list.
-# "move.down" = ["down"]           # Move down one row, or one item in the list.
-# "move.left" = ["left"]           # Move left one item.
-# "move.right" = ["right"]         # Move right.
-# "move.first" = ["home"]          # Move to the first item.
-# "move.last" = ["end"]            # Move to the last item.
-# "move.page-up" = ["pageup"]      # Move up one page.
-# "move.page-down" = ["pagedown"]  # Move down one page.
-# select actions
-# "select.range-up" = ["shift+up"] # Extend the selection up.
-# "select.range-down" = ["shift+down"]# Extend the selection down.
-# "select.range-left" = ["shift+left"]# Extend the selection left.
-# "select.range-right" = ["shift+right"]# Extend the selection right.
-# "select.range-first" = ["shift+home"]# Extend the selection to the first item.
-# "select.range-last" = ["shift+end"]# Extend the selection to the last item.
-# move actions
-# "move.open" = ["enter"]          # Open or run the focused item.
-# select actions
-# "select.toggle" = ["space"]      # Select or deselect one item.
-# "select.all" = ["ctrl+a"]        # Select every visible item.
-# view actions
-# "view.hidden" = ["ctrl+h"]       # Show or hide dotfiles.
-# "view.reload-places" = ["ctrl+r"]# Refresh the places sidebar.
-# "view.preview" = ["f3"]          # Show or hide the preview.
-# "view.switch" = ["ctrl+g"]       # Switch between grid and list.
-# "view.zoom-in" = ["ctrl+="]      # Make tiles bigger.
-# "view.zoom-out" = ["ctrl+-"]     # Make tiles smaller.
-# tab actions
-# "tab.new" = ["ctrl+t"]           # Open a new tab.
-# "tab.close" = ["ctrl+w"]         # Close the current tab.
-# "tab.next" = ["ctrl+tab"]        # Go to the next tab.
-# "tab.previous" = ["ctrl+shift+tab"]# Go to the previous tab.
-# pane actions
-# "pane.toggle" = ["ctrl+shift+d"] # Show or hide the second pane.
-# "pane.switch" = ["tab"]          # Move focus to the other pane.
-# "pane.copy" = ["f5"]             # Copy the selection to the other pane.
-# "pane.move" = ["f6"]             # Move the selection to the other pane.
-# "pane.open" = []                 # Open the focused item in the other pane.
-# terminal actions
-# "terminal.toggle" = ["f4", "ctrl+`"]# Open or close the shell.
-# archive actions
-# "archive.extract" = ["f7"]       # Extract into this folder.
-# "archive.compress" = ["f8"]      # Create an archive.
-# file actions
-# "file.open-with" = ["f10"]       # Choose an application.
-# "file.properties" = ["alt+enter"]# Show details and permissions.
-# "file.run" = ["f11"]             # Run the selected program.
-# "file.run-terminal" = ["f12"]    # Run the selected program in the shell.
-# listing actions
-# "listing.sort" = []              # Change the sort order.
-# "listing.search" = ["/"]         # Search the listing.
-# "listing.reverse-sort" = []      # Reverse the sort direction.
-# "listing.refresh" = []           # Refresh the current folder.
-# select actions
-# "select.invert" = []             # Select the items that aren't.
-# trash actions
-# "trash.empty" = []               # Permanently empty Trash.
-# "trash.restore" = []             # Restore items to where they were.
-# device actions
-# "device.eject" = []              # Safely remove a device.
-# "device.mount" = []              # Connect a network share.
-# "device.disconnect" = []         # Disconnect a network share.
+# "app.quit" = ["ctrl+q"]                  # Leave tfm.
+# "app.restart" = ["ctrl+alt+r"]           # Restart tfm.
+# "app.menu" = ["escape"]                  # Open the main menu.
+# "app.help" = ["f1"]                      # Open the help panel.
+# "app.palette" = ["ctrl+p"]               # Search commands.
+# "app.debug-overlay" = ["f9"]             # Show frame statistics.
+# "file.copy" = ["ctrl+c"]                 # Copy the selected items.
+# "file.cut" = ["ctrl+x"]                  # Cut the selected items.
+# "file.paste" = ["ctrl+v"]                # Paste copied items.
+# "file.duplicate" = ["ctrl+d"]            # Copy items next to the originals.
+# "file.trash" = ["delete"]                # Move items to Trash.
+# "file.delete-forever" = ["shift+delete"] # Delete items for good.
+# "file.rename" = ["f2"]                   # Rename one item in place.
+# "file.undo" = ["ctrl+z"]                 # Undo the last file change.
+# "file.redo" = ["ctrl+y"]                 # Redo the undone change.
+# "file.new-file" = ["ctrl+alt+n"]         # Create a file in place.
+# "file.new-folder" = ["ctrl+shift+n"]     # Create a folder in place.
+# "nav.parent" = ["backspace", "alt+up"]   # Go up one folder.
+# "nav.back" = ["alt+left"]                # Go to the previous place.
+# "nav.forward" = ["alt+right"]            # Go to the next place.
+# "nav.home" = ["alt+home"]                # Go to your home folder.
+# "nav.path-editor" = ["ctrl+l"]           # Edit the path.
+# "move.up" = ["up"]                       # Move up one row, or one item in the list.
+# "move.down" = ["down"]                   # Move down one row, or one item in the list.
+# "move.left" = ["left"]                   # Move left one item.
+# "move.right" = ["right"]                 # Move right.
+# "move.first" = ["home"]                  # Move to the first item.
+# "move.last" = ["end"]                    # Move to the last item.
+# "move.page-up" = ["pageup"]              # Move up one page.
+# "move.page-down" = ["pagedown"]          # Move down one page.
+# "select.range-up" = ["shift+up"]         # Extend the selection up.
+# "select.range-down" = ["shift+down"]     # Extend the selection down.
+# "select.range-left" = ["shift+left"]     # Extend the selection left.
+# "select.range-right" = ["shift+right"]   # Extend the selection right.
+# "select.range-first" = ["shift+home"]    # Extend the selection to the first item.
+# "select.range-last" = ["shift+end"]      # Extend the selection to the last item.
+# "move.open" = ["enter"]                  # Open or run the focused item.
+# "select.toggle" = ["space"]              # Select or deselect one item.
+# "select.all" = ["ctrl+a"]                # Select every visible item.
+# "view.hidden" = ["ctrl+h"]               # Show or hide dotfiles.
+# "view.reload-places" = ["ctrl+r"]        # Refresh the places sidebar.
+# "view.preview" = ["f3"]                  # Show or hide the preview.
+# "view.switch" = ["ctrl+g"]               # Switch between grid and list.
+# "view.zoom-in" = ["ctrl+="]              # Make tiles bigger.
+# "view.zoom-out" = ["ctrl+-"]             # Make tiles smaller.
+# "tab.new" = ["ctrl+t"]                   # Open a new tab.
+# "tab.close" = ["ctrl+w"]                 # Close the current tab.
+# "tab.next" = ["ctrl+tab"]                # Go to the next tab.
+# "tab.previous" = ["ctrl+shift+tab"]      # Go to the previous tab.
+# "pane.toggle" = ["ctrl+shift+d"]         # Show or hide the second pane.
+# "pane.switch" = ["tab"]                  # Move focus to the other pane.
+# "pane.copy" = ["f5"]                     # Copy the selection to the other pane.
+# "pane.move" = ["f6"]                     # Move the selection to the other pane.
+# "pane.open" = []                         # Open the focused item in the other pane.
+# "terminal.toggle" = ["f4", "ctrl+`"]     # Open or close the shell.
+# "archive.extract" = ["f7"]               # Extract into this folder.
+# "archive.compress" = ["f8"]              # Create an archive.
+# "file.open-with" = ["f10"]               # Choose an application.
+# "file.properties" = ["alt+enter"]        # Show details and permissions.
+# "file.run" = ["f11"]                     # Run the selected program.
+# "file.run-terminal" = ["f12"]            # Run the selected program in the shell.
+# "listing.sort" = []                      # Change the sort order.
+# "listing.search" = ["/"]                 # Search the listing.
+# "listing.reverse-sort" = []              # Reverse the sort direction.
+# "listing.refresh" = []                   # Refresh the current folder.
+# "select.invert" = []                     # Select the items that aren't.
+# "trash.empty" = []                       # Permanently empty Trash.
+# "trash.restore" = []                     # Restore items to where they were.
+# "device.eject" = []                      # Safely remove a device.
+# "device.mount" = []                      # Connect a network share.
+# "device.disconnect" = []                 # Disconnect a network share.
 
 [context-menu]
 # Right-click menu behavior, layout, and custom commands.
-enabled = true                     # Open the menu on right click.
-show-icons = true                  # Show an icon on every command row.
-show-shortcuts = false             # Show each command's shortcut on the right.
-label-counts = true                # Add the item amount to Copy, Trash, Paste, and other labels.
-show-header = false                # Name the clicked target above the rows.
-show-customize-row = false         # Put the editor shortcut at the bottom of every menu.
-type-ahead = true                  # Filter rows by typed label text.
-animate-reorder = true             # Slide rows when the layout editor reorders them.
-reorder-ms = 120                   # Reorder animation in milliseconds, from 0 to 400.
+enabled = true                             # Open the menu on right click.
+show-icons = true                          # Show an icon on every command row.
+show-shortcuts = false                     # Show each command's shortcut on the right.
+label-counts = true                        # Add the item amount to Copy, Trash, Paste, and other labels.
+show-header = false                        # Name the clicked target above the rows.
+show-customize-row = false                 # Put the editor shortcut at the bottom of every menu.
+type-ahead = true                          # Filter rows by typed label text.
+animate-reorder = true                     # Slide rows when the layout editor reorders them.
+reorder-ms = 120                           # Reorder animation in milliseconds, from 0 to 400.
 # Each layout is an ordered token list. A token is a built-in name,
 # cmd:ID, menu:ID, sep, or blank. Missing surfaces use their defaults.
 # A menu:ID token is a flyout; its action is the left-click and Enter default.
@@ -279,16 +262,16 @@ reorder-ms = 120                   # Reorder animation in milliseconds, from 0 t
 
 [performance]
 # Cache and rendering settings.
-windowed-rendering = true          # Draw only the visible rows plus a few more.
-streamed-loading = true            # Show files and search results page by page as they arrive.
-thumbnails = true                  # Show image and video thumbnails instead of icons.
-thumbnail-file-cap = 25            # Largest file in MiB that still gets a thumbnail, from 1 to 256.
-thumbnail-cache = "disk"           # Keep ready thumbnails off, in memory, or on disk across restarts.
-icon-cache = "disk"                # Keep drawn icons off, in memory, or on disk across restarts.
-archive-index-cache = "memory"     # Keep a browsed archive's file list off or in memory.
+windowed-rendering = true                  # Draw only the visible rows plus a few more.
+streamed-loading = true                    # Show files and search results page by page as they arrive.
+thumbnails = true                          # Show image and video thumbnails instead of icons.
+thumbnail-file-cap = 25                    # Largest file in MiB that still gets a thumbnail, from 1 to 256.
+thumbnail-cache = "disk"                   # Keep ready thumbnails off, in memory, or on disk across restarts.
+icon-cache = "disk"                        # Keep drawn icons off, in memory, or on disk across restarts.
+archive-index-cache = "memory"             # Keep a browsed archive's file list off or in memory.
 
 [advanced]
 # Diagnostics and maintenance settings.
-debug-overlay = false              # Show frame statistics. Redraws once a second while idle.
-debug-overlay-corner = "top-right" # Choose where the panel sits.
+debug-overlay = false                      # Show frame statistics. Redraws once a second while idle.
+debug-overlay-corner = "top-right"         # Choose where the panel sits.
 

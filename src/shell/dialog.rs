@@ -634,10 +634,9 @@ impl Dialog {
             DialogKind::BulkRename { .. } => self.bulk_plan().is_some(),
             DialogKind::Picker(picker) => picker.has_selection(),
             DialogKind::Palette(palette) => palette.has_selection(),
-            DialogKind::Properties(properties) => {
-                properties.actions().is_empty()
-                    || properties.phase() != &crate::shell::properties::PropsPhase::Gone(String::new())
-            }
+            // A properties body paints its own rows: its only apply is closing
+            // on Enter, which every phase allows, even a gone target. Every
+            // other remaining kind allows apply too.
             _ => true,
         }
     }

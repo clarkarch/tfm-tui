@@ -132,7 +132,7 @@ impl ShellRuntime {
         if let Some(placeholder) = edit.placeholder() {
             let mut target = target;
             if target != *placeholder && crate::sys::stat::lstat(&target).is_ok() {
-                target = unique_path(&target, "create");
+                target = unique_path(&target);
             }
             let batch_id = self.next_batch;
             self.submit_batch(

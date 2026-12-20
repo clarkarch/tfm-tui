@@ -234,9 +234,9 @@ pub(crate) struct ThumbnailState {
     cpu: Arc<CpuPool>,
     gate: Arc<Gate>,
     pool: Arc<WorkPool<ThumbJob>>,
-    #[allow(dead_code, reason = "read by the test-only gate replacement seam")]
+    #[cfg(test)]
     ffmpeg_path: Option<PathBuf>,
-    #[allow(dead_code, reason = "read by the test-only gate replacement seam")]
+    #[cfg(test)]
     sink: pool::ThumbnailSink,
     #[cfg(test)]
     enqueued: u64,
@@ -270,6 +270,7 @@ impl ThumbnailState {
     ) -> Self {
         let disk =
             crate::cache::base_directory().and_then(|root| DiskTier::open(root.join("thumbs"), DISK_BUDGET).ok());
+        let ffmpeg = crate::thumbs::video::find_ffmpeg();
         Self::with_parts(
             proxy,
             enabled,
@@ -278,7 +279,7 @@ impl ThumbnailState {
             cache_mode,
             uses_glyphs,
             text_only,
-            crate::thumbs::video::find_ffmpeg(),
+            ffmpeg.as_deref(),
             disk,
             None,
         )
@@ -297,7 +298,7 @@ impl ThumbnailState {
         cache_mode: CacheMode,
         uses_glyphs: bool,
         text_only: bool,
-        ffmpeg: Option<PathBuf>,
+        ffmpeg: Option<&Path>,
         disk: Option<DiskTier>,
         gate: Option<Arc<Gate>>,
     ) -> Self {
@@ -312,7 +313,7 @@ impl ThumbnailState {
         let cpu_threads = cpu_count();
         let cpu = Arc::new(CpuPool::new(cpu_threads));
         let gate = gate.unwrap_or_else(|| Arc::new(Gate::new(cpu_threads)));
-        let pool = pool::new(worker_count(), &cache, ffmpeg.clone(), &cpu, &gate, &sink);
+        let pool = pool::new(worker_count(), &cache, ffmpeg.map(Path::to_path_buf), &cpu, &gate, &sink);
         Self {
             owners: BTreeMap::new(),
             next_token: 1,
@@ -330,7 +331,9 @@ impl ThumbnailState {
             cpu,
             gate,
             pool,
-            ffmpeg_path: ffmpeg,
+            #[cfg(test)]
+            ffmpeg_path: ffmpeg.map(Path::to_path_buf),
+            #[cfg(test)]
             sink,
             #[cfg(test)]
             enqueued: 0,
@@ -761,7 +764,7 @@ impl ThumbnailState {
     }
 
     #[cfg(test)]
-    pub(super) fn for_test(proxy: &AppProxy, ffmpeg: Option<PathBuf>, cache_root: Option<PathBuf>) -> Self {
+    pub(super) fn for_test(proxy: &AppProxy, ffmpeg: Option<&Path>, cache_root: Option<PathBuf>) -> Self {
         let disk = cache_root.and_then(|root| DiskTier::open(root, DISK_BUDGET).ok());
         Self::with_parts(proxy, true, ThumbnailFit::Fit, 25, CacheMode::Disk, false, false, ffmpeg, disk, None)
     }
@@ -822,16 +825,13 @@ impl ShellRuntime {
             ThumbnailSettle::Ready { side, view, index, key, plan, pixels, generation } => {
                 let fit = self.thumbs.fit();
                 let pane = self.pane_mut(side);
-                let mounted = match view {
+                // A mounted slot repaints itself; a slot that scrolled away or
+                // was reused is served by the cache on the next mount. Neither
+                // needs a sync here.
+                let _mounted = match view {
                     ViewMode::Grid => pane.grid.mount_thumbnail(index, &key, &plan, &pixels, fit, generation),
                     ViewMode::List => pane.list.mount_thumbnail(index, &key, &plan, &pixels, fit, generation),
                 };
-                if !mounted {
-                    // The slot scrolled away or was reused; the cache serves the
-                    // next mount. No repaint is needed for a pending slot.
-                    return;
-                }
-                let _ = app;
             }
             ThumbnailSettle::Failed { side, view, index } => {
                 let _ = (view, index);

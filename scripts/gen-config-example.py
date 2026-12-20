@@ -2,7 +2,9 @@
 """Regenerate config.example.toml from the schema, action table, and palette.
 
 Run from the repo root after any config change: python3 scripts/gen-config-example.py
-The schema drift tests in src/config/schema/ fail if the result is stale.
+The schema drift tests in src/config/schema/ fail when a setting, default, or
+preset-owned key is missing from the result; they do not check formatting, so
+regenerate rather than hand-edit.
 Description comments sit on the setting line, aligned to one column.
 """
 import glob
@@ -116,17 +118,17 @@ for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status
         lines.append((None, "One list per action. An empty list unbinds the action."))
         lines.append((None, "Aliases like enter/return and ctrl/control mean the same key."))
         lines.append((None, "One item may be a comma list of keys, such as ctrl+a,ctrl+b."))
-        prefix = None
+        # The action table is in presentation order, not grouped by command
+        # prefix, so a per-group header would repeat and mislead. The command
+        # name already carries its group.
         for command, shorts, help_text in actions:
-            group = command.split('.')[0]
-            if group != prefix:
-                lines.append((None, f"{group} actions"))
-                prefix = group
             rendered = ", ".join(f'"{s}"' for s in shorts)
             lines.append((f'# "{command}" = [{rendered}]', help_text))
     lines.append((None, ""))
 
-column = max(len(code) for code, _ in lines if code and not code.startswith('#')) + 1
+# Commented entries (bindings, color overrides) are aligned too: measuring only
+# active lines let the longest ones overflow the column and glue into `#`.
+column = max(len(code) for code, _ in lines if code) + 1
 out = ["# tfm example configuration.",
        "#",
        "# Every supported setting with its default. Copy it to your config path",
@@ -142,7 +144,7 @@ for code, description in lines:
     if code is None:
         out.append(f"# {description}" if description else "")
     elif description:
-        out.append(f"{code:<{column}}# {description}")
+        out.append(f"{code}{' ' * max(1, column - len(code))}# {description}")
     else:
         out.append(code)
 open('config.example.toml', 'w').write("\n".join(out) + "\n")

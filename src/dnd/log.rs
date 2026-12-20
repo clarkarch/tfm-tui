@@ -17,7 +17,12 @@ pub const DEFAULT_PATH: &str = "/tmp/tfm-dnd.log";
 /// The file to append to: `TFM_DND_LOG` when set and non-empty.
 #[must_use]
 pub fn path() -> PathBuf {
-    match std::env::var_os("TFM_DND_LOG") {
+    resolve(std::env::var_os("TFM_DND_LOG"))
+}
+
+/// The log path for one environment value.
+fn resolve(value: Option<std::ffi::OsString>) -> PathBuf {
+    match value {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => PathBuf::from(DEFAULT_PATH),
     }
@@ -25,11 +30,24 @@ pub fn path() -> PathBuf {
 
 /// Appends one `"<unix-seconds> <text>\n"` line, best effort.
 pub fn write(path: &Path, text: &str) {
-    let Ok(fd) =
-        open(path, OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::CLOEXEC, Mode::from_raw_mode(0o600))
-    else {
+    // The shared /tmp default is not trusted: never follow a planted symlink
+    // and never append to a file another user owns. An explicit path is the
+    // user's own choice.
+    append(path, path == Path::new(DEFAULT_PATH), text);
+}
+
+/// Append one line, refusing an untrusted (`shared`) target it does not own.
+fn append(path: &Path, shared: bool, text: &str) {
+    let mut flags = OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::CLOEXEC;
+    if shared {
+        flags |= OFlags::NOFOLLOW;
+    }
+    let Ok(fd) = open(path, flags, Mode::from_raw_mode(0o600)) else {
         return;
     };
+    if shared && !owned_by_me(&fd) {
+        return;
+    }
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
     let mut line = Vec::with_capacity(text.len() + 24);
     line.extend_from_slice(seconds.to_string().as_bytes());
@@ -50,25 +68,40 @@ pub fn write(path: &Path, text: &str) {
     }
 }
 
+/// Whether the open log file belongs to this user.
+fn owned_by_me(fd: &rustix::fd::OwnedFd) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|stat| stat.st_uid == rustix::process::geteuid().as_raw())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PATH, path, write};
+    use super::{DEFAULT_PATH, append, resolve, write};
     use std::path::PathBuf;
 
     #[test]
-    #[allow(unsafe_code, reason = "edition 2024 makes process environment mutation unsafe")]
     fn the_environment_overrides_the_default_path() {
-        // The test process is single-threaded enough for one override at a
-        // time; both branches are asserted through the resolver's rules.
-        let previous = std::env::var_os("TFM_DND_LOG");
-        unsafe { std::env::remove_var("TFM_DND_LOG") };
-        assert_eq!(path(), PathBuf::from(DEFAULT_PATH));
-        unsafe { std::env::set_var("TFM_DND_LOG", "/tmp/other-dnd.log") };
-        assert_eq!(path(), PathBuf::from("/tmp/other-dnd.log"));
-        match previous {
-            Some(value) => unsafe { std::env::set_var("TFM_DND_LOG", value) },
-            None => unsafe { std::env::remove_var("TFM_DND_LOG") },
-        }
+        assert_eq!(resolve(None), PathBuf::from(DEFAULT_PATH));
+        assert_eq!(resolve(Some(std::ffi::OsString::new())), PathBuf::from(DEFAULT_PATH), "empty means default");
+        assert_eq!(resolve(Some("/tmp/other-dnd.log".into())), PathBuf::from("/tmp/other-dnd.log"));
+    }
+
+    #[test]
+    fn a_shared_target_is_never_followed_through_a_symlink() {
+        let root = std::env::temp_dir().join(format!("tfm-dnd-log-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the log directory");
+        let target = root.join("target.log");
+        let link = root.join("link.log");
+        std::fs::write(&target, "").expect("the target");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        append(&link, true, "refused");
+        assert_eq!(std::fs::read_to_string(&target).expect("the target"), "", "a shared open refuses the link");
+        append(&link, false, "allowed");
+        assert!(
+            std::fs::read_to_string(&target).expect("the target").contains("allowed"),
+            "an explicit path is the user's own choice"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -80,17 +80,17 @@ pub struct Meta {
     /// What the `t` key announced.
     pub kind: MetaKind,
     /// The `x` cell or index.
-    pub x: Option<i32>,
+    pub x: Option<i64>,
     /// The `y` cell or index.
-    pub y: Option<i32>,
+    pub y: Option<i64>,
     /// The `X` pixel offset, or the serve kind (`0` file, `1` symlink).
-    pub pixel_x: Option<i32>,
+    pub pixel_x: Option<i64>,
     /// The `Y` pixel offset, or the parent directory handle.
-    pub pixel_y: Option<i32>,
+    pub pixel_y: Option<i64>,
     /// The `o` operation set.
     pub op: Option<u8>,
     /// The directory handle carried by `Y`, or by an `X` above `1`.
-    pub handle: Option<i32>,
+    pub handle: Option<i64>,
     /// Whether the `m` chunk flag is `1`.
     pub more: bool,
 }
@@ -366,8 +366,12 @@ pub fn parse_meta(meta: &str) -> Meta {
     parsed
 }
 
-/// One 32-bit integer, or `None`.
-fn number(value: &str) -> Option<i32> {
+/// One 64-bit integer, or `None`.
+///
+/// Wider than the wire's 32-bit fields on purpose: a directory handle is a
+/// terminal-chosen `u32`, so parsing as `i32` would drop every handle above
+/// `i32::MAX`.
+fn number(value: &str) -> Option<i64> {
     value.parse().ok()
 }
 
@@ -629,6 +633,13 @@ mod tests {
         assert_eq!(parse_meta("t=r:Y=5:x=2").handle, Some(5));
         assert_eq!(parse_meta("t=k:x=1:X=42").handle, Some(42));
         assert_eq!(parse_meta("t=k:x=1:X=1").handle, None);
+    }
+
+    #[test]
+    fn a_handle_above_i32_max_is_still_a_handle() {
+        let big = u32::MAX;
+        assert_eq!(parse_meta(&format!("t=r:Y={big}:x=2")).handle, Some(i64::from(big)));
+        assert_eq!(parse_meta(&format!("t=k:x=1:X={big}")).handle, Some(i64::from(big)));
     }
 
     #[test]

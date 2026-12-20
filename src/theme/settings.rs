@@ -434,8 +434,13 @@ impl ThemeOverrides {
 }
 
 fn ansi_index(key: &str) -> Option<usize> {
-    let index = key.strip_prefix("ansi")?.parse::<usize>().ok()?;
-    if index < 16 { Some(index) } else { None }
+    let digits = key.strip_prefix("ansi")?;
+    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let index = digits.parse::<usize>().ok()?;
+    let canonical_len = if index < 10 { 1 } else { 2 };
+    (index < 16 && digits.len() == canonical_len).then_some(index)
 }
 
 /// Explain why a flat theme override key is not valid.
@@ -494,6 +499,7 @@ impl ThemeSettings {
     }
 
     /// Replace the flat color overrides.
+    #[cfg(test)]
     pub fn set_overrides(&mut self, overrides: ThemeOverrides) {
         self.overrides = overrides;
     }
@@ -533,6 +539,16 @@ mod tests {
     }
 
     #[test]
+    fn ansi_keys_are_canonical_decimals() {
+        assert_eq!(super::ansi_index("ansi0"), Some(0));
+        assert_eq!(super::ansi_index("ansi15"), Some(15));
+        assert_eq!(super::ansi_index("ansi01"), None, "a padded index is not a documented key");
+        assert_eq!(super::ansi_index("ansi007"), None);
+        assert_eq!(super::ansi_index("ansi16"), None);
+        assert_eq!(super::ansi_index("ansi"), None);
+    }
+
+    #[test]
     fn flat_overrides_round_trip() {
         let mut overrides = ThemeOverrides::default();
         let color = Color::from_rgb(1, 2, 3);
@@ -542,5 +558,6 @@ mod tests {
         }
         assert_eq!(ThemeOverrides::keys().count(), 35);
         assert!(overrides.set("unknown", color).is_err());
+        assert!(overrides.set("ansi01", color).is_err(), "an alias is not a documented key");
     }
 }

@@ -128,12 +128,10 @@ pub struct ContextMenu {
 pub struct MenuSubmenu {
     id: SubmenuId,
     parent: usize,
-    title: String,
     rows: Vec<MenuRow>,
     all_rows: Vec<MenuRow>,
     filter: String,
     selected: Option<usize>,
-    anchor: (u16, u16),
 }
 
 impl MenuSubmenu {
@@ -209,7 +207,8 @@ impl ContextMenu {
 
     /// Moves the anchor to the pointer, clamped inside the viewport.
     pub fn set_anchor(&mut self, column: u16, row: u16, viewport_width: u16) {
-        self.anchor = super::context_menu_view::clamp_anchor(column, row, Self::width(), 1, (viewport_width, u16::MAX));
+        self.anchor =
+            super::context_menu_view::clamp_anchor(column, row, Self::width(), 1, (viewport_width, self.viewport.1));
     }
 
     /// The panel width in cells, the same for every surface and row.
@@ -285,7 +284,7 @@ impl ContextMenu {
                 _ => self.submenu = None,
             }
         }
-        if self.rows.get(index).is_some_and(|row| !matches!(row, MenuRow::Divider | MenuRow::Blank)) {
+        if self.rows.get(index).is_some_and(MenuRow::actionable) {
             self.selected = Some(index);
         }
         match self.rows.get(index) {
@@ -312,19 +311,9 @@ impl ContextMenu {
         let Some(rows) = self.build_submenu_rows(id) else {
             return;
         };
-        let (column, row) = self.anchor;
-        let anchor = super::context_menu_view::submenu_anchor(column, row, parent, Self::width(), 10, self.viewport);
         self.selected = Some(parent);
-        self.submenu = Some(MenuSubmenu {
-            id,
-            parent,
-            title: String::new(),
-            all_rows: rows.clone(),
-            rows,
-            filter: String::new(),
-            selected: None,
-            anchor,
-        });
+        self.submenu =
+            Some(MenuSubmenu { id, parent, all_rows: rows.clone(), rows, filter: String::new(), selected: None });
     }
 
     /// Closes the submenu and keeps its parent selected.
@@ -409,8 +398,8 @@ impl ContextMenu {
                 self.open_submenu(id);
                 Some(Activation::Submenu(id))
             }
-            MenuRow::Command { command, .. } => Some(self.command_activation(command)),
-            MenuRow::Divider | MenuRow::Blank => None,
+            MenuRow::Command { command, enabled: true, .. } => Some(self.command_activation(command)),
+            MenuRow::Command { .. } | MenuRow::Divider | MenuRow::Blank => None,
         }
     }
 
@@ -746,8 +735,6 @@ impl ContextMenu {
         refilter_list(&mut self.rows, all, &filter);
     }
 }
-
-impl ContextMenu {}
 
 fn actionable(rows: &[MenuRow]) -> Vec<usize> {
     rows.iter().enumerate().filter(|(_, row)| row.actionable()).map(|(index, _)| index).collect()
@@ -1422,6 +1409,26 @@ mod tests {
     }
 
     #[test]
+    fn hovering_or_activating_a_disabled_row_does_nothing() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build_with(
+            &document,
+            MenuSurface::Sidebar,
+            MenuTargets::Place { open: None, destination: Some(PathBuf::from("/t")), trash: false, device: None },
+            None,
+            false,
+        );
+        let index = menu
+            .rows()
+            .iter()
+            .position(|row| matches!(row, super::MenuRow::Command { label, enabled: false, .. } if label == "Paste"))
+            .expect("a disabled Paste row");
+        menu.hover(MenuArea::Main, Some(index));
+        assert_eq!(menu.selected(), None, "a disabled row is not selectable by hover");
+        assert_eq!(menu.activate(MenuArea::Main, Some(index)), None, "a disabled row does not activate");
+    }
+
+    #[test]
     fn every_surface_label_and_submenu_shares_one_width() {
         let document = ContextMenuSettings::default();
         let files = build(&document, MenuSurface::Files, Some("a"), &["a"]);
@@ -1533,6 +1540,8 @@ mod tests {
         let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
         menu.set_anchor(200, 10, 80);
         assert!(menu.anchor().0 < 200);
+        menu.set_anchor(10, 200, 80);
+        assert_eq!(menu.anchor().1, 23, "the row clamps to the menu's viewport height");
     }
 
     #[test]

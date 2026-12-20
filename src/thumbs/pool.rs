@@ -524,11 +524,21 @@ fn process_decode(
     // source is read, so at most one gate's worth of source buffers is resident
     // at a time instead of one per worker.
     let permit = gate.acquire();
+    // The gate can block for a whole decode, so a request cancelled while it
+    // waited must still read nothing.
+    if request.live.is_cancelled() {
+        return;
+    }
     // Reserve the source bytes before reading them, so resident buffers stay
     // under one budget instead of one per worker.
     let source = source_budget.acquire(size);
+    if request.live.is_cancelled() {
+        return;
+    }
+    // The stat size is the read cap, so the read never allocates past the bytes
+    // the budget reserved, even when the file grew meanwhile.
     let bytes = match request.kind {
-        ThumbnailKind::Image | ThumbnailKind::Svg => read_source(&request.path, request.cap_bytes),
+        ThumbnailKind::Image | ThumbnailKind::Svg => read_source(&request.path, size),
         ThumbnailKind::Video => ffmpeg.and_then(|ffmpeg| {
             video::extract(ffmpeg, &request.path, request.box_pixels, video::VIDEO_DEADLINE)
                 .map_err(|error| error.reason().to_owned())
@@ -1329,5 +1339,57 @@ mod tests {
         drop(big);
         assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
         let _ = worker.join();
+    }
+
+    #[test]
+    fn a_source_that_grew_past_its_statted_size_is_refused() {
+        let root = temp_root("grown");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, b"1234").expect("the fixture writes");
+        let statted = std::fs::metadata(&path).expect("the fixture stats").len();
+        std::fs::write(&path, b"12345678").expect("the fixture grows");
+        assert!(
+            super::read_source(&path, statted).is_none(),
+            "a read never allocates past the stat size the source budget reserved"
+        );
+        assert!(super::read_source(&path, 8).is_some(), "the grown size reads whole");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancel_while_waiting_on_the_gate_settles_nothing() {
+        let root = temp_root("cancel-gated");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("a.png");
+        std::fs::write(&path, png(40)).expect("the fixture writes");
+        set_old(&path);
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let held = gate.acquire();
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, None, &cpu, &gate, &sink);
+
+        let request = request(&path, 1);
+        let live = request.live.clone();
+        enqueue(&pool, request);
+        for _ in 0..500 {
+            if pool.queued() == 0 && pool.phase() == crate::work::PhaseView::Running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The worker is blocked on the held permit. Cancel it before it can read.
+        std::thread::sleep(Duration::from_millis(20));
+        live.cancel();
+        drop(held);
+        assert!(receiver.recv_timeout(Duration::from_millis(400)).is_err(), "the cancelled request settles nothing");
+        let cache = cache.lock().expect("the cache locks");
+        assert!(cache.is_empty(), "the cancelled request writes no pixels");
+        assert_eq!(cache.failures_len(), 0, "the cancelled request stores no sentinel");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

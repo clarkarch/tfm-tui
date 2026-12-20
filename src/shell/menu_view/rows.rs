@@ -85,14 +85,21 @@ pub(super) const HELP_ACTIONS: [Action; 9] = [
     Action::SwitchView,
 ];
 
+/// One Help row: the action label padded to the shared column, then its
+/// shortcuts. The initial build and the live repaint share this one owner.
+pub(super) fn help_line(action: Action, shortcuts: &[String]) -> String {
+    let keys = if shortcuts.is_empty() { "none".to_owned() } else { shortcuts.join(", ") };
+    format!("{:<14} {keys}", action.label())
+}
+
 pub(super) fn build_help_content(app: &App, theme: &OpenTheme) -> HelpWidgets {
     let title = Text::new(app, "Shortcuts").fg(theme.accent).bold().selectable(false);
     let structural =
         Text::new(app, "Esc opens the menu, Tab moves focus.").shrink(0.0).fg(theme.muted).selectable(false);
     let table = crate::keys::config::KeyConfig::default().binding_table();
     let controls = HELP_ACTIONS.map(|action| {
-        let keys = table.get(action).join(", ");
-        Text::new(app, format!("{:<14}{keys}", action.label())).shrink(0.0).fg(theme.foreground).selectable(false)
+        let line = help_line(action, table.get(action));
+        Text::new(app, line).shrink(0.0).fg(theme.foreground).selectable(false)
     });
     let root = View::new(app).column().padding_x(2).child(&title).child(&structural);
     for control in &controls {

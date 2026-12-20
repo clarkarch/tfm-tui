@@ -73,6 +73,7 @@ pub(super) struct SearchDirJob {
 /// One filtered rank handed to a search worker.
 pub(super) struct RankJob {
     side: PaneSide,
+    epoch: u64,
     entries: Arc<[Entry]>,
     query: String,
     preferences: Preferences,
@@ -99,6 +100,7 @@ struct SearchCompletion {
     state: Mutex<CompletionState>,
     proxy: AppProxy,
     side: PaneSide,
+    epoch: u64,
     generation: u64,
     pool: Arc<WorkPool<SearchJob>>,
 }
@@ -141,8 +143,12 @@ impl SearchCompletion {
             Err(_) => false,
         };
         if send {
-            let _ =
-                self.proxy.send(RuntimeEvent::SearchSettled { side: self.side, generation: self.generation, outcome });
+            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
+                side: self.side,
+                epoch: self.epoch,
+                generation: self.generation,
+                outcome,
+            });
         }
     }
 
@@ -166,6 +172,7 @@ impl SearchCompletion {
         if last {
             let _ = self.proxy.send(RuntimeEvent::SearchSettled {
                 side: self.side,
+                epoch: self.epoch,
                 generation: self.generation,
                 outcome: session.finish(),
             });
@@ -189,6 +196,7 @@ fn process_rank_job(job: RankJob) {
         indices.into_iter().filter_map(|index| job.entries.get(index).map(|entry| entry.path.clone())).collect();
     let _ = job.proxy.send(RuntimeEvent::FilterRanked {
         side: job.side,
+        epoch: job.epoch,
         generation: job.generation,
         listing_generation: job.listing_generation,
         paths,
@@ -319,29 +327,38 @@ impl ShellRuntime {
         self.cancel_search_work(app);
         let proxy = self.proxy.clone();
         let side = self.active_side();
+        let epoch = self.active_pane_mut().listing_epoch;
         self.active_pane_mut().search_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
-            let _ = proxy.send(RuntimeEvent::SearchDue { side, generation });
+            let _ = proxy.send(RuntimeEvent::SearchDue { side, epoch, generation });
         }));
     }
 
     fn spawn_search(&mut self, app: &App, root: &std::path::Path, query: &str, generation: u64, hidden: bool) {
         self.cancel_search_work(app);
+        // The pane epoch is captured once: a tab switch bumps it, so every
+        // event this walk sends is stamped for the tab that started it.
+        let side = self.active_side();
+        let epoch = self.active_pane_mut().listing_epoch;
         let Some(pool) = self.ensure_search_pool() else {
-            let side = self.active_side();
             let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
                 crate::notify::Level::Error,
                 "Search unavailable",
                 "Couldn't start the search worker.",
             )));
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled { side, generation, outcome: SearchOutcome::Canceled });
+            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
+                side,
+                epoch,
+                generation,
+                outcome: SearchOutcome::Canceled,
+            });
             return;
         };
-        let side = self.active_side();
         let dir = match open_root(root) {
             Ok(dir) => dir,
             Err(error) => {
                 let _ = self.proxy.send(RuntimeEvent::SearchSettled {
                     side,
+                    epoch,
                     generation,
                     outcome: SearchOutcome::Failed(error),
                 });
@@ -353,7 +370,7 @@ impl ShellRuntime {
         let streamed = self.state.streamed_loading();
         let proxy = self.proxy.clone();
         let emit: Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync> = Box::new(move |hits, visited| {
-            let _ = proxy.send(RuntimeEvent::SearchBatch { side, generation, hits, visited });
+            let _ = proxy.send(RuntimeEvent::SearchBatch { side, epoch, generation, hits, visited });
         });
         let sink = Arc::new(if streamed { SearchSink::new(emit) } else { SearchSink::held(emit) });
         let session = Arc::new(SearchSession::with_sink(query, SearchOptions { show_hidden: hidden }, cancel, sink));
@@ -361,6 +378,7 @@ impl ShellRuntime {
             state: Mutex::new(CompletionState::Running { remaining: 1 }),
             proxy: self.proxy.clone(),
             side,
+            epoch,
             generation,
             pool,
         });
@@ -369,9 +387,19 @@ impl ShellRuntime {
 
     /// Apply one streamed hit batch and refresh the live progress line.
     ///
-    /// A stale generation, or a batch that arrives after the walk settled,
-    /// changes nothing and leaves the bar alone.
-    pub(super) fn search_batch(&mut self, app: &App, generation: u64, hits: Vec<SearchHit>, visited: usize) {
+    /// A stale epoch or generation, or a batch that arrives after the walk
+    /// settled, changes nothing and leaves the bar alone.
+    pub(super) fn search_batch(
+        &mut self,
+        app: &App,
+        epoch: u64,
+        generation: u64,
+        hits: Vec<SearchHit>,
+        visited: usize,
+    ) {
+        if epoch != self.active_pane_mut().listing_epoch {
+            return;
+        }
         if generation != self.active_pane_mut().tabs.browser().search_generation() {
             return;
         }
@@ -402,9 +430,11 @@ impl ShellRuntime {
         let Some(pool) = self.ensure_search_pool() else {
             return;
         };
+        let epoch = self.active_pane_mut().listing_epoch;
         pool.enqueue(
             SearchJob::Rank(RankJob {
                 side: self.active_side(),
+                epoch,
                 entries,
                 query,
                 preferences,

@@ -99,6 +99,15 @@ path = "scripts/thumb-benchmark.rs"
 name = "ui-budget"
 path = "scripts/ui-budget.rs"
 
+[[example]]
+name = "hash-probe"
+path = "scripts/hash-probe.rs"
+
+[[example]]
+name = "lowlevel-benchmark"
+path = "scripts/lowlevel-benchmark.rs"
+required-features = ["lowlevel-benchmark"]
+
 [lints.rust]
 warnings = "deny"
 unsafe_code = "deny"
@@ -139,12 +148,3 @@ struct_excessive_bools = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
-
-[[example]]
-name = "hash-probe"
-path = "scripts/hash-probe.rs"
-
-[[example]]
-name = "lowlevel-benchmark"
-path = "scripts/lowlevel-benchmark.rs"
-required-features = ["lowlevel-benchmark"]

@@ -379,13 +379,9 @@ impl ShellState {
         let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
         // A preview width or visibility change moves geometry just like the
         // keyboard toggle. A disable also repairs any focus the hide strands.
-        if matches!(
-            &change,
-            ConfigChange::PreviewWidth(_)
-                | ConfigChange::PreviewEnabled(_)
-                | ConfigChange::TerminalHeight(_)
-                | ConfigChange::TerminalInsideFileView(_)
-        ) {
+        // The terminal and sidebar changes are laid out by the runtime, which
+        // applies their widgets (and reparents the drawer) in one place.
+        if matches!(&change, ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_)) {
             effects.push(ShellEffect::Layout);
         }
         if matches!(&change, ConfigChange::PreviewEnabled(false)) {

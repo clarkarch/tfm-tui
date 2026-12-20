@@ -44,7 +44,7 @@ pub const RENDERER_VERSION: u32 = 2;
 /// The default number of entries kept in each icon cache layer.
 pub const DEFAULT_CACHE_CAPACITY: usize = 512;
 
-/// The default byte bound shared by the icon cache layers.
+/// The default byte bound of each icon cache layer.
 pub const DEFAULT_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// One theme color that changed between two published themes.
@@ -163,6 +163,40 @@ mod tests {
         assert!(!result.changed());
         assert_eq!(result.reason(), TransitionReason::StaleGeneration);
         assert_eq!(cache.record_count(), 0);
+    }
+
+    #[test]
+    fn a_mismatched_request_does_not_advance_the_generation() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        cache.transition(IconEvent::Request {
+            key: key(&recipe, pixel_box),
+            recipe: recipe.clone(),
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 0,
+        });
+        assert_eq!(cache.record_count(), 1);
+
+        // The key's box disagrees with the spec's, so the event is invalid even
+        // though it carries a newer generation.
+        let other_box = PixelBox::new(16, 16).expect("the size should be valid");
+        let result = cache.transition(IconEvent::Request {
+            key: key(&recipe, pixel_box),
+            recipe,
+            pixel_box: other_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 1,
+        });
+
+        assert_eq!(result.reason(), TransitionReason::InvalidTransition);
+        assert_eq!(cache.generation(), 0, "a rejected request leaves the generation alone");
+        assert_eq!(cache.record_count(), 1, "the active record survives");
     }
 
     #[test]

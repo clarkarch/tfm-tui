@@ -5,8 +5,9 @@
 //! - Every write lands through a temporary file and a rename.
 //! - A read distinguishes an absent entry from a failed one.
 //! - A read is capped, and a truncated read is a corrupt entry.
-//! - The budget prune deletes oldest files first and always removes stale
-//!   `.tmp` files, even when the budget is already satisfied.
+//! - The budget prune deletes oldest files first and always removes abandoned
+//!   `.tmp` files, even when the budget is already satisfied. A temp another
+//!   process may still be writing is left alone.
 //! - The byte total is tracked and pruned amortized on the write that crosses
 //!   the budget, not only when the store opens.
 //! - A write, a prune, and a clear never interleave: one gate serializes them.
@@ -24,10 +25,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Distinguishes concurrent temporary names for the same key.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// How long a temp file from another process must sit before a prune or clear
+/// treats it as abandoned. A live write renames within milliseconds, so an
+/// older foreign temp has no writer left.
+const FOREIGN_TEMP_GRACE: Duration = Duration::from_secs(600);
 
 /// Distinguishes temporary names left by an earlier process that reused this
 /// pid. A fresh process starts a new nonce, so a stale `.tmp` never collides.
@@ -42,6 +48,37 @@ fn temp_nonce() -> u64 {
 /// One temporary file name for `file_name`, unique within and across processes.
 fn temp_name(file_name: &str, nonce: u64, sequence: u64) -> String {
     format!("{file_name}.{}.{sequence}.{nonce:016x}.tmp", sys::proc::pid())
+}
+
+/// Whether one directory name is a temp file this process owns.
+///
+/// The gate serializes writers within this process only, so a prune or clear
+/// must never unlink a `.tmp` another tfm process is still writing. The name
+/// carries the writer's pid and process nonce.
+fn is_own_temp(name: &OsStr) -> bool {
+    let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".tmp")) else {
+        return false;
+    };
+    let mut parts = stem.rsplit('.');
+    let (Some(nonce), Some(_sequence), Some(pid)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    u64::from_str_radix(nonce, 16).is_ok_and(|nonce| nonce == temp_nonce())
+        && pid.parse::<u32>().is_ok_and(|pid| pid == sys::proc::pid())
+}
+
+/// Whether one temp entry may be unlinked: ours at once, a foreign one only
+/// once it has clearly outlived any live writer.
+fn temp_is_abandoned(directory: &OwnedFd, name: &OsStr) -> bool {
+    if is_own_temp(name) {
+        return true;
+    }
+    let Ok(metadata) = sys::stat::stat_at(directory, Path::new(name)) else {
+        return false;
+    };
+    sys::stat::modified_time(&metadata)
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > FOREIGN_TEMP_GRACE)
 }
 
 /// Why a disk entry could not be read.
@@ -188,7 +225,9 @@ impl DiskStore {
             Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
         };
         let name = Self::file_name(hash, self.extension);
-        let fd = match sys::file::open_at(&directory, Path::new(&name)) {
+        // No-follow: a symlink planted at an entry name must never make this
+        // read another file's bytes.
+        let fd = match sys::file::open_at_nofollow(&directory, Path::new(&name)) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(None),
             Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
@@ -243,13 +282,23 @@ impl DiskStore {
         }
         let directory = self.open_root()?;
         let file_name = Self::file_name(hash, self.extension);
+        // The rename replaces whatever was there, so the tracked total must
+        // drop the replaced entry's bytes instead of counting both forever.
+        let replaced = sys::stat::stat_at(&directory, Path::new(&file_name))
+            .ok()
+            .and_then(|metadata| u64::try_from(metadata.st_size).ok())
+            .unwrap_or(0);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp = temp_name(&file_name, temp_nonce(), sequence);
         sys::file::write_atomic_vectored(&directory, Path::new(&temp), Path::new(&file_name), parts)
             .map_err(io::Error::from)?;
         let written =
             parts.iter().fold(0_u64, |sum, part| sum.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX)));
-        let total = self.total.fetch_add(written, Ordering::Relaxed).saturating_add(written);
+        let total = match self.total.try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| {
+            Some(tracked.saturating_add(written).saturating_sub(replaced))
+        }) {
+            Ok(tracked) | Err(tracked) => tracked.saturating_add(written).saturating_sub(replaced),
+        };
         // The budget is enforced on every write, amortized under the gate that
         // already serializes this store, instead of only at open.
         if total > self.budget {
@@ -285,7 +334,8 @@ impl DiskStore {
             let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
             let extension = name.extension();
             let ours = extension == Some(OsStr::new(self.extension));
-            let temp = extension == Some(OsStr::new("tmp"));
+            let temp = extension == Some(OsStr::new("tmp"))
+                && temp_is_abandoned(&directory, OsStr::from_bytes(entry.name().to_bytes()));
             if !ours && !temp {
                 continue;
             }
@@ -337,10 +387,12 @@ impl DiskStore {
         for entry in &names {
             let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
             let extension = name.extension();
-            // A temp file is a write that died before its rename. It has no
-            // reader, so it can go even when the budget is already satisfied.
+            // A temp file is a write that died before its rename. Another
+            // process's live temp is not ours to remove, even under the gate.
             if extension.is_some_and(|extension| extension == "tmp") {
-                let _ = sys::dir::remove_file_at(&directory, name);
+                if temp_is_abandoned(&directory, OsStr::from_bytes(entry.name().to_bytes())) {
+                    let _ = sys::dir::remove_file_at(&directory, name);
+                }
                 continue;
             }
             if extension.is_none_or(|extension| extension != self.extension) {
@@ -428,10 +480,60 @@ mod tests {
     fn an_abandoned_temp_file_is_pruned_under_budget() {
         let root = TempRoot::new("temp");
         let store = store(&root);
-        let stale = store.root().join("dead.1.2.tmp");
+        let stale = store.root().join(super::temp_name("dead.tst", super::temp_nonce(), 2));
         std::fs::write(&stale, b"half").expect("the temp writes");
         store.prune(1 << 20);
         assert!(!stale.exists());
+    }
+
+    #[test]
+    fn a_fresh_foreign_temp_survives_but_an_old_one_is_pruned() {
+        let root = TempRoot::new("foreign-temp");
+        let store = store(&root);
+        let foreign = super::temp_name("dead.tst", super::temp_nonce().wrapping_add(1), 2);
+        let fresh = store.root().join(&foreign);
+        std::fs::write(&fresh, b"half").expect("the fresh temp writes");
+        store.prune(1 << 20);
+        assert!(fresh.exists(), "another process may still be writing its temp");
+
+        let file = std::fs::OpenOptions::new().write(true).open(&fresh).expect("the temp opens");
+        let old = std::time::SystemTime::now().checked_sub(Duration::from_secs(3600)).expect("an old time");
+        file.set_times(std::fs::FileTimes::new().set_modified(old)).expect("the old time writes");
+        store.prune(1 << 20);
+        assert!(!fresh.exists(), "an abandoned foreign temp is still cleaned up");
+    }
+
+    #[test]
+    fn a_clear_leaves_a_live_foreign_temp() {
+        let root = TempRoot::new("foreign-clear");
+        let store = store(&root);
+        let foreign = store.root().join(super::temp_name("dead.tst", super::temp_nonce().wrapping_add(1), 3));
+        std::fs::write(&foreign, b"half").expect("the foreign temp writes");
+
+        let report = store.clear().expect("the clear runs");
+
+        assert_eq!(report.entries, 0, "a foreign temp is neither removed nor counted");
+        assert!(foreign.exists());
+    }
+
+    #[test]
+    fn a_read_does_not_follow_a_symlinked_entry() {
+        let root = TempRoot::new("symlink");
+        let store = store(&root);
+        let target = root.path.join("outside");
+        std::fs::write(&target, b"payload").expect("the target writes");
+        std::os::unix::fs::symlink(&target, store.path_for(7)).expect("the link is planted");
+
+        assert!(store.read(7, 1024).is_err(), "a symlinked entry is an error, never the target's bytes");
+    }
+
+    #[test]
+    fn an_overwriting_write_does_not_inflate_the_tracked_total() {
+        let root = TempRoot::new("overwrite");
+        let store = store(&root);
+        store.write(7, b"payload").expect("the first write");
+        store.write(7, b"payload").expect("the overwrite");
+        assert_eq!(store.total.load(Ordering::Relaxed), 7, "the replaced entry's bytes are subtracted");
     }
 
     #[test]
@@ -453,7 +555,7 @@ mod tests {
         let root = TempRoot::new("clear");
         let store = store(&root);
         store.write(1, b"payload").expect("the entry writes");
-        let stale = store.root().join("dead.1.2.tmp");
+        let stale = store.root().join(super::temp_name("dead.tst", super::temp_nonce(), 1));
         std::fs::write(&stale, b"half").expect("the temp writes");
         let foreign = store.root().join("notes.txt");
         std::fs::write(&foreign, b"keep me").expect("the foreign file writes");

@@ -310,7 +310,7 @@ impl ContextMenuView {
         // A clamped panel paints only the rows that fit, windowed to the cursor.
         let visible = usize::from(height.saturating_sub(panel_chrome(menu, settings, self.ui_style)));
         let start = crate::shell::choice::window_start(menu.selected(), menu.rows().len(), visible);
-        let signature = signature(menu, settings, (start, visible));
+        let signature = signature(menu, settings, (start, visible, width));
         if signature != self.signature {
             self.signature = signature;
             self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy, (start, visible, width));
@@ -520,7 +520,7 @@ impl ContextMenuView {
             .width(width)
             .height(height);
         super::nested_menu::paint(&self.submenu_root, resolved, self.ui_style);
-        let signature = submenu_signature(submenu.rows(), settings);
+        let signature = submenu_signature(submenu.rows(), settings, width);
         if signature != self.submenu_signature {
             self.submenu_signature = signature;
             self.submenu_root.clear();
@@ -623,15 +623,15 @@ fn divider_width(panel_width: u16, ui_style: UiStyle) -> usize {
     usize::from(panel_width.saturating_sub(2 + border))
 }
 
-fn signature(menu: &ContextMenu, settings: &ContextMenuSettings, window: (usize, usize)) -> Vec<String> {
-    let mut signature = submenu_signature(menu.rows(), settings);
+fn signature(menu: &ContextMenu, settings: &ContextMenuSettings, window: (usize, usize, u16)) -> Vec<String> {
+    let mut signature = submenu_signature(menu.rows(), settings, window.2);
     signature.push(format!("window:{}:{}", window.0, window.1));
     signature
 }
 
-fn submenu_signature(rows: &[MenuRow], settings: &ContextMenuSettings) -> Vec<String> {
+fn submenu_signature(rows: &[MenuRow], settings: &ContextMenuSettings, width: u16) -> Vec<String> {
     let mut signature = settings_signature(settings);
-    signature.extend(row_signature(rows));
+    signature.extend(row_signature(rows).chain(std::iter::once(format!("width:{width}"))));
     signature
 }
 
@@ -718,6 +718,30 @@ mod tests {
         assert_eq!(divider_width(36, UiStyle::Solid), 34);
         // Outline: those paddings plus one border cell on each side.
         assert_eq!(divider_width(36, UiStyle::Outline), 32);
+    }
+
+    #[test]
+    fn a_panel_resize_changes_the_row_signature() {
+        let document = ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (0, 0),
+            viewport: (80, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        assert_ne!(
+            super::signature(&menu, &document, (0, 5, 20)),
+            super::signature(&menu, &document, (0, 5, 36)),
+            "divider rows are rebuilt when the panel width changes"
+        );
     }
 
     #[test]

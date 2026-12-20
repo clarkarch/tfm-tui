@@ -293,11 +293,7 @@ pub(super) fn install_input_handlers(
                     // copy would move the cursor on the next sync.
                 } else if key.matches("backspace") {
                     let _ = key_proxy.send(RuntimeEvent::InlineBackspace);
-                } else if !key.modifiers.contains(Modifiers::CTRL)
-                    && !key.modifiers.contains(Modifiers::ALT)
-                    && let KeyCode::Char(character) = key.code
-                    && !character.is_control()
-                {
+                } else if let Some(character) = typed_char(key) {
                     let _ = key_proxy.send(RuntimeEvent::InlineType(character));
                 }
                 // Every other key reaches the focused row input untouched.
@@ -383,11 +379,7 @@ pub(super) fn install_input_handlers(
                 let _ = key_proxy.send(RuntimeEvent::DialogFocus(false));
             } else if key.matches("backspace") {
                 let _ = key_proxy.send(RuntimeEvent::DialogBackspace);
-            } else if !key.modifiers.contains(Modifiers::CTRL)
-                && !key.modifiers.contains(Modifiers::ALT)
-                && let KeyCode::Char(character) = key.code
-                && !character.is_control()
-            {
+            } else if let Some(character) = typed_char(key) {
                 let _ = key_proxy.send(RuntimeEvent::DialogType(character));
             }
             return;
@@ -419,11 +411,7 @@ pub(super) fn install_input_handlers(
                 key_menu_input.app_action(&opentui::keymap::Stroke::from_event(key).to_string())
             {
                 let _ = key_proxy.send(RuntimeEvent::Action(action));
-            } else if !key.modifiers.contains(Modifiers::CTRL)
-                && !key.modifiers.contains(Modifiers::ALT)
-                && let KeyCode::Char(character) = key.code
-                && !character.is_control()
-            {
+            } else if let Some(character) = typed_char(key) {
                 let _ = key_proxy.send(RuntimeEvent::ContextMenuType(character));
             }
             return;
@@ -455,10 +443,7 @@ pub(super) fn install_input_handlers(
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::Action(action));
             } else if !key_menu_input.search_focused()
-                && !key.modifiers.contains(Modifiers::CTRL)
-                && !key.modifiers.contains(Modifiers::ALT)
-                && let KeyCode::Char(character) = key.code
-                && !character.is_control()
+                && let Some(character) = typed_char(key)
             {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(MenuKey::Char(character)));
@@ -659,13 +644,24 @@ fn inline_editor_swallows(key: &KeyEvent, mounted: bool) -> bool {
 }
 
 fn is_plain_char(key: &KeyEvent) -> bool {
+    typed_char(key).is_some()
+}
+
+/// The character this key types when no modifier owns it.
+///
+/// The one owner of "plain": a character with no Ctrl, Alt, Super, Hyper, or
+/// Meta modifier and no control code.
+fn typed_char(key: &KeyEvent) -> Option<char> {
     let modifiers = key.modifiers;
-    !modifiers.contains(Modifiers::CTRL)
-        && !modifiers.contains(Modifiers::ALT)
-        && !modifiers.contains(Modifiers::SUPER)
-        && !modifiers.contains(Modifiers::HYPER)
-        && !modifiers.contains(Modifiers::META)
-        && matches!(key.code, KeyCode::Char(character) if !character.is_control())
+    let modified = modifiers.contains(Modifiers::CTRL)
+        || modifiers.contains(Modifiers::ALT)
+        || modifiers.contains(Modifiers::SUPER)
+        || modifiers.contains(Modifiers::HYPER)
+        || modifiers.contains(Modifiers::META);
+    match key.code {
+        KeyCode::Char(character) if !modified && !character.is_control() => Some(character),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -727,6 +723,15 @@ mod tests {
         }
         for shortcut in ["ctrl+a", "alt+a", "super+a", "hyper+a", "meta+a"] {
             assert!(!super::is_plain_char(&key(shortcut).expect(shortcut)), "{shortcut} is a modifier chord");
+        }
+    }
+
+    #[test]
+    fn a_modifier_chord_types_no_character() {
+        let key = opentui::input::KeyEvent::from_shortcut;
+        assert_eq!(super::typed_char(&key("a").expect("a")), Some('a'), "a bare key types its character");
+        for shortcut in ["ctrl+a", "alt+a", "super+a", "hyper+a", "meta+a"] {
+            assert_eq!(super::typed_char(&key(shortcut).expect(shortcut)), None, "{shortcut} types nothing");
         }
     }
 

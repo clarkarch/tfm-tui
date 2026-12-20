@@ -127,7 +127,7 @@ pub(in crate::shell::runtime) fn unique_path_claimed(path: &Path, claimed: &[Pat
     path.to_owned()
 }
 
-pub(in crate::shell::runtime) fn unique_path(path: &Path, _kind: &str) -> PathBuf {
+pub(in crate::shell::runtime) fn unique_path(path: &Path) -> PathBuf {
     unique_path_claimed(path, &[])
 }
 

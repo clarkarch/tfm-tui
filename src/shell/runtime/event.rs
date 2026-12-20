@@ -423,6 +423,8 @@ pub(crate) enum RuntimeEvent {
     SearchDue {
         /// The pane that owns the search.
         side: PaneSide,
+        /// The pane epoch that owns the search.
+        epoch: u64,
         /// The stamped generation.
         generation: u64,
     },
@@ -452,6 +454,8 @@ pub(crate) enum RuntimeEvent {
     FilterRanked {
         /// The pane that owns the search.
         side: PaneSide,
+        /// The pane epoch that owns the search.
+        epoch: u64,
         /// The stamped search generation.
         generation: u64,
         /// The listing generation the job ranked.
@@ -463,6 +467,8 @@ pub(crate) enum RuntimeEvent {
     SearchBatch {
         /// The pane that owns the search.
         side: PaneSide,
+        /// The pane epoch that owns the search.
+        epoch: u64,
         /// The stamped search generation.
         generation: u64,
         /// The hits found since the last batch.
@@ -474,6 +480,8 @@ pub(crate) enum RuntimeEvent {
     SearchSettled {
         /// The pane that owns the search.
         side: PaneSide,
+        /// The pane epoch that owns the search.
+        epoch: u64,
         /// The stamped generation.
         generation: u64,
         /// The walk outcome.

@@ -9,9 +9,8 @@ pub struct BoundedCache<K, V> {
     byte_cap: u64,
     bytes: u64,
     weight: fn(&V) -> u64,
-    entries: BTreeMap<K, (V, u64)>,
-    order: VecDeque<(K, u64)>,
-    sequence: u64,
+    entries: BTreeMap<K, V>,
+    order: VecDeque<K>,
     evictions: u64,
 }
 
@@ -37,27 +36,29 @@ where
             weight,
             entries: BTreeMap::new(),
             order: VecDeque::new(),
-            sequence: 0,
             evictions: 0,
         }
     }
 
     /// Insert or refresh one entry and evict past both bounds.
     pub fn insert(&mut self, key: K, value: V) {
-        self.sequence = self.sequence.saturating_add(1);
-        let sequence = self.sequence;
         let size = (self.weight)(&value);
-        if let Some((old, _)) = self.entries.insert(key.clone(), (value, sequence)) {
+        // A value over the whole byte cap would evict every other entry and
+        // then itself; refuse it before touching the cache.
+        if size > self.byte_cap {
+            return;
+        }
+        if let Some(old) = self.entries.insert(key.clone(), value) {
             self.bytes = self.bytes.saturating_sub((self.weight)(&old));
-            self.order.retain(|(existing, _)| existing != &key);
+            self.order.retain(|existing| existing != &key);
         }
         self.bytes = self.bytes.saturating_add(size);
-        self.order.push_back((key, sequence));
+        self.order.push_back(key);
         while !self.entries.is_empty() && (self.entries.len() > self.capacity || self.bytes > self.byte_cap) {
-            let Some((oldest_key, _)) = self.order.pop_front() else {
+            let Some(oldest_key) = self.order.pop_front() else {
                 break;
             };
-            if let Some((removed, _)) = self.entries.remove(&oldest_key) {
+            if let Some(removed) = self.entries.remove(&oldest_key) {
                 self.bytes = self.bytes.saturating_sub((self.weight)(&removed));
                 self.evictions = self.evictions.saturating_add(1);
             }
@@ -66,15 +67,17 @@ where
 
     /// Look one entry up and mark it most recently used.
     pub fn get(&mut self, key: &K) -> Option<&V> {
-        let sequence = self.entries.get(key)?.1;
-        self.order.retain(|(existing, _)| existing != key);
-        self.order.push_back((key.clone(), sequence));
-        self.entries.get(key).map(|(value, _)| value)
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.clone());
+        self.entries.get(key)
     }
 
     /// Read one entry without touching its recency.
     pub fn peek(&self, key: &K) -> Option<&V> {
-        self.entries.get(key).map(|(value, _)| value)
+        self.entries.get(key)
     }
 
     /// Keep only the entries the predicate accepts.
@@ -82,14 +85,14 @@ where
         let removed = self
             .entries
             .iter()
-            .filter(|(key, (value, _))| !predicate(key, value))
+            .filter(|(key, value)| !predicate(key, value))
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in removed {
-            if let Some((removed, _)) = self.entries.remove(&key) {
+            if let Some(removed) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub((self.weight)(&removed));
             }
-            self.order.retain(|(existing, _)| existing != &key);
+            self.order.retain(|existing| existing != &key);
         }
     }
 
@@ -97,10 +100,10 @@ where
     pub fn remove_if(&mut self, predicate: impl Fn(&K) -> bool) {
         let removed = self.entries.keys().filter(|key| predicate(key)).cloned().collect::<Vec<_>>();
         for key in removed {
-            if let Some((removed, _)) = self.entries.remove(&key) {
+            if let Some(removed) = self.entries.remove(&key) {
                 self.bytes = self.bytes.saturating_sub((self.weight)(&removed));
             }
-            self.order.retain(|(existing, _)| existing != &key);
+            self.order.retain(|existing| existing != &key);
         }
     }
 
@@ -173,6 +176,16 @@ mod tests {
         cache.insert(1_u8, vec![0; 5]);
         assert!(cache.is_empty(), "an over-cap value is evicted instead of overshooting");
         assert_eq!(cache.bytes(), 0);
+    }
+
+    #[test]
+    fn an_oversized_value_does_not_flush_the_cache() {
+        let mut cache = BoundedCache::with_byte_cap(8, 4, weight);
+        cache.insert(1_u8, vec![0; 3]);
+        cache.insert(2_u8, vec![0; 5]);
+        assert_eq!(cache.len(), 1, "the resident entry survives an over-cap insert");
+        assert_eq!(cache.bytes(), 3);
+        assert_eq!(cache.evictions(), 0);
     }
 
     #[test]

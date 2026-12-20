@@ -55,16 +55,43 @@ impl DragGhost {
             return;
         };
         let label = if count == 1 { "Moving 1 item".to_owned() } else { format!("Moving {count} items") };
-        // Two cells of padding and one past the pointer, so the label never
-        // covers the cell it points at.
-        let width = u32::try_from(label.len()).unwrap_or(u32::MAX).saturating_add(2);
         let rect = shell.rect();
         let screen_width = layout::screen_cell(f64::from(rect.width)).max(1);
         let screen_height = layout::screen_cell(f64::from(rect.height)).max(1);
-        let max_left = u32::from(screen_width).saturating_sub(width).saturating_sub(1).max(1);
-        let left = u32::from(column).saturating_add(1).min(max_left);
+        let label_width = u32::try_from(label.len()).unwrap_or(u32::MAX);
+        let (width, left) = ghost_cells(column, label_width, screen_width);
         let top = u32::from(row).saturating_add(1).min(u32::from(screen_height).saturating_sub(1));
         self.text.set_text(label);
         self.view.position(Edge::Left, left).position(Edge::Top, top).size(width, 1u32).visible(true);
+    }
+}
+
+/// The label width and left cell for one pointer column.
+///
+/// Two cells of padding and one past the pointer keep the label off the cell
+/// it points at. A narrow shell caps the width to the shell, so the label can
+/// never paint past the right edge.
+fn ghost_cells(column: u16, label_width: u32, screen_width: u16) -> (u32, u32) {
+    let screen_width = u32::from(screen_width.max(1));
+    let width = label_width.saturating_add(2).min(screen_width);
+    let max_left = screen_width.saturating_sub(width).saturating_sub(1);
+    (width, u32::from(column).saturating_add(1).min(max_left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ghost_cells;
+
+    #[test]
+    fn a_narrow_shell_caps_the_label_instead_of_overflowing() {
+        let (width, left) = ghost_cells(5, 15, 6);
+        assert!(width <= 6, "the label never exceeds the shell");
+        assert!(left.saturating_add(width) <= 6, "the label ends inside the shell");
+    }
+
+    #[test]
+    fn a_roomy_shell_places_the_label_one_cell_past_the_pointer() {
+        assert_eq!(ghost_cells(0, 13, 80), (15, 1));
+        assert_eq!(ghost_cells(40, 13, 80), (15, 41));
     }
 }

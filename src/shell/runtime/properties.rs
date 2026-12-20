@@ -294,7 +294,6 @@ impl ShellRuntime {
                 self.chmod_recheck(generation, PropsFollowup::Execute(mode & 0o111 == 0));
             }
             None => {
-                self.props_followup = None;
                 self.close_dialog(cx);
             }
         }
@@ -500,5 +499,28 @@ mod tests {
             app.wait_until(Duration::from_secs(1), || seen.lock().is_ok_and(|seen| seen.contains(&"chmod"))),
             "the live chain submits its chmod"
         );
+    }
+
+    #[test]
+    fn closing_the_properties_dialog_drops_its_pending_followup() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("item.txt");
+        std::fs::write(&path, b"x").expect("the item writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            let dialog = Dialog::with_properties(Properties::single(path, 2, false, false));
+            for effect in runtime.state.transition(ShellEvent::OpenDialog(dialog)) {
+                runtime.apply_effect(&app, effect);
+            }
+            runtime.props_followup = Some(PropsFollowup::Execute(true));
+        }
+
+        app.proxy().send(RuntimeEvent::DialogEscape).expect("the escape sends");
+        app.advance(Duration::from_millis(30));
+
+        assert!(runtime.borrow().state.dialog().is_none(), "escape closes the dialog");
+        assert!(runtime.borrow().props_followup.is_none(), "a closed dialog drops its follow-up");
     }
 }

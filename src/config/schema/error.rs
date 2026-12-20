@@ -87,7 +87,7 @@ impl ValidationError {
     }
 
     pub(super) fn color() -> Self {
-        Self { expected: "#RRGGBB or #RGB", fallback: "the selected preset value" }
+        Self { expected: "a color like #RGB, #RGBA, #RRGGBB or #RRGGBBAA", fallback: "the selected preset value" }
     }
 
     pub(super) fn browser_view() -> Self {

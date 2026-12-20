@@ -218,14 +218,14 @@ impl ToastView {
 
     /// The mounted card count.
     #[must_use]
-    #[allow(dead_code, reason = "runtime tests print stack diagnostics")]
+    #[cfg(test)]
     pub(crate) fn card_count(&self) -> usize {
         self.cards.len()
     }
 
     /// The first card rectangle and visibility.
     #[must_use]
-    #[allow(dead_code, reason = "runtime tests print stack diagnostics")]
+    #[cfg(test)]
     pub(crate) fn debug_card(&self) -> Option<(opentui::prelude::Rect, bool)> {
         self.cards.values().next().map(|card| (card.root.rect(), card.root.is_visible()))
     }
@@ -240,10 +240,10 @@ impl ToastView {
         resolved: &ResolvedTheme,
         animation: bool,
     ) {
-        self.viewport = viewport;
         let width = model.card_width();
         let layout_changed = self.width != width || self.viewport != viewport;
         self.width = width;
+        self.viewport = viewport;
         let visible = model.is_visible() || model.overflow() > 0;
         let position = model.position();
         let show_icons = model.show_icons();
@@ -584,13 +584,19 @@ impl ToastView {
         });
     }
 
-    /// Remove one card and reattach the survivors.
+    /// Remove one card and reattach the survivors in stack order.
     pub(crate) fn remove(&mut self, id: ToastId) {
         if self.cards.remove(&id).is_some() {
             self.root.clear();
             self.root.add(&self.overflow_row);
-            for card in self.cards.values() {
-                self.root.add(&card.root);
+            // A `HashMap` iterates in an arbitrary order, so re-adding in that
+            // order would shuffle the stack; `y` is the painted stack order.
+            let mut survivors: Vec<(u16, ToastId)> = self.cards.iter().map(|(id, card)| (card.y, *id)).collect();
+            survivors.sort_by_key(|(y, _)| *y);
+            for (_, id) in survivors {
+                if let Some(card) = self.cards.get(&id) {
+                    self.root.add(&card.root);
+                }
             }
         }
     }
@@ -764,6 +770,32 @@ mod tests {
             );
             let beside = card_colors(level, true, true, &resolved);
             assert_eq!(beside.body, resolved.text_muted.readable_on(resolved.surface_selected));
+        }
+    }
+
+    #[test]
+    fn a_viewport_resize_repositions_cards_instead_of_animating_from_old_rows() {
+        let app = TestApp::new(40, 8);
+        let proxy = app.proxy();
+        let mut view = ToastView::new(app.app(), &proxy, UiStyle::Solid);
+        let mut model = ToastModel::default();
+        model.set_position(ToastPosition::BottomRight);
+        let measure = |text: &str| crate::shell::label::width_of(app.app(), text);
+        for index in 0..5 {
+            model.push(ToastDraft::sentence(Level::Info, format!("card {index}")), 40, 30, &measure);
+        }
+        let mut icons = IconRuntime::new();
+        view.sync(&model, (40, 8), &mut icons, IconSettings::default(), &resolved(), false);
+        let _ = app.render();
+        view.sync(&model, (40, 4), &mut icons, IconSettings::default(), &resolved(), true);
+        let _ = app.render();
+        let root_top = view.root.rect().screen_y;
+        for card in view.cards.values() {
+            assert_eq!(
+                card.root.rect().screen_y,
+                root_top + f64::from(card.y),
+                "a resize places a card at its new row instead of animating from the old one"
+            );
         }
     }
 

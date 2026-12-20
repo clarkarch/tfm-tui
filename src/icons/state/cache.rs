@@ -175,12 +175,14 @@ impl IconCache {
         if spec.generation < self.generation {
             return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
         }
+        // Validate before advancing: a malformed request must not drop the
+        // active records of the generation it claims to belong to.
+        if key.recipe() != &spec.recipe.identity() || key.pixel_box() != spec.pixel_box {
+            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
+        }
         if spec.generation > self.generation {
             self.generation = spec.generation;
             self.remove_active_records();
-        }
-        if key.recipe() != &spec.recipe.identity() || key.pixel_box() != spec.pixel_box {
-            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
 
         self.diagnostics.requests = self.diagnostics.requests.saturating_add(1);

@@ -357,6 +357,15 @@ pub(super) fn serve(runtime: &mut ShellRuntime, app: &App, index: u32) {
     super::dnd_remote::serve_path(runtime, app, &path, &meta, "serve");
 }
 
+/// Drop synthetic archive addresses: only a real path can be trashed.
+///
+/// A move epilogue trashes the drag sources after the payload was handed to
+/// another application. A member URI is never a file (serving it is refused),
+/// so it must not reach the trash writer.
+pub(super) fn real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.into_iter().filter(|path| !crate::fs::archive::scheme::is_archive_address(path)).collect()
+}
+
 /// Route one finished self-drop to its target.
 pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Target>) {
     match target {
@@ -611,6 +620,16 @@ mod tests {
         assert_eq!(decode_chunk(b""), Ok(Vec::new()), "the empty terminator is valid");
         assert!(decode_chunk(b"!!").is_err(), "an invalid alphabet is an error, not empty data");
         assert!(decode_chunk(&[0xff]).is_err(), "non UTF-8 is an error");
+    }
+
+    #[test]
+    fn a_move_epilogue_never_trashes_an_archive_member_address() {
+        let real = std::path::PathBuf::from("/tmp/inner.txt");
+        let member = std::path::PathBuf::from(crate::fs::archive::scheme::format(
+            std::path::Path::new("/tmp/a.zip"),
+            std::path::Path::new("inner.txt"),
+        ));
+        assert_eq!(super::real_paths(vec![real.clone(), member]), vec![real], "only the real path is trashable");
     }
 
     /// Inject one literal OSC 72 reply frame and settle it.

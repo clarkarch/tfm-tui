@@ -1,8 +1,12 @@
 //! The app shell's pure state and transitions.
 //!
 //! The shell has one state owner and one transition owner. [`ShellState::transition`]
-//! is the only operation that changes the state after construction, apart from
-//! `set_file_view`, the documented mirror sync for the live browser view.
+//! is the only event-driven mutator. Two documented seams write state outside
+//! it: `set_file_view`, the mirror sync for the live browser view, and
+//! `apply_config_change`, which applies one already-validated `ConfigChange`
+//! (from the loader or the Settings UI) and returns the same kind of effects a
+//! transition does. Both are narrow, total functions over a validated input,
+//! not a second event path.
 //!
 //! ## States
 //!
@@ -1093,11 +1097,11 @@ mod tests {
     }
 
     #[test]
-    fn a_live_terminal_height_change_asks_for_a_layout() {
+    fn a_live_terminal_height_change_is_applied_without_a_second_layout() {
         let mut state = state(120, 24);
         let effects = state.apply_config_change(ConfigChange::TerminalHeight(20));
         assert_eq!(state.terminal().height(), 20);
-        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(!effects.contains(&ShellEffect::Layout), "the runtime lays the drawer out once");
     }
 
     #[test]
@@ -2411,6 +2415,21 @@ mod tests {
             }
             assert_eq!(state.context_settings(), &before, "the document survives stale clicks");
         }
+    }
+
+    #[test]
+    fn closing_the_menu_drops_the_context_page_so_escape_is_not_swallowed() {
+        let mut state = state(120, 24);
+        open_context_page(&mut state);
+        state.transition(ShellEvent::TypeSettingsSearch('n'));
+        assert!(state.context_page().is_some_and(|page| !page.filter().is_empty()), "the page carries a filter");
+
+        state.transition(ShellEvent::CloseMenu);
+
+        assert!(state.context_page().is_none(), "closing the menu drops the page");
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::EscapeMenu);
+        assert!(state.menu_view().is_none(), "the first escape closes the menu");
     }
 
     #[test]

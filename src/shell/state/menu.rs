@@ -406,7 +406,9 @@ impl ShellState {
     }
 
     pub(super) fn close_menu(&mut self) -> Vec<ShellEffect> {
-        self.clear_pending_insert();
+        // Leaving the menu ends the Right-click editor too: a surviving page
+        // would keep its filter and swallow the next Escape.
+        self.context_page = None;
         let return_to = match &self.mode {
             ShellMode::Menu { return_to, .. } => return_to.clone(),
             ShellMode::Workspace { .. }

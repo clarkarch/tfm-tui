@@ -858,8 +858,8 @@ impl Engine {
     }
 
     fn settle(&self, id: OpId, outcome: Outcome) {
-        let _ = self.shared.phases.lock().map(|mut phases| phases.remove(&id));
-        let _ = self.shared.controls.lock().map(|mut controls| controls.remove(&id));
+        self.shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        self.shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
         (self.shared.sink)(OpEvent::Settled { id, outcome });
     }
 }
@@ -918,8 +918,8 @@ fn process(shared: &Arc<Shared>, job: Job) {
 }
 
 fn settle(shared: &Shared, id: OpId, outcome: Outcome) {
-    let _ = shared.phases.lock().map(|mut phases| phases.remove(&id));
-    let _ = shared.controls.lock().map(|mut controls| controls.remove(&id));
+    shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+    shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
     (shared.sink)(OpEvent::Settled { id, outcome });
 }
 
@@ -1022,7 +1022,7 @@ pub(super) fn stash_victim(
     let files = crate::sys::dir::open_dir(&root.files)?;
     let claim = crate::fs::trash::claim(root, original, name)?;
     let claimed = std::path::Path::new(&claim.files_name);
-    match crate::sys::dir::rename_noreplace_at(dirfd, std::path::Path::new(name), &files, claimed) {
+    match r#move::rename_noreplace(dirfd, std::path::Path::new(name), &files, claimed) {
         Ok(()) => {}
         Err(rustix::io::Errno::XDEV) => {
             let mut copy = CopyJob::new(
@@ -1085,14 +1085,14 @@ pub(super) fn land(
     let landed_name: PathBuf = match landing {
         Landing::Unique => {
             controls.checkpoint()?;
-            match crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name) {
+            match r#move::rename_noreplace(dirfd, temp, dirfd, name) {
                 Ok(()) => name.to_owned(),
                 Err(rustix::io::Errno::EXIST) => {
                     // Another writer took the name after the unique scan.
                     let base = name.file_name().unwrap_or_else(|| std::ffi::OsStr::new("copy"));
                     let bumped = unique_name(dirfd, base)?;
                     let bumped = PathBuf::from(bumped);
-                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, &bumped)?;
+                    r#move::rename_noreplace(dirfd, temp, dirfd, &bumped)?;
                     bumped
                 }
                 Err(error) => return Err(Fault::from(error)),
@@ -1114,7 +1114,7 @@ pub(super) fn land(
                 }
             }
             controls.checkpoint()?;
-            match crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name) {
+            match r#move::rename_noreplace(dirfd, temp, dirfd, name) {
                 Ok(()) => {}
                 Err(rustix::io::Errno::EXIST) if conflict == Conflict::Replace => {
                     let Some(root) = replace_root else {
@@ -1124,7 +1124,7 @@ pub(super) fn land(
                         return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
                     };
                     stash_victim(dirfd, base, original, root, sink, id, controls)?;
-                    crate::sys::dir::rename_noreplace_at(dirfd, temp, dirfd, name)?;
+                    r#move::rename_noreplace(dirfd, temp, dirfd, name)?;
                 }
                 Err(error) => return Err(Fault::from(error)),
             }

@@ -296,8 +296,10 @@ impl DirectoryStream {
 
 /// Creates `path` and every missing parent below `dirfd`.
 ///
-/// An existing component must be a directory. The caller keeps `dirfd` open for
-/// the whole call, so `path` may be either relative or absolute.
+/// An existing component must be a real directory: a component that is a
+/// symlink is refused with [`Errno::EXIST`], so a planted link cannot redirect
+/// the creation outside the tree. The caller keeps `dirfd` open for the whole
+/// call, so `path` may be either relative or absolute.
 ///
 /// # Errors
 ///
@@ -311,7 +313,7 @@ pub fn create_dir_all_at<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno>
         match mkdirat(dirfd, &current, mode) {
             Ok(()) => {}
             Err(Errno::EXIST) => {
-                let metadata = statat(dirfd, &current, AtFlags::empty())?;
+                let metadata = statat(dirfd, &current, AtFlags::SYMLINK_NOFOLLOW)?;
                 if !is_dir(&metadata) {
                     return Err(Errno::EXIST);
                 }
@@ -622,6 +624,18 @@ mod tests {
         let fd = tree.fd();
         let error = create_dir_all_at(&fd, Path::new("file/child")).expect_err("a file is not a directory");
         assert_eq!(error, rustix::io::Errno::EXIST);
+    }
+
+    #[test]
+    fn create_dir_all_refuses_a_planted_symlink_component() {
+        let tree = TempTree::new();
+        let outside = tree.join("outside");
+        std::fs::create_dir(&outside).expect("the outside dir");
+        std::os::unix::fs::symlink("outside", tree.join("link")).expect("the symlink");
+        let fd = tree.fd();
+        let error = create_dir_all_at(&fd, Path::new("link/child")).expect_err("a link is not a directory");
+        assert_eq!(error, rustix::io::Errno::EXIST);
+        assert!(!outside.join("child").exists(), "nothing is created through the link");
     }
 
     #[test]

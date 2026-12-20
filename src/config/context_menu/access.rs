@@ -80,6 +80,7 @@ impl ContextMenuSettings {
     }
 
     /// Removes every submenu.
+    #[cfg(test)]
     pub fn clear_submenus(&mut self) {
         self.submenus.clear();
     }

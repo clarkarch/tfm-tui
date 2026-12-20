@@ -102,15 +102,8 @@ pub struct UiSettings {
 impl UiSettings {
     /// Create interface settings from one validated value for each setting.
     #[must_use]
-    pub const fn new(style: UiStyle, transparent_bg: TransparentBg) -> Self {
-        Self {
-            style,
-            transparent_bg,
-            scrim: super::scrim::ScrimSettings::new(
-                super::scrim::ScrimStyle::Fill,
-                super::scrim::SCRIM_STRENGTH_DEFAULT,
-            ),
-        }
+    pub fn new(style: UiStyle, transparent_bg: TransparentBg) -> Self {
+        Self { style, transparent_bg, scrim: super::scrim::ScrimSettings::default() }
     }
 
     /// The selected interface style.
@@ -132,6 +125,7 @@ impl UiSettings {
     }
 
     /// Return these settings with one background treatment.
+    #[cfg(test)]
     #[must_use]
     pub const fn with_transparent_bg(self, transparent_bg: TransparentBg) -> Self {
         Self { transparent_bg, ..self }
@@ -227,6 +221,11 @@ mod tests {
 
     #[test]
     fn the_scrim_builder_keeps_the_style_and_background() {
+        assert_eq!(
+            UiSettings::new(UiStyle::Outline, TransparentBg::Off).scrim(),
+            crate::config::ScrimSettings::default(),
+            "a fresh UiSettings carries the scrim default instead of restating it"
+        );
         let scrim = crate::config::ScrimSettings::new(crate::config::ScrimStyle::Dim, 60);
         let settings = UiSettings::new(UiStyle::Outline, TransparentBg::Force).with_scrim(scrim);
         assert_eq!(settings.style(), UiStyle::Outline);

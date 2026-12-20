@@ -284,3 +284,25 @@ fn the_bookmark_row_writes_the_store_and_reloads_places() -> TestResult {
     assert!(written, "the bookmark store holds the path:\n{}", app.render().text());
     Ok(())
 }
+
+#[test]
+fn a_failed_star_write_reports_instead_of_losing_it() -> TestResult {
+    let tree = Tree::new("star-fail")?;
+    let app = TestApp::new(100, 34);
+    let _shell = build(&app, &tree);
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    focus(&app, "alpha.txt");
+    app.press("alt+enter");
+    assert!(wait(&app, "modified"), "the dialog opens:\n{}", app.render().text());
+    // A file where the star store expects its directory makes the write fail.
+    let store = tree.home.join(".local").join("state").join("tfm");
+    let _ = fs::remove_dir_all(&store);
+    fs::write(&store, b"not a directory")?;
+    app.press("enter");
+    let noticed = app.wait_until(Duration::from_secs(5), || {
+        app.advance(Duration::from_millis(20));
+        app.render().text().contains("Couldn't save the star")
+    });
+    assert!(noticed, "the failed star write is reported:\n{}", app.render().text());
+    Ok(())
+}

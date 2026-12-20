@@ -1,4 +1,4 @@
-//! Throwaway probe: does toggling the preview re-sync the file area geometry?
+//! Preview and hover geometry checks.
 #![allow(clippy::print_stdout, reason = "the probes print the frames")]
 
 use opentui::testing::TestApp;
@@ -71,7 +71,6 @@ fn preview_toggle_resyncs_tile_geometry() -> TestResult {
         std::thread::sleep(Duration::from_millis(1));
     }
     let before = app.render();
-    let before_counts = tfm::shell::mount_counts();
     let (x_before, _) = find(&before, "f005.txt")?;
 
     app.press("f3");
@@ -81,90 +80,12 @@ fn preview_toggle_resyncs_tile_geometry() -> TestResult {
         let _ = app.render();
     }
     let after = app.render();
-    let after_counts = tfm::shell::mount_counts();
     let (x_after, _) = find(&after, "f005.txt")?;
 
-    println!("before mounted x={x_before} counts={before_counts:?}");
-    println!("after  mounted x={x_after} counts={after_counts:?}");
-    println!("AFTER FRAME:\n{}", after.text());
     assert!(
         x_after != x_before,
         "opening the preview re-syncs the file area geometry, so the tile moves: {x_before} -> {x_after}"
     );
-    Ok(())
-}
-
-#[test]
-fn settings_scrollbar_follows_a_theme_change() -> TestResult {
-    support::no_open();
-    let tree = TempTree::new("settingscroll")?;
-    let app = TestApp::new(64, 11);
-    let shell = tfm::shell::build(
-        &app,
-        &tree.target(),
-        tfm::shell::ShellOptions {
-            places: Some(tree.places()),
-            root_label: Some("Root".to_owned()),
-            ..Default::default()
-        },
-    );
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
-    let _ = app.render();
-
-    app.press("escape");
-    app.press("down");
-    app.press("enter");
-    let before = app.render();
-    let default_track = opentui::prelude::Color::rgb(0x25, 0x25, 0x27);
-    let default_thumb = opentui::prelude::Color::rgb(0x9a, 0x9a, 0xa3);
-    let count = |frame: &opentui::testing::Capture, color: opentui::prelude::Color| {
-        let mut n = 0;
-        let mut columns = Vec::new();
-        for y in 0..frame.height {
-            for x in 0..frame.width {
-                let cell = frame.cell(x, y).expect("cell");
-                if cell.bg == color {
-                    n += 1;
-                    columns.push(x);
-                }
-            }
-        }
-        columns.sort_unstable();
-        columns.dedup();
-        (n, columns)
-    };
-    let (track_cells, columns) = count(&before, default_track);
-    let (thumb_cells, _) = count(&before, default_thumb);
-    println!("BEFORE track={track_cells} thumb={thumb_cells} columns={columns:?}");
-    println!("FRAME:\n{}", before.text());
-    let mut column = 0;
-    for y in 0..before.height {
-        for x in 0..before.width {
-            if before.cell(x, y).expect("cell").symbol == "█" {
-                column = column.max(x);
-            }
-        }
-    }
-    println!("scrollbar column guess: {column}");
-    for y in 0..before.height {
-        let cell = before.cell(column, y).expect("cell");
-        println!("before y={y} {:?} bg={:?} fg={:?}", cell.symbol, cell.bg, cell.fg);
-    }
-
-    let settings = tfm::theme::ThemeSettings::new(
-        tfm::theme::ThemeName::parse("github").expect("theme"),
-        tfm::theme::ThemeMode::Dark,
-        tfm::theme::ThemeOverrides::default(),
-    );
-    shell.set_theme(&settings).expect("theme event");
-    let after = app.render();
-    let (track_after, columns_after) = count(&after, default_track);
-    let (thumb_after, _) = count(&after, default_thumb);
-    println!("AFTER track={track_after} thumb={thumb_after} columns={columns_after:?}");
-    for y in 0..after.height {
-        let cell = after.cell(column, y).expect("cell");
-        println!("after y={y} {:?} bg={:?} fg={:?}", cell.symbol, cell.bg, cell.fg);
-    }
     Ok(())
 }
 
@@ -231,83 +152,4 @@ fn find(frame: &opentui::testing::Capture, needle: &str) -> io::Result<(u16, u16
         }
     }
     Err(io::Error::other(format!("{needle:?} should be visible:\n{}", frame.text())))
-}
-#[test]
-fn a_preview_toggle_repaints_the_open_settings_row() -> TestResult {
-    support::no_open();
-    let tree = TempTree::new("settingspreviewrow")?;
-    let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build(
-        &app,
-        &tree.target(),
-        tfm::shell::ShellOptions {
-            places: Some(tree.places()),
-            root_label: Some("Root".to_owned()),
-            ..Default::default()
-        },
-    );
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
-    let _ = app.render();
-
-    app.press("escape");
-    app.press("down");
-    app.press("enter");
-    // Settings opens on the category pane at Appearance; walk to Preview.
-    for _ in 0..3 {
-        app.press("down");
-    }
-    app.press("enter");
-    app.hover(0, 0);
-    let before = app.render();
-    println!("BEFORE:\n{}", before.text());
-    app.press("f3");
-    let after = app.render();
-    println!("AFTER:\n{}", after.text());
-    Ok(())
-}
-
-#[test]
-fn the_overlay_key_repaints_its_open_settings_row() -> TestResult {
-    support::no_open();
-    let tree = TempTree::new("settingsoverlayrow")?;
-    let app = TestApp::new(120, 30);
-    let shell = tfm::shell::build(
-        &app,
-        &tree.target(),
-        tfm::shell::ShellOptions {
-            places: Some(tree.places()),
-            root_label: Some("Root".to_owned()),
-            ..Default::default()
-        },
-    );
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0));
-    let _ = app.render();
-
-    app.press("escape");
-    app.press("down");
-    app.press("enter");
-    // Settings opens on Appearance; walk to Advanced.
-    for _ in 0..9 {
-        app.press("down");
-    }
-    app.press("enter");
-    app.hover(0, 0);
-    let before = app.render();
-    let find_row = |frame: &opentui::testing::Capture| -> String {
-        for y in 0..frame.height {
-            let row = frame.row(y);
-            if row.contains("Debug overlay") {
-                return row.trim().to_owned();
-            }
-        }
-        String::new()
-    };
-    let row_before = find_row(&before);
-    app.press("f9");
-    let after = app.render();
-    let row_after = find_row(&after);
-    println!("BEFORE row: {row_before}");
-    println!("AFTER  row: {row_after}");
-    println!("AFTER:\n{}", after.text());
-    Ok(())
 }

@@ -184,7 +184,16 @@ pub fn walk(sources: &[PathBuf], root: &Path, cancel: &AtomicBool) -> Result<(Ve
     let mut total = 0_u64;
     let mut sorted: Vec<PathBuf> = sources.to_vec();
     sorted.sort();
+    sorted.dedup();
+    // A source inside another selected source is already walked as part of
+    // it; walking both would store every shared member twice.
+    let mut roots: Vec<PathBuf> = Vec::with_capacity(sorted.len());
     for source in sorted {
+        if roots.last().is_none_or(|kept| !source.starts_with(kept)) {
+            roots.push(source);
+        }
+    }
+    for source in roots {
         if cancel.load(Ordering::Relaxed) {
             return Err(ArchiveError::Cancelled);
         }
@@ -223,18 +232,16 @@ fn walk_one(
     if stat::is_symlink(&metadata) {
         let target = dir::readlinkat(dirfd, child).map_err(ArchiveError::Io)?;
         let target = PathBuf::from(OsStr::from_bytes(target.to_bytes()));
-        entries.push(WalkEntry {
-            path: path.to_path_buf(),
-            name: name.to_path_buf(),
-            kind: WalkKind::Symlink { target },
-        });
-        return Ok(());
+        return push_entry(
+            entries,
+            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Symlink { target } },
+        );
     }
     if stat::is_dir(&metadata) {
-        entries.push(WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Directory });
-        if entries.len() > MAX_WRITE_MEMBERS {
-            return Err(ArchiveError::TooLarge);
-        }
+        push_entry(
+            entries,
+            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Directory },
+        )?;
         let child_fd = dir::open_dir_at_nofollow(dirfd, child).map_err(ArchiveError::Io)?;
         let mut buffer = Vec::new();
         let mut names = Vec::new();
@@ -251,12 +258,15 @@ fn walk_one(
     }
     if stat::is_file(&metadata) {
         *total = total.saturating_add(metadata.st_size.cast_unsigned());
-        entries.push(WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::File });
-        if entries.len() > MAX_WRITE_MEMBERS {
-            return Err(ArchiveError::TooLarge);
-        }
+        push_entry(entries, WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::File })?;
     }
     Ok(())
+}
+
+/// Append one entry, enforcing the member cap for every kind.
+fn push_entry(entries: &mut Vec<WalkEntry>, entry: WalkEntry) -> Result<(), ArchiveError> {
+    entries.push(entry);
+    if entries.len() > MAX_WRITE_MEMBERS { Err(ArchiveError::TooLarge) } else { Ok(()) }
 }
 
 /// One source entry opened no-follow, with cancel and progress on each chunk.
@@ -266,18 +276,23 @@ struct CountingReader<'a> {
     done: &'a mut u64,
     total: u64,
     progress: &'a mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
+    /// The real reason the read stopped, so a caller reports a progress error
+    /// as itself instead of decoding a marker string.
+    failure: &'a mut Option<ArchiveError>,
 }
 
 impl Read for CountingReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.cancel.load(Ordering::Relaxed) {
+            *self.failure = Some(ArchiveError::Cancelled);
             return Err(std::io::Error::other(CANCEL_MARKER));
         }
         let read = self.fd.read(buffer)?;
         if read > 0 {
             *self.done = self.done.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-            if (self.progress)(*self.done, self.total).is_err() {
-                return Err(std::io::Error::other(CANCEL_MARKER));
+            if let Err(error) = (self.progress)(*self.done, self.total) {
+                *self.failure = Some(error);
+                return Err(std::io::Error::other("tfm archive progress stopped"));
             }
         }
         Ok(read)
@@ -439,7 +454,8 @@ fn tar_into<W: Write>(
                 let file = open_entry(&entry.path)?;
                 let size = metadata.st_size.cast_unsigned();
                 let before = *done;
-                let mut reader = CountingReader { fd: file, cancel, done, total, progress };
+                let mut failure = None;
+                let mut reader = CountingReader { fd: file, cancel, done, total, progress, failure: &mut failure };
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Regular);
                 header.set_size(size);
@@ -449,9 +465,11 @@ fn tar_into<W: Write>(
                 // that grows between the stat and the read is capped at the
                 // header size, and one that shrinks fails instead of leaving a
                 // short entry that corrupts every header after it.
-                builder
-                    .append_data(&mut header, &entry.name, (&mut reader).take(size))
-                    .map_err(|error| io_error(&error))?;
+                let appended = builder.append_data(&mut header, &entry.name, (&mut reader).take(size));
+                if let Some(error) = reader.failure.take() {
+                    return Err(error);
+                }
+                appended.map_err(|error| io_error(&error))?;
                 if (*reader.done).saturating_sub(before) != size {
                     return Err(ArchiveError::SourceChanged);
                 }
@@ -504,8 +522,13 @@ fn zip_into(
             WalkKind::File => {
                 writer.start_file_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
                 let handle = open_entry(&entry.path)?;
-                let mut reader = CountingReader { fd: handle, cancel, done, total, progress };
-                std::io::copy(&mut reader, &mut writer).map_err(|error| io_error(&error))?;
+                let mut failure = None;
+                let mut reader = CountingReader { fd: handle, cancel, done, total, progress, failure: &mut failure };
+                let copied = std::io::copy(&mut reader, &mut writer);
+                if let Some(error) = reader.failure.take() {
+                    return Err(error);
+                }
+                copied.map_err(|error| io_error(&error))?;
             }
             WalkKind::Symlink { target } => {
                 writer.add_symlink_from_path(&entry.name, target, options).map_err(|error| zip_write_error(&error))?;
@@ -551,9 +574,14 @@ fn sevenz_into(
             }
             WalkKind::File => {
                 let handle = open_entry(&entry.path)?;
-                let mut reader = CountingReader { fd: handle, cancel, done, total, progress };
+                let mut failure = None;
+                let mut reader = CountingReader { fd: handle, cancel, done, total, progress, failure: &mut failure };
                 let archive_entry = ArchiveEntry::from_path(&entry.path, name);
-                writer.push_archive_entry(archive_entry, Some(&mut reader)).map_err(|_| ArchiveError::Corrupt)?;
+                let pushed = writer.push_archive_entry(archive_entry, Some(&mut reader));
+                if let Some(error) = reader.failure.take() {
+                    return Err(error);
+                }
+                pushed.map_err(|_| ArchiveError::Corrupt)?;
             }
             WalkKind::Symlink { .. } => {
                 // The 7z writer has no link entry, so the link is counted and
@@ -722,6 +750,16 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_sources_are_walked_once() {
+        let tree = TempTree::new();
+        let sources = vec![tree.root.join("tree"), tree.root.join("tree/sub")];
+        let (entries, total) = walk(&sources, &tree.root, &AtomicBool::new(false)).expect("the walk");
+        let nested = entries.iter().filter(|entry| entry.name == Path::new("tree/sub/b.txt")).count();
+        assert_eq!(nested, 1, "a source inside another is not stored twice");
+        assert_eq!(total, 9, "bytes are counted once");
+    }
+
+    #[test]
     fn a_file_that_grows_between_stat_and_read_cannot_corrupt_the_tar() {
         use super::{WalkEntry, WalkKind, tar_into};
         use std::io::Write;
@@ -757,6 +795,24 @@ mod tests {
             .collect();
         assert_eq!(names, vec![PathBuf::from("a.bin"), PathBuf::from("z.txt")], "the next header stays aligned");
         assert_eq!(done, 16 * 1024 + 5, "every declared byte was copied");
+    }
+
+    #[test]
+    fn a_progress_error_keeps_its_identity() {
+        use super::{WalkEntry, WalkKind, tar_into};
+        use crate::fs::archive::ArchiveError;
+
+        let tree = TempTree::new();
+        let entries =
+            vec![WalkEntry { path: tree.root.join("tree/a.txt"), name: PathBuf::from("a.txt"), kind: WalkKind::File }];
+        let mut done = 0_u64;
+        let mut progress = |_done: u64, _total: u64| Err(ArchiveError::Corrupt);
+        let result = tar_into(Vec::new(), &entries, 5, &mut done, &AtomicBool::new(false), &mut progress);
+
+        assert!(
+            matches!(result, Err(ArchiveError::Corrupt)),
+            "a progress failure is reported as itself, not rewritten as a cancel"
+        );
     }
 
     #[test]

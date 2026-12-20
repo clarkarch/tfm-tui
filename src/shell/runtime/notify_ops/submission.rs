@@ -212,7 +212,7 @@ impl ShellRuntime {
     fn submit_batch_with_rename(&mut self, app: &App, prep: RenamePrep, mode: EntryMode) {
         let mut entry = PreparedEntry { from: prep.from, to: prep.to, mode };
         if mode == EntryMode::Unique {
-            entry.to = unique_path(&entry.to, "copy");
+            entry.to = unique_path(&entry.to);
         }
         let batch_id = self.next_batch;
         self.submit_prepared(

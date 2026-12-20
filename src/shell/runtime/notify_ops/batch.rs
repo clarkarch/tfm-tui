@@ -146,8 +146,6 @@ pub(in crate::shell::runtime) struct ExtractBatch {
     pub(in crate::shell::runtime) destination: PathBuf,
     /// Each staged path, with the final path for a temp file member.
     pub(in crate::shell::runtime) sources: Vec<(PathBuf, Option<PathBuf>)>,
-    /// Members delivered to every stage.
-    pub(in crate::shell::runtime) members: u64,
     /// Members skipped or failed across every stage.
     pub(in crate::shell::runtime) skipped: u64,
 }

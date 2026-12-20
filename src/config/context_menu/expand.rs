@@ -97,6 +97,8 @@ impl ExpandTarget {
 pub enum ExpandError {
     /// A placeholder is unknown.
     UnknownPlaceholder(String),
+    /// A `{` placeholder is never closed by `}`.
+    UnclosedPlaceholder,
     /// The argv mode found an unclosed quote.
     UnclosedQuote,
 }
@@ -105,6 +107,7 @@ impl std::fmt::Display for ExpandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownPlaceholder(name) => write!(formatter, "unknown field {{{name}}}"),
+            Self::UnclosedPlaceholder => formatter.write_str("the command has an unclosed placeholder"),
             Self::UnclosedQuote => formatter.write_str("the command has an unclosed quote"),
         }
     }
@@ -116,7 +119,7 @@ impl std::fmt::Display for ExpandError {
 ///
 /// # Errors
 ///
-/// [`ExpandError::UnknownPlaceholder`].
+/// [`ExpandError::UnknownPlaceholder`] or [`ExpandError::UnclosedPlaceholder`].
 pub fn expand_shell(command: &CustomCommand, target: &ExpandTarget) -> Result<ExpandedCommand, ExpandError> {
     let line = substitute(&command.run, target, |value| crate::ops::shell_quote(OsString::from(value).as_os_str()))?;
     Ok(ExpandedCommand {
@@ -130,7 +133,7 @@ pub fn expand_shell(command: &CustomCommand, target: &ExpandTarget) -> Result<Ex
 ///
 /// # Errors
 ///
-/// An unknown placeholder or an unclosed quote.
+/// An unknown placeholder, an unclosed placeholder brace, or an unclosed quote.
 pub fn expand_argv(command: &CustomCommand, target: &ExpandTarget) -> Result<ExpandedCommand, ExpandError> {
     let values = tokenize(&command.run)?;
     let mut argv: Vec<OsString> = Vec::new();
@@ -151,9 +154,7 @@ fn substitute(text: &str, target: &ExpandTarget, quote: impl Fn(&str) -> String)
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
         let Some(end) = after.find('}') else {
-            out.push('{');
-            rest = after;
-            continue;
+            return Err(ExpandError::UnclosedPlaceholder);
         };
         let name = &after[..end];
         if name == "paths" {

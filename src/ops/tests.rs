@@ -451,3 +451,40 @@ fn a_path_is_within_itself_or_below_an_ancestor_only() {
     assert!(!is_within_or_equal(outer, Path::new("/a/bc")));
     assert!(is_within_or_equal(Path::new("/"), Path::new("/a")));
 }
+
+#[test]
+fn settling_recovers_a_poisoned_phase_and_control_map() {
+    use super::{OpControls, OpId, Phase, Shared, settle};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let (sender, receiver) = channel();
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = sender.send(event);
+    });
+    let shared = Shared {
+        sink,
+        controls: Mutex::new(HashMap::new()),
+        phases: Mutex::new(HashMap::new()),
+        devices: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(0),
+    };
+    let id = OpId::new(7);
+    shared.phases.lock().expect("phases").insert(id, Phase::Running);
+    shared.controls.lock().expect("controls").insert(id, Arc::new(OpControls::new()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = shared.phases.lock().expect("the phase lock");
+        panic!("poison the phase map");
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = shared.controls.lock().expect("the control lock");
+        panic!("poison the control map");
+    }));
+
+    settle(&shared, id, Outcome::Done);
+
+    assert!(shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
+    assert!(shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
+    assert!(matches!(receiver.try_recv(), Ok(OpEvent::Settled { outcome: Outcome::Done, .. })));
+}

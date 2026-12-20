@@ -248,7 +248,10 @@ impl ContextMenuSettings {
     fn parse_tokens(&mut self, values: &[Value], max: usize, where_: &str) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
         let mut commands: Vec<MenuCommand> = Vec::new();
-        for value in values.iter().take(max) {
+        for value in values {
+            if entries.len() >= max {
+                break;
+            }
             let Some(token) = value.as_str() else {
                 let setting = format!("context-menu.{where_}");
                 self.warn(setting, display(value), "a command token", "nothing");

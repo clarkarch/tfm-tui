@@ -453,10 +453,15 @@ impl ShellRuntime {
         self.view.set_resolved_theme(*resolved);
         self.view.apply_theme(open_theme);
         self.menu.apply_theme(open_theme);
-        self.active_pane_mut().grid.apply_theme(&open_theme);
-        self.active_pane_mut().list.apply_theme(&open_theme);
         self.sidebar.apply_theme(&open_theme);
-        self.active_pane_mut().top_bar.apply_theme(open_theme);
+        // Every pane keeps its own grid, list, and bar instances, so a theme
+        // change must reach the hidden one too: activating it later does not
+        // re-apply the theme.
+        for pane in &mut self.panes {
+            pane.grid.apply_theme(&open_theme);
+            pane.list.apply_theme(&open_theme);
+            pane.top_bar.apply_theme(open_theme);
+        }
         self.terminal.sync_theme(resolved, self.state.transparent_bg());
         self.published_theme = *resolved;
         // Re-apply the scrim plan on a theme change even though the fill stays

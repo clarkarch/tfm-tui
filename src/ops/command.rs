@@ -123,7 +123,13 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
             Ok(None) => {
                 let _ = crate::sys::time::sleep(Duration::from_millis(10));
             }
-            Err(error) => return Err(Fault::Failed(error.to_string())),
+            Err(error) => {
+                // A failed poll must not orphan the child: kill the group and
+                // reap it, exactly like the cancel and timeout arms.
+                let _ = proc::kill_group(child.id());
+                let _ = proc::wait_child(&mut child);
+                return Err(Fault::Failed(error.to_string()));
+            }
         }
     };
     let _ = rustix::fs::seek(&out_fd, rustix::fs::SeekFrom::Start(0));

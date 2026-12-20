@@ -471,11 +471,17 @@ impl Stage {
                     self.report.skipped_links = self.report.skipped_links.saturating_add(1);
                     return Ok(());
                 };
-                if !self.files.contains(&checked) {
+                // The staged set holds post-strip paths, so the link target
+                // must be stripped the same way before it is looked up.
+                let Ok(checked) = checked.strip_prefix(&self.strip) else {
+                    self.report.skipped_links = self.report.skipped_links.saturating_add(1);
+                    return Ok(());
+                };
+                if !self.files.contains(checked) {
                     self.report.skipped_links = self.report.skipped_links.saturating_add(1);
                     return Ok(());
                 }
-                let (target_parent, target_name) = split_member(&checked);
+                let (target_parent, target_name) = split_member(checked);
                 let Ok(target_fd) = self.dir_fd(&target_parent) else {
                     self.report.skipped_links = self.report.skipped_links.saturating_add(1);
                     return Ok(());
@@ -511,6 +517,14 @@ impl Stage {
             {
                 self.report.failed = self.report.failed.saturating_add(1);
             }
+            // The directory entries and their metadata must reach disk before
+            // the caller renames the stage into place.
+            if file::fsync(&fd).is_err() {
+                self.report.failed = self.report.failed.saturating_add(1);
+            }
+        }
+        if file::fsync(&self.fd).is_err() {
+            self.report.failed = self.report.failed.saturating_add(1);
         }
         self.report
     }
@@ -890,6 +904,22 @@ mod tests {
         assert_eq!(first.ino(), linked.ino());
         assert!(stage.join("to_later").symlink_metadata().is_err(), "a later target is skipped");
         assert_eq!(report.skipped_links, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
+    fn a_hardlink_target_is_stripped_like_the_member_it_names() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            file_member(builder, "dir/first", b"x", 0o644, 0);
+            link_member(builder, "dir/to_first", "dir/first", tar::EntryType::Link);
+        });
+        let (report, stage) = extract_with(&archive, &tree, Path::new("dir"));
+        let first = std::fs::metadata(stage.join("first")).expect("first");
+        let linked = std::fs::metadata(stage.join("to_first")).expect("the hard link");
+        assert_eq!(first.ino(), linked.ino(), "the stripped target is found in the staged set");
+        assert_eq!(report.skipped_links, 0);
         std::fs::remove_dir_all(&stage).expect("the stage");
     }
 

@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -172,7 +172,7 @@ impl ListingBackend for HoldBackend {
         &self,
         location: &Location,
         _places: Option<&PlacesEnvironment>,
-        cancel: &std::sync::atomic::AtomicBool,
+        cancel: &AtomicBool,
         stats: bool,
         emit: &mut dyn FnMut(Vec<Entry>, bool),
     ) -> Result<(), ListingError> {
@@ -197,6 +197,30 @@ impl ListingBackend for HoldBackend {
             let _ = receiver.recv_timeout(Duration::from_secs(5));
         }
         stat_paths(dir, names)
+    }
+}
+
+/// A backend whose scan always fails, pinning the error path.
+struct FailingBackend;
+
+impl ListingBackend for FailingBackend {
+    fn scan_stream(
+        &self,
+        location: &Location,
+        _places: Option<&PlacesEnvironment>,
+        _cancel: &AtomicBool,
+        _stats: bool,
+        _emit: &mut dyn FnMut(Vec<Entry>, bool),
+    ) -> Result<(), ListingError> {
+        let path = match location {
+            Location::Directory(path) => path.clone(),
+            _ => PathBuf::from("/"),
+        };
+        Err(ListingError::Open { path, source: rustix::io::Errno::ACCESS })
+    }
+
+    fn stats(&self, _dir: &Path, _names: &[std::ffi::OsString]) -> Vec<tfm::fs::listing::StatUpdate> {
+        Vec::new()
     }
 }
 
@@ -428,5 +452,19 @@ fn repeated_syncs_keep_one_window_stat_job_in_flight() -> TestResult {
             .is_some_and(|row| row.contains("1 B"))),
         "the released stats land"
     );
+    Ok(())
+}
+
+#[test]
+fn a_failed_scan_reports_and_settles() -> TestResult {
+    let tree = TempTree::new("fail")?;
+    tree.file("one.txt", b"1")?;
+    let (_cfg, config) = config_file("fail-cfg", "")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_backend(&app, &tree.target(), &loaded, tree.places(), Arc::new(FailingBackend));
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > 0), "the failed scan settles");
+    let noticed = app.wait_until(Duration::from_secs(5), || app.render().text().contains("Permission denied"));
+    assert!(noticed, "the read error is reported instead of a stuck placeholder:\n{}", app.render().text());
     Ok(())
 }

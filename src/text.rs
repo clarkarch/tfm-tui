@@ -145,6 +145,9 @@ pub fn ellipsize(text: &str, budget: usize, measure: &dyn Fn(&str) -> u32) -> St
 /// Greedy word wrap with hard cuts for space-less runs.
 #[must_use]
 pub fn wrap(text: &str, budget: usize, measure: &dyn Fn(&str) -> u32) -> Vec<String> {
+    if text.trim().is_empty() {
+        return vec![String::new()];
+    }
     if budget == 0 {
         return Vec::new();
     }
@@ -217,6 +220,14 @@ mod tests {
     fn a_spaceless_run_is_cut_hard() {
         let lines = wrap("abcdefghij", 4, &width);
         assert_eq!(lines, vec!["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn empty_text_is_one_line_at_every_budget() {
+        assert_eq!(wrap("", 10, &width), vec![String::new()]);
+        assert_eq!(wrap("", 0, &width), vec![String::new()]);
+        assert_eq!(wrap("   ", 0, &width), vec![String::new()], "whitespace-only text matches empty text");
+        assert!(wrap("abc", 0, &width).is_empty(), "no room means no lines for real text");
     }
 
     #[test]

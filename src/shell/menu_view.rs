@@ -26,7 +26,7 @@ mod settings;
 pub(crate) use keys::{MenuInputAdapter, menu_key};
 use rows::{
     HELP_ACTIONS, attach_panel_handler, attach_scrim_handler, build_about_content, build_close_button,
-    build_help_content, build_root_row,
+    build_help_content, build_root_row, help_line,
 };
 use settings::{
     SearchField, SettingsChrome, build_settings_content, build_settings_search_control, build_settings_search_field,
@@ -523,9 +523,7 @@ impl MenuView {
                 self.set_search_open(SearchField::Closed);
                 let table = paint.context.keys().binding_table();
                 for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
-                    let shortcuts = table.get(action);
-                    let keys = if shortcuts.is_empty() { "none".to_owned() } else { shortcuts.join(", ") };
-                    control.set_text(format!("{:<14} {keys}", action.label()));
+                    control.set_text(help_line(action, table.get(action)));
                 }
             }
             MenuState::About => {

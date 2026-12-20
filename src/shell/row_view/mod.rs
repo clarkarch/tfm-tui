@@ -149,7 +149,6 @@ struct CellPlan {
     cells: Vec<String>,
     fgs: Vec<OpenColor>,
     background: OpenColor,
-    icon: bool,
     match_ranges: Vec<(usize, usize)>,
 }
 
@@ -927,7 +926,6 @@ mod tests {
         let plan = plan_for(&view, &theme);
         assert_eq!(plan.cells, ["example.txt"]);
         assert_eq!(plan.fgs.len(), 1);
-        assert!(plan.icon);
         drop(app);
     }
 
@@ -949,7 +947,6 @@ mod tests {
         let plan = plan_for(&view, &theme);
         assert_eq!(plan.cells, ["example.txt", "just now · 2.0 KiB"]);
         assert_eq!(plan.fgs.len(), 2);
-        assert!(plan.icon);
         drop(app);
     }
 

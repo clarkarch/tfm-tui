@@ -129,12 +129,24 @@ fn parse_xbel(text: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
 }
 
 /// Read one attribute value from a tag body.
+///
+/// The attribute name must stand on its own: a whitespace boundary (or the
+/// start of the tag) before it and `="` after it, so `data-href="..."` never
+/// answers a lookup for `href`.
 fn attribute(tag: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=\"");
-    let start = tag.find(&needle)? + needle.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_owned())
+    let mut search = 0;
+    while let Some(offset) = tag[search..].find(name) {
+        let start = search + offset;
+        let boundary = start == 0 || tag[..start].ends_with(|character: char| character.is_ascii_whitespace());
+        let value_start = start + name.len();
+        if boundary && tag[value_start..].starts_with("=\"") {
+            let rest = &tag[value_start + 2..];
+            let end = rest.find('"')?;
+            return Some(rest[..end].to_owned());
+        }
+        search = value_start;
+    }
+    None
 }
 
 /// Decode the five XML entities that can appear in an href.
@@ -210,7 +222,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_iso8601, parse_xbel, read_recent, read_starred, trash_files_dir};
+    use super::{attribute, parse_iso8601, parse_xbel, read_recent, read_starred, trash_files_dir};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -279,6 +291,15 @@ mod tests {
         assert_eq!(entries[0].path, live);
         let expected = SystemTime::UNIX_EPOCH + Duration::from_hours(498_658);
         assert_eq!(entries[0].modified, Some(expected), "the XBEL modified attribute wins");
+    }
+
+    #[test]
+    fn a_lookalike_attribute_never_answers_a_lookup() {
+        let tag = r#"<bookmark data-href="file:///wrong" modified="2026-11-20T10:00:00Z" href="file:///right">"#;
+        assert_eq!(attribute(tag, "href").as_deref(), Some("file:///right"));
+        assert_eq!(attribute(tag, "modified").as_deref(), Some("2026-11-20T10:00:00Z"));
+        assert_eq!(attribute(r#"<bookmark data-href="file:///wrong">"#, "href"), None);
+        assert_eq!(attribute(r#"<bookmark href="file:///right">"#, "href").as_deref(), Some("file:///right"));
     }
 
     #[test]

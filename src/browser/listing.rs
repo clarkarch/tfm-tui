@@ -97,9 +97,9 @@ impl Browser {
         if generation != self.generation {
             return Effect::None;
         }
-        let (request, streamed) = match &self.phase {
-            Phase::Loading { focus, .. } => (focus.clone(), false),
-            Phase::Streaming { focus, .. } => (focus.clone(), true),
+        let streamed = match &self.phase {
+            Phase::Loading { .. } => false,
+            Phase::Streaming { .. } => true,
             // A closed stream and a failed read own the generation; a late
             // batch must not reopen either.
             Phase::Ready { .. } | Phase::Failed { .. } => return Effect::None,
@@ -124,13 +124,13 @@ impl Browser {
             self.rebuild_visible();
             self.keep_visible_focus();
         } else {
-            let Phase::Loading { stage, .. } = &self.phase else {
+            let Phase::Loading { focus, .. } = &self.phase else {
                 return Effect::None;
             };
-            let stage = *stage;
-            self.phase = Phase::Streaming { focus: request.clone(), stage, entries: std::sync::Arc::from(entries) };
+            let focus = focus.clone();
+            self.phase = Phase::Streaming { focus: focus.clone(), entries: std::sync::Arc::from(entries) };
             self.rebuild_visible();
-            self.restore_focus(request.clone());
+            self.restore_focus(focus);
         }
         if !done {
             return Effect::None;

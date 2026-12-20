@@ -63,8 +63,6 @@ pub enum Phase {
     Streaming {
         /// The focus request the first page applied.
         focus: FocusRequest,
-        /// The stage the read started with; the first page has arrived.
-        stage: LoadingStage,
         /// The sorted pages received so far, hidden ones included.
         entries: std::sync::Arc<[Entry]>,
     },

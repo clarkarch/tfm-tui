@@ -19,7 +19,9 @@ use super::super::runtime::RuntimeEvent;
 use super::super::state::ShellEvent;
 use crate::shell::dialog::{ActionItem, ActionRow};
 use crate::theme::ResolvedTheme;
-use opentui::prelude::{Alignment, App, AppProxy, Color as OpenColor, Container, Edge, Length, Text, View, Widget};
+use opentui::prelude::{
+    Alignment, App, AppProxy, Attributes, Color as OpenColor, Container, Edge, Length, Text, View, Widget,
+};
 
 /// One action placed at a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,10 +218,8 @@ impl ActionBarView {
                 format!("{}:{}:{}:{}:{}:{}", slot.flat, slot.visual_row, slot.column, slot.x, slot.width, slot.label)
             })
             .chain(layout.labels.iter().map(|label| format!("L{}:{}", label.visual_row, label.text)))
-            // The cursor and the enabled flag only recolor mounted buttons;
-            // keeping them out of the signature means a hover never replaces
-            // the widget under the pointer.
-            .chain([format!("enabled:{enabled}")])
+            // The cursor only recolors mounted buttons; keeping it out of the
+            // signature means a hover never replaces the widget under the pointer.
             .collect();
         if signature != self.signature {
             self.signature = signature;
@@ -277,9 +277,9 @@ impl ActionBarView {
             };
             let paint = option::paint_action(state, resolved, surface);
             button.text.fg(paint.foreground).bg(paint.background).mouse_pointer(paint.pointer);
-            if paint.dim {
-                button.text.dim();
-            }
+            // `attributes` replaces the set: `dim()` alone only ever adds, so a
+            // button that becomes enabled would stay dim.
+            button.text.attributes(if paint.dim { Attributes::DIM } else { Attributes::NONE });
         }
     }
 }
