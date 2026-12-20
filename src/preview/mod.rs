@@ -23,7 +23,7 @@
 //!   inside an archive stays a message because thumbnails are path based.
 //! - A folder tree shares one entry budget and stops at its depth cap, saying
 //!   so per folder; siblings are folders first, then by name.
-//! - The folder style changes only the rendering of the same entries.
+//! - The entry style changes only the rendering of the same entries.
 
 pub mod folder;
 pub mod read;

@@ -552,7 +552,7 @@ pub(crate) struct ShellState {
     preview_info: crate::config::preview::InfoMode,
     preview_info_details: bool,
     preview_divider: bool,
-    preview_folder_style: crate::config::preview::FolderStyle,
+    preview_entry_style: crate::config::preview::EntryStyle,
     preview_folder_summary: bool,
     preview_tree_style: crate::config::preview::TreeStyle,
     preview_tree_connector_color: bool,

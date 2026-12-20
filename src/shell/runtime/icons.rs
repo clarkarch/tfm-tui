@@ -159,6 +159,7 @@ impl ShellRuntime {
         let background = self.resting_icon_base(resolved.surface_raised);
         let settings = self.state.icons();
         self.view.preview_mut().present_folder_icons(&mut self.icon_runtime, settings, resolved.text_base, background);
+        self.view.preview_mut().present_loading_icon(&mut self.icon_runtime, settings, resolved.text_muted, background);
     }
 
     /// Re-present every icon surface after a metrics, theme, or setting change.

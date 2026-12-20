@@ -57,9 +57,9 @@ impl InfoMode {
     }
 }
 
-/// How a folder preview shows its entries.
+/// How a multi-entry preview shows its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FolderStyle {
+pub enum EntryStyle {
     /// Branch glyphs, folders first, with child counts.
     #[default]
     Tree,
@@ -67,8 +67,8 @@ pub enum FolderStyle {
     List,
 }
 
-impl FolderStyle {
-    /// Parse a folder style name.
+impl EntryStyle {
+    /// Parse an entry style name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
@@ -199,7 +199,7 @@ pub struct PreviewSettings {
     info: InfoMode,
     info_details: bool,
     divider: bool,
-    folder_style: FolderStyle,
+    entry_style: EntryStyle,
     folder_summary: bool,
     tree_style: TreeStyle,
     tree_connector_color: bool,
@@ -217,7 +217,7 @@ impl Default for PreviewSettings {
             info: InfoMode::None,
             info_details: false,
             divider: false,
-            folder_style: FolderStyle::Tree,
+            entry_style: EntryStyle::Tree,
             folder_summary: false,
             tree_style: TreeStyle::Line,
             tree_connector_color: false,
@@ -240,7 +240,7 @@ impl PreviewSettings {
         info: InfoMode,
         info_details: bool,
         divider: bool,
-        folder_style: FolderStyle,
+        entry_style: EntryStyle,
         folder_summary: bool,
         tree_style: TreeStyle,
         tree_connector_color: bool,
@@ -255,7 +255,7 @@ impl PreviewSettings {
             info,
             info_details,
             divider,
-            folder_style,
+            entry_style,
             folder_summary,
             tree_style,
             tree_connector_color,
@@ -311,10 +311,10 @@ impl PreviewSettings {
         self.divider
     }
 
-    /// How a folder preview shows its entries.
+    /// How a multi-entry preview shows its entries.
     #[must_use]
-    pub const fn folder_style(self) -> FolderStyle {
-        self.folder_style
+    pub const fn entry_style(self) -> EntryStyle {
+        self.entry_style
     }
 
     /// Whether the counts above a folder tree are shown.
@@ -345,7 +345,7 @@ impl PreviewSettings {
 #[cfg(test)]
 mod tests {
     use super::{
-        FolderStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle,
+        EntryStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle,
     };
     use crate::browser::geometry::WrapMode;
 
@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(settings.info(), InfoMode::None);
         assert!(!settings.info_details());
         assert!(!settings.divider(), "the divider starts off");
-        assert_eq!(settings.folder_style(), FolderStyle::Tree);
+        assert_eq!(settings.entry_style(), EntryStyle::Tree);
         assert!(!settings.folder_summary(), "the counts above a folder tree start off");
         assert_eq!(settings.tree_style(), TreeStyle::Line);
         assert!(!settings.tree_connector_color(), "branch connectors start muted");
@@ -390,7 +390,7 @@ mod tests {
             InfoMode::None,
             true,
             true,
-            FolderStyle::Tree,
+            EntryStyle::Tree,
             false,
             TreeStyle::Line,
             false,
@@ -404,8 +404,8 @@ mod tests {
         for mode in [InfoMode::Name, InfoMode::Path, InfoMode::Both, InfoMode::None] {
             assert_eq!(InfoMode::parse(mode.as_str()), Some(mode));
         }
-        for style in [FolderStyle::Tree, FolderStyle::List] {
-            assert_eq!(FolderStyle::parse(style.as_str()), Some(style));
+        for style in [EntryStyle::Tree, EntryStyle::List] {
+            assert_eq!(EntryStyle::parse(style.as_str()), Some(style));
         }
         for style in [MarkdownStyle::Rendered, MarkdownStyle::Source] {
             assert_eq!(MarkdownStyle::parse(style.as_str()), Some(style), "as_str round-trips");
@@ -416,7 +416,7 @@ mod tests {
             assert!(!style.label().is_empty(), "every tree style has a label");
         }
         assert_eq!(InfoMode::parse("nope"), None);
-        assert_eq!(FolderStyle::parse("nope"), None);
+        assert_eq!(EntryStyle::parse("nope"), None);
         assert_eq!(MarkdownStyle::parse("nope"), None);
         assert_eq!(TreeStyle::parse("nope"), None);
     }
@@ -431,7 +431,7 @@ mod tests {
             InfoMode::Name,
             false,
             true,
-            FolderStyle::Tree,
+            EntryStyle::Tree,
             false,
             TreeStyle::Line,
             false,

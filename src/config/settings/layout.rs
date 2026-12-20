@@ -162,12 +162,12 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::PreviewDivider(!context.preview_divider()),
             }),
-            SettingsRowId::PreviewFolderStyle => choice_adjustment(
+            SettingsRowId::PreviewEntryStyle => choice_adjustment(
                 self,
-                &[crate::config::preview::FolderStyle::Tree, crate::config::preview::FolderStyle::List],
-                context.preview_folder_style(),
+                &[crate::config::preview::EntryStyle::Tree, crate::config::preview::EntryStyle::List],
+                context.preview_entry_style(),
                 direction,
-                ConfigChange::PreviewFolderStyle,
+                ConfigChange::PreviewEntryStyle,
             ),
             SettingsRowId::PreviewFolderSummary => Some(SettingsAdjustment {
                 settings: self.settings.clone(),

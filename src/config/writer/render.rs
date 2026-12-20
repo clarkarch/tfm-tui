@@ -51,7 +51,7 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
         SettingValue::BarStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::OverlayCorner(value) => Value::String(value.as_str().to_owned()),
         SettingValue::InfoMode(value) => Value::String(value.as_str().to_owned()),
-        SettingValue::FolderStyle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::EntryStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::TreeStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::MarkdownStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::Integer(value) => Value::Integer(*value),

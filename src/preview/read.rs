@@ -11,6 +11,9 @@
 //!   the archive index and streamed through the archive reader.
 //! - An archive directory is projected from the index, never opened as a
 //!   directory.
+//! - An archive file previews as its root folder projection from the same
+//!   index; a failed index keeps the binary fallback.
+//! - A superseded preview's index build stops on the cancel flag.
 //! - An image or video member stays a message: the thumbnail pipeline is path
 //!   based.
 //! - Only `ACCESS` or `PERM` tries the privileged read, and only once.
@@ -100,15 +103,18 @@ pub(super) fn read_child_head(child: &mut Child, cap: usize) -> Option<CappedRea
 /// The key comes from one `stat` that follows a final link; a failed stat
 /// still yields a path-only key so the runtime can match the settle. An
 /// `archive://` address takes the archive path instead: `archives` resolves its
-/// member index, and nothing on that path opens the address as a file.
+/// member index, and nothing on that path opens the address as a file. A real
+/// archive file projects its root from the same index, and `cancel` stops a
+/// superseded index build.
 pub fn read_file(
     path: &Path,
     cap: usize,
     privileged: &dyn PrivilegedRead,
     archives: Option<&ArchiveIndexCache>,
+    cancel: &AtomicBool,
 ) -> (ContentKey, PreviewContent) {
     if scheme::is_archive_address(path) {
-        return read_archive_address(path, cap, archives);
+        return read_archive_address(path, cap, archives, cancel);
     }
     // Follow a final link: the key names the content this preview shows.
     let stat = match crate::sys::stat::stat(path) {
@@ -126,6 +132,15 @@ pub fn read_file(
     }
     if media_kind(path).is_some() {
         return (key, PreviewContent::Image);
+    }
+    if crate::fs::archive::is_archive_path(path)
+        && let Some(archives) = archives
+    {
+        let (archive_key, content) = read_archive_at(path, Path::new(""), path, cap, archives, cancel);
+        // A failed index keeps the binary fallback the archive category had.
+        if !matches!(content, PreviewContent::Unreadable { .. }) {
+            return (archive_key, content);
+        }
     }
     if !super::is_text_like(path) {
         return (key, PreviewContent::Binary);
@@ -147,6 +162,7 @@ fn read_archive_address(
     address: &Path,
     cap: usize,
     archives: Option<&ArchiveIndexCache>,
+    cancel: &AtomicBool,
 ) -> (ContentKey, PreviewContent) {
     let unreadable =
         |reason: &str| (ContentKey::unstat(address, cap), PreviewContent::Unreadable { reason: reason.to_owned() });
@@ -159,41 +175,63 @@ fn read_archive_address(
     let Ok((file, inner)) = scheme::parse(text) else {
         return unreadable("This archive address is malformed.");
     };
-    let index = match index_for(&file, &AtomicBool::new(false), archives) {
+    read_archive_at(&file, &inner, address, cap, archives, cancel)
+}
+
+/// Settle one inner path of an archive, keyed under `key_path`.
+///
+/// The key path is the address for a member and the archive file itself for a
+/// root preview, so the runtime's cache match and the entry's stat still line
+/// up. A directory is projected from the index; a file member is streamed for
+/// at most `cap` bytes through the archive reader.
+fn read_archive_at(
+    file: &Path,
+    inner: &Path,
+    key_path: &Path,
+    cap: usize,
+    archives: &ArchiveIndexCache,
+    cancel: &AtomicBool,
+) -> (ContentKey, PreviewContent) {
+    let index = match index_for(file, cancel, archives) {
         Ok(index) => index,
-        Err(error) => return unreadable(archive_reason(&error)),
+        Err(error) => {
+            return (
+                ContentKey::unstat(key_path, cap),
+                PreviewContent::Unreadable { reason: archive_reason(&error).to_owned() },
+            );
+        }
     };
     let identity = index.identity();
-    let meta = index.member(&inner);
+    let meta = index.member(inner);
     let size = meta.and_then(|meta| meta.size).unwrap_or(identity.size);
     let modified = meta
         .and_then(|meta| meta.modified)
         .or(identity.modified)
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-    if index.has_dir(&inner) {
-        let key = ContentKey::new(address.to_path_buf(), modified, size, FOLDER_CAP);
-        let folder = folder::read_archive_folder(&index, &inner, FOLDER_CAP);
+    if index.has_dir(inner) {
+        let key = ContentKey::new(key_path.to_path_buf(), modified, size, FOLDER_CAP);
+        let folder = folder::read_archive_folder(&index, inner, FOLDER_CAP);
         return (key, PreviewContent::Folder(folder));
     }
-    let key = ContentKey::new(address.to_path_buf(), modified, size, cap);
+    let key = ContentKey::new(key_path.to_path_buf(), modified, size, cap);
     let Some(meta) = meta else {
         return (key, PreviewContent::Unreadable { reason: "The item is gone.".to_owned() });
     };
     if meta.kind == MemberKind::Directory {
         return (key, PreviewContent::Unreadable { reason: "This is a folder.".to_owned() });
     }
-    if media_kind(&inner).is_some() {
+    if media_kind(inner).is_some() {
         return (key, PreviewContent::Unreadable { reason: "Media inside archives isn't previewed.".to_owned() });
     }
-    if !super::is_text_like(&inner) {
+    if !super::is_text_like(inner) {
         return (key, PreviewContent::Binary);
     }
-    let mut source = match open_archive(&file) {
+    let mut source = match open_archive(file) {
         Ok(source) => source,
         Err(error) => return (key, PreviewContent::Unreadable { reason: archive_reason(&error).to_owned() }),
     };
-    match stream_member_head(source.as_mut(), &inner, cap) {
-        Ok((bytes, truncated)) => settle_text(&inner, key, &bytes, truncated),
+    match stream_member_head(source.as_mut(), inner, cap) {
+        Ok((bytes, truncated)) => settle_text(inner, key, &bytes, truncated),
         Err(error) => (key, PreviewContent::Unreadable { reason: archive_reason(&error).to_owned() }),
     }
 }

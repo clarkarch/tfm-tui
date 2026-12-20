@@ -426,6 +426,11 @@ pub(crate) enum RuntimeEvent {
         /// The stamped generation.
         generation: u64,
     },
+    /// The preview loading delay expired.
+    PreviewLoadingDue {
+        /// The stamped generation.
+        generation: u64,
+    },
     /// One preview read settled.
     PreviewSettled(Box<crate::preview::PreviewOutcome>),
     /// One icon raster worker settled.

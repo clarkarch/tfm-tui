@@ -49,7 +49,7 @@ impl ShellState {
         self.preview_info = defaults.preview.info();
         self.preview_info_details = defaults.preview.info_details();
         self.preview_divider = defaults.preview.divider();
-        self.preview_folder_style = defaults.preview.folder_style();
+        self.preview_entry_style = defaults.preview.entry_style();
         self.preview_folder_summary = defaults.preview.folder_summary();
         self.preview_tree_style = defaults.preview.tree_style();
         self.preview_tree_connector_color = defaults.preview.tree_connector_color();
@@ -122,7 +122,7 @@ impl ShellState {
             ConfigChange::PreviewInfo(self.preview_info),
             ConfigChange::PreviewInfoDetails(self.preview_info_details),
             ConfigChange::PreviewDivider(self.preview_divider),
-            ConfigChange::PreviewFolderStyle(self.preview_folder_style),
+            ConfigChange::PreviewEntryStyle(self.preview_entry_style),
             ConfigChange::PreviewFolderSummary(self.preview_folder_summary),
             ConfigChange::PreviewTreeStyle(self.preview_tree_style),
             ConfigChange::PreviewTreeConnectorColor(self.preview_tree_connector_color),

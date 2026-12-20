@@ -92,8 +92,8 @@ pub enum ConfigChange {
     PreviewInfoDetails(bool),
     /// Change whether the preview header divider is shown.
     PreviewDivider(bool),
-    /// Change how a folder preview shows its entries.
-    PreviewFolderStyle(crate::config::preview::FolderStyle),
+    /// Change how a multi-entry preview shows its entries.
+    PreviewEntryStyle(crate::config::preview::EntryStyle),
     /// Change whether the counts above a folder tree are shown.
     PreviewFolderSummary(bool),
     /// Change the branch connector style of a folder tree.
@@ -249,7 +249,7 @@ impl ConfigChange {
             Self::PreviewInfo(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Info),
             Self::PreviewInfoDetails(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::InfoDetails),
             Self::PreviewDivider(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Divider),
-            Self::PreviewFolderStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderStyle),
+            Self::PreviewEntryStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::EntryStyle),
             Self::PreviewFolderSummary(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderSummary),
             Self::PreviewTreeStyle(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::TreeStyle),
             Self::PreviewTreeConnectorColor(_) => {
@@ -342,7 +342,7 @@ impl ConfigChange {
             Self::NotificationBarStyle(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
             Self::PreviewInfo(value) => Some(value.as_str()),
-            Self::PreviewFolderStyle(value) => Some(value.as_str()),
+            Self::PreviewEntryStyle(value) => Some(value.as_str()),
             Self::PreviewTreeStyle(value) => Some(value.as_str()),
             Self::PreviewMarkdownStyle(value) => Some(value.as_str()),
             Self::PreviewWrap(value) => Some(value.as_str()),
@@ -517,7 +517,7 @@ impl ConfigChange {
             | Self::NotificationBarStyle(_)
             | Self::DebugOverlayCorner(_)
             | Self::PreviewInfo(_)
-            | Self::PreviewFolderStyle(_)
+            | Self::PreviewEntryStyle(_)
             | Self::PreviewTreeStyle(_)
             | Self::PreviewMarkdownStyle(_)
             | Self::PreviewWrap(_)

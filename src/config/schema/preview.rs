@@ -2,7 +2,7 @@
 
 use super::{ConfigKey, SettingGate, SettingKind, SettingSpec, SettingValue, SettingsCategory, ValidationError};
 use crate::browser::geometry::WrapMode;
-use crate::config::{FolderStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_RANGE, TreeStyle};
+use crate::config::{EntryStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_RANGE, TreeStyle};
 use toml::Value;
 
 /// One preview pane setting.
@@ -24,8 +24,8 @@ pub enum PreviewKey {
     InfoDetails,
     /// Whether the rule under the header is shown.
     Divider,
-    /// How a folder preview shows its entries.
-    FolderStyle,
+    /// How a multi-entry preview shows its entries.
+    EntryStyle,
     /// Whether the counts above a folder tree are shown.
     FolderSummary,
     /// The branch connector style of a folder tree.
@@ -148,15 +148,15 @@ pub(super) const DIVIDER_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Info), allowed: &["name", "path", "both"] }),
 };
 
-pub(super) const FOLDER_STYLE_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Preview(PreviewKey::FolderStyle),
+pub(super) const ENTRY_STYLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Preview(PreviewKey::EntryStyle),
     section: "preview",
-    toml_key: "folder-style",
-    kind: SettingKind::FolderStyle,
-    label: "Folder style",
+    toml_key: "entry-style",
+    kind: SettingKind::EntryStyle,
+    label: "Entry style",
     category: SettingsCategory::Preview,
     default_text: "tree",
-    help: "Show a folder preview as a tree with counts or as a flat list.",
+    help: "Show a preview's entries as a tree with counts or as a flat list.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
     gate: None,
@@ -245,11 +245,11 @@ pub(super) fn validate(key: PreviewKey, value: &Value) -> Result<SettingValue, V
             };
             InfoMode::parse(text).map(SettingValue::InfoMode).ok_or_else(ValidationError::preview_info)
         }
-        PreviewKey::FolderStyle => {
+        PreviewKey::EntryStyle => {
             let Some(text) = value.as_str() else {
-                return Err(ValidationError::preview_folder_style());
+                return Err(ValidationError::preview_entry_style());
             };
-            FolderStyle::parse(text).map(SettingValue::FolderStyle).ok_or_else(ValidationError::preview_folder_style)
+            EntryStyle::parse(text).map(SettingValue::EntryStyle).ok_or_else(ValidationError::preview_entry_style)
         }
         PreviewKey::MarkdownStyle => {
             let Some(text) = value.as_str() else {
@@ -283,7 +283,7 @@ impl ValidationError {
         Self { expected: "one of name, path, both, none", fallback: "'none'" }
     }
 
-    fn preview_folder_style() -> Self {
+    fn preview_entry_style() -> Self {
         Self { expected: "one of tree, list", fallback: "'tree'" }
     }
 

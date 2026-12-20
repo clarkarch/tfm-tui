@@ -156,6 +156,7 @@ impl ShellRuntime {
             }
             RuntimeEvent::ThumbnailSettled(result) => super::view::thumbnail_settled(self, cx.app(), result),
             RuntimeEvent::PreviewDue { generation } => self.preview_due(cx.app(), *generation),
+            RuntimeEvent::PreviewLoadingDue { generation } => self.preview_loading_due(*generation),
             RuntimeEvent::PreviewSettled(outcome) => self.preview_settled(cx.app(), outcome),
             RuntimeEvent::RasterSettled(result) => super::view::raster_settled(self, cx.app(), result),
             RuntimeEvent::DiskSettled(result) => super::view::disk_settled(self, cx.app(), result),

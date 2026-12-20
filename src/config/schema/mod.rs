@@ -14,7 +14,7 @@ use crate::browser::geometry::{
 };
 use crate::browser::{SortDirection, SortMode};
 use crate::config::{
-    DOUBLE_CLICK_MS_RANGE, FolderStyle, InfoMode, MarkdownStyle, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE,
+    DOUBLE_CLICK_MS_RANGE, EntryStyle, InfoMode, MarkdownStyle, SIDEBAR_WIDTH_RANGE, STATUS_PADDING_RANGE,
     TRANSIENT_MS_RANGE, TreeStyle, WHEEL_STEP_RANGE,
 };
 use crate::icons::{IconMode, IconStyle, IconTransparency};
@@ -423,8 +423,8 @@ pub enum SettingKind {
     OverlayCorner,
     /// What the preview header shows.
     InfoMode,
-    /// How a folder preview shows its entries.
-    FolderStyle,
+    /// How a multi-entry preview shows its entries.
+    EntryStyle,
     /// The branch connector style of a folder tree.
     TreeStyle,
     /// How a Markdown preview is mounted.
@@ -1524,7 +1524,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     preview::INFO_SPEC,
     preview::INFO_DETAILS_SPEC,
     preview::DIVIDER_SPEC,
-    preview::FOLDER_STYLE_SPEC,
+    preview::ENTRY_STYLE_SPEC,
     preview::FOLDER_SUMMARY_SPEC,
     preview::TREE_STYLE_SPEC,
     preview::TREE_CONNECTOR_COLOR_SPEC,
@@ -1641,6 +1641,7 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "recursive-search") => return key("file-view", "recursive-search"),
         ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
         ("ui", "terminal-height") => return key("terminal", "height"),
+        ("preview", "folder-style") => return key("preview", "entry-style"),
         ("ui", "tab-bar") => return key("file-view", "tab-bar"),
         ("ui", "dual-pane") => return key("file-view", "dual-pane"),
         ("ui", "restore-session") => return key("behavior", "restore-session"),
@@ -2251,8 +2252,8 @@ pub enum SettingValue {
     OverlayCorner(OverlayCorner),
     /// A validated preview header mode.
     InfoMode(InfoMode),
-    /// A validated folder preview style.
-    FolderStyle(FolderStyle),
+    /// A validated entry style.
+    EntryStyle(EntryStyle),
     /// A validated folder tree connector style.
     TreeStyle(TreeStyle),
     /// A validated Markdown preview style.
@@ -2384,7 +2385,7 @@ mod tests {
         assert_eq!(rows[40].label, "Header");
         assert_eq!(rows[41].label, "Header details");
         assert_eq!(rows[42].label, "Header divider");
-        assert_eq!(rows[43].label, "Folder style");
+        assert_eq!(rows[43].label, "Entry style");
         assert_eq!(rows[44].label, "Folder summary");
         assert_eq!(rows[45].label, "Tree style");
         assert_eq!(rows[46].label, "Tree connector color");

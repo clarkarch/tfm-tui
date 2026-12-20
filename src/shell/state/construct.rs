@@ -52,7 +52,7 @@ impl ShellState {
             preview_info: preview.info(),
             preview_info_details: preview.info_details(),
             preview_divider: preview.divider(),
-            preview_folder_style: preview.folder_style(),
+            preview_entry_style: preview.entry_style(),
             preview_folder_summary: preview.folder_summary(),
             preview_tree_style: preview.tree_style(),
             preview_tree_connector_color: preview.tree_connector_color(),

@@ -4,7 +4,7 @@
 //!
 //! The header is `Shown` (a name, a path, a details line, and/or a rule) or
 //! `Hidden` when `[preview] info = none`. The body is `Empty`, `Text`,
-//! `Markdown`, `Folder`, `Image`, or `Message`, one at a time.
+//! `Markdown`, `Folder`, `Image`, `Message`, or `Loading`, one at a time.
 //!
 //! ## Events
 //!
@@ -23,19 +23,26 @@ use super::layout::{ShellLayout, ShellViewport, TerminalSpace};
 use super::preview_bar::ThinBar;
 use super::theme_adapter::to_open_color;
 use crate::browser::geometry::WrapMode as LabelWrap;
-use crate::icons::runtime::{IconRenderRequest, IconRuntime, IconSlotSize};
+use crate::icons::catalog::EYE_ROLE;
+use crate::icons::runtime::{IconRenderRequest, IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::icons::{IconRecipe, IconSettings};
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
+use opentui::app::AnimationTick;
 use opentui::prelude::{
-    Align, App, BorderStyle, Color, Container, Length, Markdown, ScrollAction, ScrollBox, Sides, Style, Text, Theme,
-    View, Widget, WrapMode,
+    Align, App, BorderStyle, Color, Container, Justify, Length, Markdown, ScrollAction, ScrollBox, Sides, Style, Text,
+    Theme, View, Widget, WrapMode,
 };
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::MarkdownColors;
 
 /// The default header row count for `info = name` plus the divider.
 pub(crate) const PREVIEW_HEADER_ROWS: u16 = 2;
+
+/// One loading caption: the shared braille spinner frame before the label.
+fn loading_caption(frame: u8) -> String {
+    format!("{} Loading…", crate::shell::runtime::spinner_frame(frame))
+}
 
 /// The header text for one repaint.
 #[derive(Debug, Default)]
@@ -94,6 +101,7 @@ enum Body {
     Markdown { markdown: Markdown },
     Folder { rows: Vec<FolderRow> },
     Image,
+    Loading,
 }
 
 /// The mounted preview widgets.
@@ -109,6 +117,12 @@ pub(crate) struct PreviewView {
     bar: ThinBar,
     message: Text,
     image: IconView,
+    loading: View,
+    loading_icon: IconView,
+    loading_label: Text,
+    /// The blink animation, alive only while the loading body is mounted.
+    /// The ticker follows the loading view, so it parks whenever it is hidden.
+    loading_ticker: Option<AnimationTick>,
     theme: Theme,
     resolved: ResolvedTheme,
     mounted: Body,
@@ -144,8 +158,24 @@ impl PreviewView {
         bar.attach(&scroll);
         let message = Text::new(app, "No preview.").fg(theme.muted).wrap(WrapMode::Word).selectable(false);
         let image = IconView::new(app, 1, 1);
-        let body =
-            View::new(app).column().grow(1.0).child(&scroll).child(bar.widget()).child(image.slot()).child(&message);
+        let loading_icon = IconView::new(app, 4, 2);
+        let loading_label = Text::new(app, loading_caption(0)).fg(theme.muted).selectable(false);
+        let loading = View::new(app)
+            .column()
+            .grow(1.0)
+            .justify(Justify::Center)
+            .align_items(Align::Center)
+            .child(loading_icon.slot())
+            .child(&loading_label)
+            .visible(false);
+        let body = View::new(app)
+            .column()
+            .grow(1.0)
+            .child(&scroll)
+            .child(bar.widget())
+            .child(image.slot())
+            .child(&message)
+            .child(&loading);
         image.slot().visible(false);
 
         let root =
@@ -163,6 +193,10 @@ impl PreviewView {
             bar,
             message,
             image,
+            loading,
+            loading_icon,
+            loading_label,
+            loading_ticker: None,
             theme,
             resolved,
             mounted: Body::Empty,
@@ -319,6 +353,26 @@ impl PreviewView {
         }
     }
 
+    /// Present the loading eye through the shared runtime, only while loading.
+    ///
+    /// The slot is the standard 2x1 semantic box, so glyph mode paints the
+    /// catalog eye and raster mode keeps the same artwork.
+    pub(crate) fn present_loading_icon(
+        &mut self,
+        runtime: &mut IconRuntime,
+        settings: IconSettings,
+        tint: ThemeColor,
+        background: ThemeColor,
+    ) {
+        if !matches!(self.mounted, Body::Loading) {
+            return;
+        }
+        let _ = runtime.present_semantic(
+            &mut self.loading_icon,
+            IconSemanticRequest::new(EYE_ROLE, IconSlotSize::new(4, 2), settings, tint, background, false),
+        );
+    }
+
     /// Mount the image slot.
     pub(crate) fn show_image(&mut self) {
         self.reset_body();
@@ -334,12 +388,32 @@ impl PreviewView {
         self.mounted = Body::Message;
     }
 
+    /// Mount the delayed loading indicator: the large eye over a spinning
+    /// braille caption.
+    pub(crate) fn show_loading(&mut self) {
+        self.reset_body();
+        let caption = self.loading_label.clone();
+        let mut frame = 0u64;
+        // The shared spinner cadence: 10 fps, one braille frame per tick.
+        // `ticks` jumps after a late frame, so the cycle keeps its pace. A
+        // fresh ticker per mount starts the caption at the first frame.
+        self.loading_ticker = Some(self.loading.on_animation_tick(10.0, move |_cx, tick| {
+            frame = frame.wrapping_add(tick.ticks);
+            caption.set_text(loading_caption(u8::try_from(frame % 10).unwrap_or(0)));
+        }));
+        self.loading.visible(true);
+        self.mounted = Body::Loading;
+    }
+
     /// Clear the body but keep the persistent scroller.
     fn reset_body(&mut self) {
         self.scroll.content_view().clear();
         self.scroll.visible(false);
         self.image.slot().visible(false);
         self.message.visible(false);
+        self.loading.visible(false);
+        self.loading_ticker = None;
+        self.loading_label.set_text(loading_caption(0));
         self.widest = 0;
         self.bar.measure(self.body_width, 0);
     }
@@ -408,7 +482,7 @@ impl PreviewView {
                 widest = width.max(1);
                 markdown.width(Length::Cells(f32::from(widest)));
             }
-            Body::Empty | Body::Message | Body::Image => {}
+            Body::Empty | Body::Message | Body::Image | Body::Loading => {}
         }
         self.widest = widest;
         self.bar.measure(self.body_width, widest);
@@ -441,6 +515,7 @@ impl PreviewView {
         self.details.fg(theme.muted);
         self.rule.border_color(theme.border);
         self.message.fg(theme.muted);
+        self.loading_label.fg(theme.muted);
         self.scroll.scrollbar_colors(theme.thumb, theme.track);
         self.bar.recolor(theme.thumb, theme.track);
         self.restyle_body();
@@ -469,7 +544,7 @@ impl PreviewView {
                     row.label.fg(to_open_color(self.row_color(row.tone)));
                 }
             }
-            Body::Empty | Body::Message | Body::Image => {}
+            Body::Empty | Body::Message | Body::Image | Body::Loading => {}
         }
     }
 
@@ -520,7 +595,7 @@ impl PreviewView {
                     widest = width.max(1);
                     markdown.width(Length::Cells(f32::from(widest)));
                 }
-                Body::Empty | Body::Message | Body::Image => {}
+                Body::Empty | Body::Message | Body::Image | Body::Loading => {}
             }
         }
         self.widest = widest;
@@ -545,6 +620,7 @@ impl PreviewView {
             Body::Markdown { .. } => "markdown",
             Body::Folder { .. } => "folder",
             Body::Image => "image",
+            Body::Loading => "loading",
         }
     }
 
@@ -590,6 +666,24 @@ impl PreviewView {
             Body::Folder { rows } => rows.iter().filter(|row| row.icon.is_some()).count(),
             _ => 0,
         }
+    }
+
+    /// Whether the loading eye slot is drawn, for tests.
+    #[cfg(test)]
+    pub(crate) fn loading_icon_shown(&self) -> bool {
+        self.loading_icon.slot().is_shown()
+    }
+
+    /// The loading eye slot's laid-out box, for tests.
+    #[cfg(test)]
+    pub(crate) fn loading_icon_rect(&self) -> opentui::prelude::Rect {
+        self.loading_icon.slot().rect()
+    }
+
+    /// The loading caption text, for tests.
+    #[cfg(test)]
+    pub(crate) fn loading_label_text(&self) -> String {
+        self.loading_label.text()
     }
 }
 
@@ -1155,6 +1249,85 @@ mod tests {
         let after = cell_with_symbol(&app.render(), "¶").fg;
         assert_ne!(after, before, "the prefix follows the changed accent");
         assert_eq!(after, super::to_open_color(resolved.accent), "the prefix takes its row tone");
+    }
+
+    #[test]
+    fn showing_loading_hides_the_scroller_and_a_message_replaces_it() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let code = Code::new(&app).set_code("fn main() {}");
+        let numbers = LineNumbers::new(&app, &code);
+        view.show_text(&app, &code, &numbers);
+        assert!(view.scroll_widget().is_shown());
+
+        view.show_loading();
+        let _ = app.render();
+        assert_eq!(view.body_kind(), "loading");
+        assert!(view.loading_icon_shown(), "the eye is the loading body");
+        assert!(!view.scroll_widget().is_shown(), "loading replaces the scroller");
+
+        view.show_message("Binary file");
+        let _ = app.render();
+        assert_eq!(view.body_kind(), "message");
+        assert!(!view.loading_icon_shown(), "a message clears the loading view");
+    }
+
+    #[test]
+    fn the_loading_eye_is_horizontally_centered_in_the_body() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.show_loading();
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let _ = app.render();
+
+        let icon = view.loading_icon_rect();
+        let loading = view.loading.rect();
+        let icon_center = icon.screen_x + f64::from(icon.width) / 2.0;
+        let body_center = loading.screen_x + f64::from(loading.width) / 2.0;
+        assert!((icon_center - body_center).abs() <= 0.5, "the 2x1 eye is centered: {icon_center} vs {body_center}");
+    }
+
+    #[test]
+    fn a_theme_change_keeps_the_loading_body_and_recolors_its_caption() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.show_loading();
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let before = cell_with_symbol(&app.render(), "L").fg;
+
+        let mut theme = app.theme();
+        theme.muted = opentui::prelude::Color::RED;
+        view.apply_theme(theme);
+        let after = cell_with_symbol(&app.render(), "L").fg;
+
+        assert_eq!(view.body_kind(), "loading", "a theme change never unmounts the body");
+        assert_ne!(after, before, "the caption follows the changed muted color");
+        assert_eq!(after, opentui::prelude::Color::RED);
+    }
+
+    #[test]
+    fn the_loading_caption_spins_braille_frames_while_the_eye_stays() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.show_loading();
+        lay_out(&mut view, 0);
+        app.root().add(view.root());
+        let _ = app.render();
+        assert!(view.loading_icon_shown(), "the eye is the loading logo");
+        let eye = view.loading_icon_rect();
+        assert!(eye.width > 0.0 && eye.height > 0.0, "the eye owns a real box: {eye:?}");
+        let first = view.loading_label_text();
+        assert!(first.starts_with('⠋'), "the caption starts on the first braille frame: {first:?}");
+
+        app.idle(std::time::Duration::from_millis(100));
+        assert_ne!(view.loading_label_text(), first, "a tick advances the braille spinner");
+        assert_eq!(view.loading_icon_rect(), eye, "the eye never moves while the caption spins");
+
+        app.idle(std::time::Duration::from_millis(900));
+        assert_eq!(view.loading_label_text(), first, "ten ticks complete the cycle");
+        assert_eq!(view.loading_icon_rect(), eye, "the eye is still in the same box");
     }
 
     #[test]

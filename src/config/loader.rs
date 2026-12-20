@@ -555,7 +555,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 preview.info.unwrap_or_default(),
                 preview.info_details.unwrap_or_default(),
                 preview.divider.unwrap_or(false),
-                preview.folder_style.unwrap_or_default(),
+                preview.entry_style.unwrap_or_default(),
                 preview.folder_summary.unwrap_or(false),
                 preview.tree_style.unwrap_or_default(),
                 preview.tree_connector_color.unwrap_or(false),
@@ -669,7 +669,7 @@ struct PreviewLoading {
     info: Option<super::preview::InfoMode>,
     info_details: Option<bool>,
     divider: Option<bool>,
-    folder_style: Option<super::preview::FolderStyle>,
+    entry_style: Option<super::preview::EntryStyle>,
     folder_summary: Option<bool>,
     tree_style: Option<super::preview::TreeStyle>,
     tree_connector_color: Option<bool>,
@@ -941,7 +941,7 @@ fn apply_preview(
             },
             Ok(SettingValue::Wrap(mode)) => preview.wrap = Some(mode),
             Ok(SettingValue::InfoMode(mode)) => preview.info = Some(mode),
-            Ok(SettingValue::FolderStyle(style)) => preview.folder_style = Some(style),
+            Ok(SettingValue::EntryStyle(style)) => preview.entry_style = Some(style),
             Ok(SettingValue::MarkdownStyle(style)) => preview.markdown_style = Some(style),
             Ok(SettingValue::TreeStyle(style)) => preview.tree_style = Some(style),
             Ok(_) => {}
@@ -2329,6 +2329,22 @@ mod tests {
             "the legacy spelling warns: {:?}",
             legacy.warnings
         );
+    }
+
+    #[test]
+    fn the_legacy_preview_folder_style_key_moves_to_entry_style() {
+        let path = TestPath::new("preview-entry-style");
+        let legacy = load_text(&path, "[preview]\nfolder-style = \"list\"\n").expect("the legacy key loads");
+        assert_eq!(legacy.config.preview.entry_style(), crate::config::preview::EntryStyle::List);
+        let moved: Vec<_> = legacy
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                ConfigWarning::MovedSetting { from, to } => Some((from.as_str(), to.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moved, [("preview.folder-style", "preview.entry-style")]);
     }
 
     #[test]

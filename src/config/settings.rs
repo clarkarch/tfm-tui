@@ -179,8 +179,8 @@ settings_context! {
     preview_info_details: bool,
     /// Whether the preview header divider is shown.
     preview_divider: bool,
-    /// How a folder preview shows its entries.
-    preview_folder_style: crate::config::preview::FolderStyle,
+    /// How a multi-entry preview shows its entries.
+    preview_entry_style: crate::config::preview::EntryStyle,
     /// Whether the counts above a folder tree are shown.
     preview_folder_summary: bool,
     /// The branch connector style of a folder tree.
@@ -354,10 +354,10 @@ impl SettingsContext {
         self.preview_divider
     }
 
-    /// How a folder preview shows its entries.
+    /// How a multi-entry preview shows its entries.
     #[must_use]
-    pub(crate) const fn preview_folder_style(&self) -> crate::config::preview::FolderStyle {
-        self.preview_folder_style
+    pub(crate) const fn preview_entry_style(&self) -> crate::config::preview::EntryStyle {
+        self.preview_entry_style
     }
 
     /// Whether the counts above a folder tree are shown.
@@ -634,7 +634,7 @@ impl SettingsModel {
             | SettingsRowId::PreviewInfo
             | SettingsRowId::PreviewInfoDetails
             | SettingsRowId::PreviewDivider
-            | SettingsRowId::PreviewFolderStyle
+            | SettingsRowId::PreviewEntryStyle
             | SettingsRowId::PreviewFolderSummary
             | SettingsRowId::PreviewTreeStyle
             | SettingsRowId::PreviewTreeConnectorColor
@@ -963,7 +963,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(rows[38].id, SettingsRowId::PreviewInfo);
         assert_eq!(rows[39].id, SettingsRowId::PreviewInfoDetails);
         assert_eq!(rows[40].id, SettingsRowId::PreviewDivider);
-        assert_eq!(rows[41].id, SettingsRowId::PreviewFolderStyle);
+        assert_eq!(rows[41].id, SettingsRowId::PreviewEntryStyle);
         assert_eq!(rows[42].id, SettingsRowId::PreviewFolderSummary);
         assert_eq!(rows[43].id, SettingsRowId::PreviewTreeStyle);
         assert_eq!(rows[44].id, SettingsRowId::PreviewTreeConnectorColor);
@@ -1378,7 +1378,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -1432,7 +1432,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -1494,7 +1494,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -1603,7 +1603,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -1690,7 +1690,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,
@@ -2109,7 +2109,7 @@ mod tests {
             crate::config::preview::InfoMode::Name,
             false,
             true,
-            crate::config::preview::FolderStyle::Tree,
+            crate::config::preview::EntryStyle::Tree,
             false,
             crate::config::preview::TreeStyle::Line,
             false,

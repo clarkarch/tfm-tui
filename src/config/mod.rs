@@ -74,7 +74,7 @@ pub use performance::{
     WINDOWED_RENDERING_DEFAULT,
 };
 pub use preview::{
-    FolderStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle,
+    EntryStyle, InfoMode, MarkdownStyle, PREVIEW_WIDTH_DEFAULT, PREVIEW_WIDTH_RANGE, PreviewSettings, TreeStyle,
 };
 pub use scrim::{
     SCRIM_STRENGTH_DEFAULT, SCRIM_STRENGTH_RANGE, ScrimPlan, ScrimSettings, ScrimShade, ScrimStyle, UnknownScrimStyle,

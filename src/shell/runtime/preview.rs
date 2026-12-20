@@ -3,23 +3,29 @@
 //! ## States
 //!
 //! A target is `None`, one folder, or one file. The mounted body is `Empty`,
-//! `Text`, `Markdown`, `Folder`, `Image`, or `Message`, each stamped with the
-//! content key it shows. A notice that stands for no content leaves it
-//! unstamped, so a later settle still repaints.
+//! `Text`, `Markdown`, `Folder`, `Image`, `Message`, or `Loading`, each stamped
+//! with the content key it shows. A notice that stands for no content leaves it
+//! unstamped, so a later settle still repaints. A read is `Idle`, `Debounced`,
+//! or `Pending`: the last is the phase after the debounce came due and before
+//! its settle, when the delayed loading indicator may mount.
 //!
 //! ## Events
 //!
-//! `TargetChanged` bumps the generation, cancels the debounce, and drops a
+//! `TargetChanged` bumps the generation, cancels both timers, and drops a
 //! pending image owner while keeping the mounted widget. `DebounceDue`
-//! enqueues one read on the one-worker pool. `ReadSettled` mounts only the
-//! newest generation. `ThumbnailSettled` mounts pixels only for the current
-//! generation. `ThemeChanged` restyles without a generation bump.
+//! enqueues one read on the one-worker pool and arms the loading timer.
+//! `LoadingDue` mounts the indicator only for the current generation with a
+//! real target. `ReadSettled` cancels the loading timer for the newest
+//! generation and mounts it. `ThumbnailSettled` mounts pixels only for the
+//! current generation. `ThemeChanged` restyles without a generation bump.
 //!
 //! ## Invariants
 //!
 //! - Only the newest generation may mount.
 //! - A target change keeps the mounted widget until the new content is ready,
 //!   so the pane never flashes empty.
+//! - The loading indicator is visible only while a read for the current target
+//!   is pending and has outlived the delay; a settle always replaces it.
 //! - A settle whose content key matches the mounted key changes nothing.
 //! - A theme change restyles the mounted text and never bumps the generation.
 //! - The Markdown style changes only the mounted widget, never the read, the
@@ -35,15 +41,17 @@ use crate::fs::listing::{Entry, EntryAccess, EntryKind};
 use crate::fs::location::Location;
 use crate::preview::{ContentKey, FOLDER_CAP};
 use crate::work::{Priority, WorkPool};
-use opentui::app::TimerId;
 use opentui::prelude::{App, AppProxy, ScrollAction};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 mod render;
+mod state;
 
 use render::{details_text, markdown_with_wrap, preview_wrap};
+pub(super) use state::PreviewState;
 
 /// The debounce before a newly focused item is read.
 const DEBOUNCE: Duration = Duration::from_millis(60);
@@ -54,6 +62,8 @@ struct PreviewJob {
     target: crate::preview::PreviewTarget,
     /// The archive index cache shared with the browser, when the backend has one.
     archives: Option<Arc<crate::fs::archive::ArchiveIndexCache>>,
+    /// Set when a newer target supersedes this read.
+    cancel: Arc<AtomicBool>,
     proxy: AppProxy,
 }
 
@@ -86,86 +96,6 @@ enum Settle {
     Mount,
 }
 
-/// The preview pane's live state.
-pub(super) struct PreviewState {
-    target: crate::preview::PreviewTarget,
-    generation: u64,
-    timer: Option<TimerId>,
-    pool: Option<Arc<WorkPool<PreviewJob>>>,
-    mounted: Option<Mounted>,
-    content: Option<(ContentKey, crate::preview::PreviewContent)>,
-    thumbnail: Option<crate::thumbs::ThumbnailKey>,
-    cells: (u16, u16),
-}
-
-impl PreviewState {
-    pub(super) const fn new() -> Self {
-        Self {
-            target: crate::preview::PreviewTarget::None,
-            generation: 0,
-            timer: None,
-            pool: None,
-            mounted: None,
-            content: None,
-            thumbnail: None,
-            cells: (0, 0),
-        }
-    }
-
-    /// Whether one generation is the current one.
-    const fn accepts(&self, generation: u64) -> bool {
-        generation == self.generation
-    }
-
-    /// The current generation, for a mounted runtime test.
-    #[cfg(test)]
-    pub(super) const fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    /// The target the shared preview currently follows, for a mounted test.
-    #[cfg(test)]
-    pub(super) fn target_path(&self) -> Option<&Path> {
-        self.target.path()
-    }
-
-    /// The newest read's key, for a mounted runtime test.
-    #[cfg(test)]
-    pub(super) fn content_key(&self) -> Option<&ContentKey> {
-        self.content.as_ref().map(|(key, _)| key)
-    }
-
-    /// Accept one settle: stamp the cache and decide whether to mount.
-    fn accept(&mut self, outcome: &crate::preview::PreviewOutcome) -> Settle {
-        if !self.accepts(outcome.generation) {
-            return Settle::Stale;
-        }
-        let same = self.mounted.as_ref().is_some_and(|mounted| mounted.key() == &outcome.key);
-        self.content = Some((outcome.key.clone(), outcome.content.clone()));
-        if same { Settle::SameKey } else { Settle::Mount }
-    }
-
-    /// Adopt one target, reporting whether it changed.
-    fn set_target(&mut self, target: crate::preview::PreviewTarget) -> bool {
-        if self.target == target {
-            return false;
-        }
-        self.target = target;
-        self.generation = self.generation.wrapping_add(1);
-        self.thumbnail = None;
-        true
-    }
-
-    /// Stop the worker and drop queued reads.
-    pub(super) fn shutdown(&mut self) {
-        if let Some(mut pool) = self.pool.take()
-            && let Some(pool) = Arc::get_mut(&mut pool)
-        {
-            pool.shutdown();
-        }
-    }
-}
-
 /// The target one preview resolves from the browser facts.
 fn resolve_target(
     open: bool,
@@ -190,15 +120,17 @@ fn resolve_target(
 fn read_target(
     target: &crate::preview::PreviewTarget,
     archives: Option<&crate::fs::archive::ArchiveIndexCache>,
+    cancel: &AtomicBool,
 ) -> (ContentKey, crate::preview::PreviewContent) {
     use crate::preview::{PreviewContent, PreviewTarget, SudoRead, TEXT_HEAD, read_file};
+    let privileged = &SudoRead;
     match target {
         PreviewTarget::None => {
             (ContentKey::unstat(Path::new(""), 0), PreviewContent::Unreadable { reason: "No selection.".to_owned() })
         }
-        PreviewTarget::File(path) => read_file(path, TEXT_HEAD, &SudoRead, archives),
+        PreviewTarget::File(path) => read_file(path, TEXT_HEAD, privileged, archives, cancel),
         PreviewTarget::Folder(path) if crate::fs::archive::scheme::is_archive_address(path) => {
-            read_file(path, TEXT_HEAD, &SudoRead, archives)
+            read_file(path, TEXT_HEAD, privileged, archives, cancel)
         }
         PreviewTarget::Folder(path) => match crate::sys::stat::lstat(path) {
             Ok(stat) => {
@@ -251,8 +183,8 @@ pub(super) fn config_changes(
     if state.preview_divider() != config.preview.divider() {
         changes.push(ConfigChange::PreviewDivider(config.preview.divider()));
     }
-    if state.preview_folder_style() != config.preview.folder_style() {
-        changes.push(ConfigChange::PreviewFolderStyle(config.preview.folder_style()));
+    if state.preview_entry_style() != config.preview.entry_style() {
+        changes.push(ConfigChange::PreviewEntryStyle(config.preview.entry_style()));
     }
     if state.preview_folder_summary() != config.preview.folder_summary() {
         changes.push(ConfigChange::PreviewFolderSummary(config.preview.folder_summary()));
@@ -272,7 +204,7 @@ pub(super) fn config_changes(
 #[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
 fn processor(job: PreviewJob) {
     let generation = job.generation;
-    let (key, content) = read_target(&job.target, job.archives.as_deref());
+    let (key, content) = read_target(&job.target, job.archives.as_deref(), &job.cancel);
     let _ = job.proxy.send(RuntimeEvent::PreviewSettled(Box::new(crate::preview::PreviewOutcome {
         generation,
         key,
@@ -336,9 +268,7 @@ impl ShellRuntime {
         );
         let changed = self.preview.set_target(target);
         if changed {
-            if let Some(timer) = self.preview.timer.take() {
-                app.cancel_timer(timer);
-            }
+            self.preview.cancel_timers(app);
             self.thumbs.clear_preview_slot();
         }
         if self.preview.target.is_none() {
@@ -356,7 +286,7 @@ impl ShellRuntime {
             }
             let generation = self.preview.generation;
             let proxy = self.proxy.clone();
-            self.preview.timer = Some(app.set_timeout(DEBOUNCE, move |_| {
+            self.preview.debounce_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
                 let _ = proxy.send(RuntimeEvent::PreviewDue { generation });
             }));
         }
@@ -393,19 +323,54 @@ impl ShellRuntime {
         if !self.preview.accepts(generation) || self.preview.target.is_none() {
             return;
         }
-        self.preview.timer = None;
+        self.preview.debounce_timer = None;
         let archives = self.listing_backend.archive_cache();
-        let job = PreviewJob { generation, target: self.preview.target.clone(), archives, proxy: self.proxy.clone() };
+        let cancel = self.preview.cancel.clone().unwrap_or_default();
+        let job =
+            PreviewJob { generation, target: self.preview.target.clone(), archives, cancel, proxy: self.proxy.clone() };
         let Some(pool) = self.preview_pool() else {
             self.push_error(app, "Couldn't start the preview reader.");
             return;
         };
         pool.enqueue(job, Priority::Visible(0), Duration::ZERO);
+        // The read is on the pool now, so a slow one shows the eye after the
+        // shared loading delay. A fast settle cancels this timer.
+        let proxy = self.proxy.clone();
+        let delay = Duration::from_millis(u64::from(self.state.loading_delay_ms()));
+        self.preview.loading_timer = Some(app.set_timeout(delay, move |_| {
+            let _ = proxy.send(RuntimeEvent::PreviewLoadingDue { generation });
+        }));
+    }
+
+    /// The loading delay expired for one generation.
+    ///
+    /// A stale generation or a target that resolved to nothing never mounts
+    /// the indicator. Showing it clears the mounted identity: the loading body
+    /// has no content key, so its settle must mount instead of matching a
+    /// stale key and leaving the eye stuck.
+    pub(super) fn preview_loading_due(&mut self, generation: u64) {
+        // An armed timer is the proof that the read is still pending. A settle
+        // that runs after the timer fired but before this event dispatches
+        // retires the field, so the late event is dropped instead of parking
+        // the eye on a read that already finished.
+        if self.preview.loading_timer.is_none() || !self.preview.loading_is_current(generation) {
+            return;
+        }
+        self.preview.loading_timer = None;
+        self.view.preview_mut().show_loading();
+        self.present_preview_icons();
+        self.preview.mounted = None;
     }
 
     /// One read settled.
     pub(super) fn preview_settled(&mut self, app: &App, outcome: &crate::preview::PreviewOutcome) {
         let settle = self.preview.accept(outcome);
+        if settle == Settle::Stale {
+            return;
+        }
+        // A current settle always retires the pending indicator, whether it
+        // mounts new content or only restamps the same key.
+        self.preview.cancel_timers(app);
         if settle != Settle::Mount {
             return;
         }
@@ -487,7 +452,7 @@ impl ShellRuntime {
             .into_iter()
             .map(|text| FolderRowSpec { prefix: String::new(), text, tone: FolderTone::Muted, recipe: None })
             .collect();
-        for line in folder.lines(self.state.preview_folder_style(), self.state.preview_tree_style()) {
+        for line in folder.lines(self.state.preview_entry_style(), self.state.preview_tree_style()) {
             let recipe = if entry_icons {
                 catalog.as_ref().and_then(|catalog| {
                     super::icons::classify_entry(catalog, &line.name, line.folder, folder_surface, icons)
@@ -719,21 +684,12 @@ impl ShellRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mounted, PreviewState, Settle, resolve_target, scroll_action};
+    use super::{resolve_target, scroll_action};
     use crate::fs::location::Location;
     use crate::keys::action::Action;
-    use crate::preview::{ContentKey, PreviewContent, PreviewOutcome, PreviewTarget};
+    use crate::preview::PreviewTarget;
     use opentui::prelude::ScrollAction;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
-    fn key(name: &str) -> ContentKey {
-        ContentKey::new(PathBuf::from(name), Some(Duration::from_secs(1)), 10, 64)
-    }
-
-    fn outcome(generation: u64, key: ContentKey) -> PreviewOutcome {
-        PreviewOutcome { generation, key, content: PreviewContent::Binary }
-    }
 
     #[test]
     fn fence_languages_are_distinct_filetypes() {
@@ -756,40 +712,6 @@ mod tests {
         );
         assert_eq!(resolve_target(true, None, 0, &dir), PreviewTarget::Folder(PathBuf::from("/tmp/x")));
         assert_eq!(resolve_target(true, None, 0, &Location::Recent), PreviewTarget::None);
-    }
-
-    #[test]
-    fn a_stale_settle_is_dropped_and_a_same_key_settle_does_not_remount() {
-        let mut state = PreviewState::new();
-        assert!(state.set_target(PreviewTarget::File(PathBuf::from("a.txt"))));
-        assert_eq!(state.generation, 1);
-        assert!(!state.set_target(PreviewTarget::File(PathBuf::from("a.txt"))), "the same target schedules nothing");
-        let first = key("a.txt");
-        assert_eq!(state.accept(&outcome(0, first.clone())), Settle::Stale, "an old generation never mounts");
-        assert_eq!(state.accept(&outcome(1, first.clone())), Settle::Mount);
-        state.mounted = Some(Mounted::Text(first.clone()));
-        assert_eq!(state.accept(&outcome(1, first.clone())), Settle::SameKey);
-        assert_eq!(state.accept(&outcome(1, key("b.txt"))), Settle::Mount);
-        assert_eq!(
-            state.content.as_ref().map(|(key, _)| key.clone()),
-            Some(key("b.txt")),
-            "the cache holds the newest read"
-        );
-    }
-
-    #[test]
-    fn a_target_change_bumps_the_generation_and_clears_the_thumbnail() {
-        let mut state = PreviewState::new();
-        state.thumbnail = Some(crate::thumbs::ThumbnailKey::new(
-            PathBuf::from("a.png"),
-            None,
-            10,
-            crate::thumbs::ThumbnailBox::clamped(2, 2),
-            crate::thumbs::ThumbnailKind::Image,
-        ));
-        assert!(state.set_target(PreviewTarget::File(PathBuf::from("b.png"))));
-        assert!(state.thumbnail.is_none(), "a pending image owner is cleared");
-        assert_eq!(state.generation, 1);
     }
 
     #[test]

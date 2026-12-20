@@ -485,7 +485,7 @@ impl StatusBarSettings {
             | ConfigChange::PreviewInfo(_)
             | ConfigChange::PreviewInfoDetails(_)
             | ConfigChange::PreviewDivider(_)
-            | ConfigChange::PreviewFolderStyle(_)
+            | ConfigChange::PreviewEntryStyle(_)
             | ConfigChange::PreviewFolderSummary(_)
             | ConfigChange::PreviewTreeStyle(_)
             | ConfigChange::PreviewTreeConnectorColor(_)

@@ -92,7 +92,7 @@ impl SettingsModel {
                 PreviewKey::Info => SettingsRowId::PreviewInfo,
                 PreviewKey::InfoDetails => SettingsRowId::PreviewInfoDetails,
                 PreviewKey::Divider => SettingsRowId::PreviewDivider,
-                PreviewKey::FolderStyle => SettingsRowId::PreviewFolderStyle,
+                PreviewKey::EntryStyle => SettingsRowId::PreviewEntryStyle,
                 PreviewKey::FolderSummary => SettingsRowId::PreviewFolderSummary,
                 PreviewKey::TreeStyle => SettingsRowId::PreviewTreeStyle,
                 PreviewKey::TreeConnectorColor => SettingsRowId::PreviewTreeConnectorColor,
@@ -206,7 +206,7 @@ impl SettingsModel {
             SettingsRowId::PreviewInfo => context.preview_info().label().to_owned(),
             SettingsRowId::PreviewInfoDetails => on_off(context.preview_info_details()),
             SettingsRowId::PreviewDivider => on_off(context.preview_divider()),
-            SettingsRowId::PreviewFolderStyle => context.preview_folder_style().label().to_owned(),
+            SettingsRowId::PreviewEntryStyle => context.preview_entry_style().label().to_owned(),
             SettingsRowId::PreviewFolderSummary => on_off(context.preview_folder_summary()),
             SettingsRowId::PreviewTreeStyle => context.preview_tree_style().label().to_owned(),
             SettingsRowId::PreviewTreeConnectorColor => on_off(context.preview_tree_connector_color()),
@@ -363,8 +363,8 @@ pub(crate) enum SettingsRowId {
     PreviewInfoDetails,
     /// Whether the preview header divider is shown.
     PreviewDivider,
-    /// How a folder preview shows its entries.
-    PreviewFolderStyle,
+    /// How a multi-entry preview shows its entries.
+    PreviewEntryStyle,
     /// Whether the counts above a folder tree are shown.
     PreviewFolderSummary,
     /// The branch connector style of a folder tree.

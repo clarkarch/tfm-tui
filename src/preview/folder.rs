@@ -1,4 +1,4 @@
-//! The capped folder read shared by both folder styles.
+//! The capped folder read shared by both entry styles.
 //!
 //! ## States
 //!
@@ -89,16 +89,16 @@ impl FolderPreview {
     #[must_use]
     pub fn lines(
         &self,
-        style: crate::config::preview::FolderStyle,
+        style: crate::config::preview::EntryStyle,
         tree: crate::config::preview::TreeStyle,
     ) -> Vec<FolderLine> {
         match style {
-            crate::config::preview::FolderStyle::Tree => {
+            crate::config::preview::EntryStyle::Tree => {
                 let mut lines = Vec::new();
                 tree_lines(&self.entries, &mut String::new(), &mut lines, connectors(tree), 0);
                 lines
             }
-            crate::config::preview::FolderStyle::List => self
+            crate::config::preview::EntryStyle::List => self
                 .entries
                 .iter()
                 .map(|entry| FolderLine {
