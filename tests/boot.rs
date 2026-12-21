@@ -410,3 +410,32 @@ fn a_startup_notice_appears_without_blocking_input() {
     assert!(text.contains("config warning: theme.bg was ignored"), "the notice is visible:\n{text}");
     assert!(text.contains("0 selected"), "the shell remains usable:\n{text}");
 }
+
+#[test]
+fn the_console_opens_only_while_logging_is_on() {
+    let app = TestApp::new(80, 20);
+    let tree = TempTree::new().expect("the temporary directory should be created");
+    let shell = shell_with_places(&app, &tree.target(), tree.places());
+    settle_listing(&app, &shell);
+
+    tfm::log::init(tfm::log::Level::Off, None);
+    app.press("ctrl+shift+l");
+    app.advance(Duration::from_millis(250));
+    let off = app.render().text();
+    assert!(!app.app().console().is_visible(), "logging off keeps the console hidden:\n{off}");
+    assert!(off.contains("Logging is off"), "logging off explains the key:\n{off}");
+
+    tfm::log::init(tfm::log::Level::Debug, None);
+    app.press("ctrl+shift+l");
+    app.advance(Duration::from_millis(250));
+    let _ = app.render();
+    assert!(app.app().console().is_visible(), "logging on opens the console");
+
+    app.press("ctrl+shift+l");
+    app.advance(Duration::from_millis(250));
+    let _ = app.render();
+    assert!(!app.app().console().is_visible(), "the same key toggles it shut");
+
+    // The level is process-global, so hand it back to the other boot tests.
+    tfm::log::init(tfm::log::Level::Off, None);
+}

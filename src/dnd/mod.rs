@@ -44,7 +44,6 @@
 
 pub mod incoming;
 mod local;
-pub mod log;
 pub mod machine_id;
 pub mod protocol;
 pub mod remote;

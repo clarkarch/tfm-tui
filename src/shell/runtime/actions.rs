@@ -189,6 +189,15 @@ impl ShellRuntime {
             Action::RunInTerminal => self.run_in_terminal(cx),
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
             Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
+            Action::Console => {
+                // The opentui console owns its visibility; a copy in ShellState
+                // would be parallel state, so this only toggles or explains.
+                if crate::log::enabled() {
+                    cx.console().toggle();
+                } else {
+                    self.push_info(cx.app(), "Logging is off. Set a log level to use the console.");
+                }
+            }
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),
             Action::MoveDown => self.dispatch_move(app, MoveDirection::Down, false),
             Action::MoveLeft => self.dispatch_move(app, MoveDirection::Left, false),

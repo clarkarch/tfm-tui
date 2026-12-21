@@ -298,8 +298,8 @@ pub(super) fn install_with_icon_setup(
         for frame in crate::dnd::protocol::enable_frames(&crate::dnd::machine_id::machine_id()) {
             let label = if frame.starts_with(b"\x1b]72;t=o") { "enable drag" } else { "enable drop" };
             let failed = !cx.app().write(&frame);
-            crate::dnd::log::write(
-                &crate::dnd::log::path(),
+            crate::log::debug(
+                "dnd",
                 &format!("write {label} {} bytes{}", frame.len(), if failed { " failed" } else { "" }),
             );
         }

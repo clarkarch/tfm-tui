@@ -76,14 +76,14 @@ impl Default for Ignored {
 }
 
 impl Ignored {
-    /// The diagnostic sinks of this process, currently the drag log.
+    /// The diagnostic sinks of this process, currently the log file.
     #[must_use]
     pub fn new() -> Self {
-        Self::from_paths([crate::dnd::log::path()])
+        Self::from_paths(crate::log::path())
     }
 
     /// An ignore set over the given paths, made absolute so a relative
-    /// `TFM_DND_LOG` still matches the event's directory join.
+    /// `TFM_LOG_FILE` still matches the event's directory join.
     #[must_use]
     pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Self {
         Self { paths: paths.into_iter().map(|path| std::path::absolute(&path).unwrap_or(path)).collect() }
@@ -211,10 +211,10 @@ mod tests {
 
     #[test]
     fn the_diagnostic_sink_is_ignored_exactly() {
-        let ignored = Ignored::from_paths([PathBuf::from("/tmp/tfm-dnd.log")]);
-        assert!(ignored.is_ignored(Path::new("/tmp"), OsStr::new("tfm-dnd.log")));
+        let ignored = Ignored::from_paths([PathBuf::from("/tmp/tfm.log")]);
+        assert!(ignored.is_ignored(Path::new("/tmp"), OsStr::new("tfm.log")));
         assert!(!ignored.is_ignored(Path::new("/tmp"), OsStr::new("other.log")));
-        assert!(!ignored.is_ignored(Path::new("/tmp/sub"), OsStr::new("tfm-dnd.log")));
+        assert!(!ignored.is_ignored(Path::new("/tmp/sub"), OsStr::new("tfm.log")));
     }
 
     #[test]

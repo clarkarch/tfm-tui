@@ -176,6 +176,7 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "app.help" = ["f1"]                      # Open the help panel.
 # "app.palette" = ["ctrl+p"]               # Search commands.
 # "app.debug-overlay" = ["f9"]             # Show frame statistics.
+# "app.console" = ["ctrl+shift+l"]         # Show the log console.
 # "file.copy" = ["ctrl+c"]                 # Copy the selected items.
 # "file.cut" = ["ctrl+x"]                  # Cut the selected items.
 # "file.paste" = ["ctrl+v"]                # Paste copied items.

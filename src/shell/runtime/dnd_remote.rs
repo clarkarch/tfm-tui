@@ -722,13 +722,10 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// A machine whose diagnostics go to one throwaway log instead of the
-    /// user's real one. Each test gets its own file.
-    fn logging() -> (crate::dnd::Dnd, PathBuf) {
-        static NEXT_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let token = NEXT_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let log = std::env::temp_dir().join(format!("tfm-dnd-remote-test-{}-{token}.log", std::process::id()));
-        (crate::dnd::Dnd::new().with_log_path(log.clone()), log)
+    /// A machine whose diagnostics go to the shared log, which is off in
+    /// tests, so nothing touches the user's real file.
+    fn logging() -> crate::dnd::Dnd {
+        crate::dnd::Dnd::new()
     }
 
     fn file(name: &str) -> remote::Effect {
@@ -751,7 +748,7 @@ mod tests {
 
     #[test]
     fn repeated_names_get_rising_suffixes_from_one_counter() {
-        let (dnd, log) = logging();
+        let dnd = logging();
         let mut remote = Remote::default();
         for _ in 0..3 {
             remote.staged_entry(&dnd, &file("a")).expect("the entry should stage");
@@ -764,12 +761,11 @@ mod tests {
             "the next equal name starts after the last taken suffix"
         );
         remote.clear();
-        let _ = std::fs::remove_file(log);
     }
 
     #[test]
     fn a_children_entry_lands_under_the_deduped_root() {
-        let (dnd, log) = logging();
+        let dnd = logging();
         let mut remote = Remote::default();
         remote.staged_entry(&dnd, &dir("dir")).expect("the directory should stage");
         remote.staged_entry(&dnd, &dir("dir")).expect("the equal directory name stages as a copy");
@@ -781,7 +777,6 @@ mod tests {
             b"x"
         );
         remote.clear();
-        let _ = std::fs::remove_file(log);
     }
 
     #[test]
@@ -826,11 +821,10 @@ mod tests {
 
     #[test]
     fn a_staging_failure_is_returned_not_swallowed() {
-        let (dnd, log) = logging();
+        let dnd = logging();
         let mut remote = Remote::default();
         let error = remote.staged_entry(&dnd, &file("missing/child")).expect_err("a missing parent cannot stage");
         assert!(error.contains("missing"), "{error}");
         remote.clear();
-        let _ = std::fs::remove_file(log);
     }
 }

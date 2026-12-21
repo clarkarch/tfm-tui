@@ -13,6 +13,7 @@ pub mod fs;
 pub mod icons;
 pub mod keys;
 pub mod launch;
+pub mod log;
 pub mod notify;
 pub mod ops;
 pub mod panes;

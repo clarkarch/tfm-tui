@@ -491,8 +491,6 @@ pub struct Dnd {
     pub(super) incoming: Incoming,
     /// The rising session token.
     next_token: u64,
-    /// The injected log path; `None` resolves the environment default.
-    log_path: Option<PathBuf>,
     /// The toggle the last release owed, readable after the transition.
     pub(super) committed: Option<PendingToggle>,
     /// Whether `alt` was held at the last entry press, so its self-drop copies.
@@ -506,19 +504,9 @@ impl Dnd {
         Self::default()
     }
 
-    /// The same machine with an injected log file.
-    #[must_use]
-    pub fn with_log_path(mut self, path: PathBuf) -> Self {
-        self.log_path = Some(path);
-        self
-    }
-
-    /// Append one diagnostics line.
+    /// Append one drag diagnostics line to the shared log.
     pub fn log(&self, text: &str) {
-        match &self.log_path {
-            Some(path) => crate::dnd::log::write(path, text),
-            None => crate::dnd::log::write(&crate::dnd::log::path(), text),
-        }
+        crate::log::debug("dnd", text);
     }
 
     /// Whether any gesture owns the pointer.

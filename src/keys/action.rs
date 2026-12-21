@@ -33,6 +33,7 @@ macro_rules! define_actions {
                         | Self::ToggleTerminal
                         | Self::TogglePreview
                         | Self::DebugOverlay
+                        | Self::Console
                 )
             }
 
@@ -76,6 +77,7 @@ define_actions! {
     (Help, "Open help.", "app.help", "Help", "Open the help panel.", &["f1"]),
     (Palette, "Open the command palette.", "app.palette", "Command palette", "Search commands.", &["ctrl+p"]),
     (DebugOverlay, "Show native frame statistics.", "app.debug-overlay", "Debug overlay", "Show frame statistics.", &["f9"]),
+    (Console, "Show the log console.", "app.console", "Console", "Show the log console.", &["ctrl+shift+l"]),
     (Copy, "Copy the selection.", "file.copy", "Copy", "Copy the selected items.", &["ctrl+c"]),
     (Cut, "Cut the selection.", "file.cut", "Cut", "Cut the selected items.", &["ctrl+x"]),
     (Paste, "Paste the clipboard.", "file.paste", "Paste", "Paste copied items.", &["ctrl+v"]),
@@ -150,7 +152,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 71);
+        assert_eq!(names.len(), 72);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));
@@ -168,6 +170,20 @@ mod tests {
         for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
             assert_eq!(preset.bindings().get(action), ["f9"], "{preset:?} keeps the default");
         }
+    }
+
+    #[test]
+    fn the_console_action_takes_ctrl_shift_l_and_is_app_level() {
+        let action = Action::Console;
+        assert_eq!(action.command_name(), "app.console");
+        assert_eq!(action.label(), "Console");
+        assert_eq!(action.help(), "Show the log console.");
+        assert_eq!(action.default_bindings(), ["ctrl+shift+l"]);
+        assert!(action.is_app_level());
+        for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
+            assert_eq!(preset.bindings().get(action), ["ctrl+shift+l"], "{preset:?} binds the console");
+        }
+        assert_eq!(Action::RunInTerminal.default_bindings(), ["f12"], "the console does not steal an existing binding");
     }
 
     #[test]

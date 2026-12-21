@@ -1342,7 +1342,7 @@ fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
-    for _ in 0..7 {
+    for _ in 0..8 {
         app.press("down");
     }
     app.press("enter");
@@ -1371,7 +1371,7 @@ fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
-    for _ in 0..9 {
+    for _ in 0..10 {
         app.press("down");
     }
     app.press("enter");
@@ -1501,7 +1501,7 @@ fn conflict_detection_sees_enter_and_return_aliases() -> TestResult {
     }
     assert!(!app.render().text().contains("Duplicate shortcuts"), "the duplicate toast folds");
     open_keys_rows(&app);
-    for _ in 0..9 {
+    for _ in 0..10 {
         app.press("down");
     }
     app.press("enter");
@@ -1549,7 +1549,7 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
-    for _ in 0..9 {
+    for _ in 0..10 {
         app.press("down");
     }
     app.press("enter");

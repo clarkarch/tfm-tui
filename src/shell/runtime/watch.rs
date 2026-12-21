@@ -531,7 +531,7 @@ mod tests {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
-        let log = tree.root.join("tfm-dnd.log");
+        let log = tree.root.join("tfm.log");
         runtime.borrow_mut().active_pane_mut().watch.ignored = Ignored::from_paths([log.clone()]);
         let before = generation(&runtime);
 

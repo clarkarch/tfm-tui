@@ -263,6 +263,7 @@ mod tests {
         assert!(KeymapPreset::Yazi.disables_type_to_search());
         assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
         assert_eq!(table.get(Action::ToggleSelection), ["space"]);
+        assert_eq!(table.get(Action::Console), ["ctrl+shift+l"], "the console keeps its default in the yazi preset");
     }
 
     #[test]
