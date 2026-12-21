@@ -2,7 +2,7 @@
 //!
 //! ## States
 //!
-//! [`Sink`] owns one [`Level`] and one [`Target`]:
+//! [`Sink`] owns one [`Level`] and one `Target`:
 //!
 //! - `Target::Disabled`: nothing is open. This is the initial state and the
 //!   state at `Level::Off`.
@@ -26,7 +26,7 @@
 //! - Open and write failures never panic and are reported once, by moving to
 //!   `Unavailable`.
 //!
-//! The global [`SINK`] is the one shared instance: every thread and the panic
+//! The global `SINK` is the one shared instance: every thread and the panic
 //! hook must reach it, and each lock covers one entry.
 
 use std::path::PathBuf;
@@ -253,6 +253,16 @@ pub fn set_level(level: Level) {
     with_sink(|sink| sink.set_level(level, path.as_ref()));
 }
 
+/// The session level: an explicit debug request wins, then the environment,
+/// then the saved setting.
+#[must_use]
+pub fn session_level(debug: bool, environment: Option<&str>, configured: Level) -> Level {
+    if debug {
+        return Level::Debug;
+    }
+    environment.and_then(Level::parse).unwrap_or(configured)
+}
+
 /// The current level.
 #[must_use]
 pub fn level() -> Level {
@@ -447,6 +457,22 @@ mod tests {
         let guard = super::global().lock().expect("the test holds the sink");
         super::try_error("panic", "while busy");
         drop(guard);
+    }
+
+    #[test]
+    fn the_session_level_prefers_debug_then_the_environment_then_the_setting() {
+        assert_eq!(super::session_level(true, Some("error"), Level::Info), Level::Debug, "a debug request wins");
+        assert_eq!(
+            super::session_level(false, Some("warn"), Level::Info),
+            Level::Warn,
+            "the environment beats the setting"
+        );
+        assert_eq!(
+            super::session_level(false, Some("trace"), Level::Info),
+            Level::Info,
+            "an unknown name keeps the setting"
+        );
+        assert_eq!(super::session_level(false, None, Level::Off), Level::Off);
     }
 
     #[test]

@@ -103,10 +103,9 @@ fn main() -> ExitCode {
 /// The session level: `--debug` or `TFM_DEBUG_KEY` wins, then `TFM_LOG_LEVEL`,
 /// then the setting.
 fn log_level(debug: bool, configured: tfm::log::Level) -> tfm::log::Level {
-    if debug || env::var_os("TFM_DEBUG_KEY").is_some() {
-        return tfm::log::Level::Debug;
-    }
-    env::var("TFM_LOG_LEVEL").ok().and_then(|text| tfm::log::Level::parse(&text)).unwrap_or(configured)
+    let requested = debug || env::var_os("TFM_DEBUG_KEY").is_some();
+    let environment = env::var("TFM_LOG_LEVEL").ok();
+    tfm::log::session_level(requested, environment.as_deref(), configured)
 }
 
 /// Log every panic, then keep the previous hook's terminal behavior.
