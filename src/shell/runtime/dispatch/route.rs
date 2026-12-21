@@ -63,6 +63,7 @@ impl ShellRuntime {
             }
             RuntimeEvent::ResizeDrag { column, row } => self.resize_drag(cx, *column, *row),
             RuntimeEvent::ResizeRelease { column, row } => self.resize_release(cx, *column, *row),
+            RuntimeEvent::TerminalGripHover => self.terminal_grip_hover(),
             RuntimeEvent::DndReply(reply) => super::super::dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => super::super::dnd::timer(self, cx, *token),
             RuntimeEvent::DndServeChunk { generation, frames, label, done } => {

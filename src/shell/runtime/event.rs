@@ -204,6 +204,8 @@ pub(crate) enum RuntimeEvent {
         /// The pointer row.
         row: u16,
     },
+    /// The terminal edge handle was entered or left.
+    TerminalGripHover,
     /// One complete OSC 72 reply, byte-exact.
     DndReply(Vec<u8>),
     /// An outgoing-session epilogue timer came due.

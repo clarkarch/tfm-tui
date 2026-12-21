@@ -52,14 +52,34 @@ pub(super) struct ResizeHandles {
     /// The close-slot underlay the terminal edge tints too, so the close glyph
     /// highlights with the rest of its row.
     terminal_tint: View,
+    /// Whether the terminal edge is active, so its close glyph re-rasters with
+    /// the tinted fill.
+    terminal_tinted: Rc<Cell<bool>>,
 }
 
 impl ResizeHandles {
     pub(super) fn new(app: &App, proxy: &AppProxy, terminal_tint: &View) -> Self {
         let hovered = Rc::new(Cell::new(None));
         let tint = Rc::new(Cell::new(app.theme().accent.with_alpha(64)));
-        let sidebar = build_handle(app, proxy, ResizeEdge::Sidebar, Rc::clone(&hovered), Rc::clone(&tint), None);
-        let preview = build_handle(app, proxy, ResizeEdge::Preview, Rc::clone(&hovered), Rc::clone(&tint), None);
+        let terminal_tinted = Rc::new(Cell::new(false));
+        let sidebar = build_handle(
+            app,
+            proxy,
+            ResizeEdge::Sidebar,
+            Rc::clone(&hovered),
+            Rc::clone(&tint),
+            None,
+            Rc::clone(&terminal_tinted),
+        );
+        let preview = build_handle(
+            app,
+            proxy,
+            ResizeEdge::Preview,
+            Rc::clone(&hovered),
+            Rc::clone(&tint),
+            None,
+            Rc::clone(&terminal_tinted),
+        );
         let terminal = build_handle(
             app,
             proxy,
@@ -67,6 +87,7 @@ impl ResizeHandles {
             Rc::clone(&hovered),
             Rc::clone(&tint),
             Some(terminal_tint.clone()),
+            Rc::clone(&terminal_tinted),
         );
         Self {
             sidebar,
@@ -78,7 +99,13 @@ impl ResizeHandles {
             hovered,
             tint,
             terminal_tint: terminal_tint.clone(),
+            terminal_tinted,
         }
+    }
+
+    /// Whether the terminal edge is active right now.
+    pub(super) fn terminal_tinted(&self) -> bool {
+        self.terminal_tinted.get()
     }
 
     /// Mount the side handles after every workspace region.
@@ -149,6 +176,7 @@ fn build_handle(
     hovered: Rc<Cell<Option<ResizeEdge>>>,
     tint: Rc<Cell<Color>>,
     tint_target: Option<View>,
+    terminal_tinted: Rc<Cell<bool>>,
 ) -> View {
     let pointer = match edge {
         ResizeEdge::Sidebar | ResizeEdge::Preview => MousePointer::EW_RESIZE,
@@ -177,6 +205,7 @@ fn build_handle(
     let paints_underlay = tint_target.is_some();
     let underlay = tint_target.unwrap_or_else(|| view.clone());
     let hover_view = view.clone();
+    let hover_proxy = proxy.clone();
     view.on_hover(move |_, is_hovered| {
         let color = if is_hovered {
             hovered.set(Some(edge));
@@ -190,6 +219,12 @@ fn build_handle(
         hover_view.bg(color);
         if paints_underlay {
             underlay.bg(color);
+        }
+        // The close glyph is a flattened raster, so its fill must be re-baked
+        // instead of showing the underlay through it.
+        if edge == ResizeEdge::Terminal {
+            terminal_tinted.set(is_hovered);
+            let _ = hover_proxy.send(RuntimeEvent::TerminalGripHover);
         }
     });
     view

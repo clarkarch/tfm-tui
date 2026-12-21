@@ -101,6 +101,12 @@ impl ShellRuntime {
         self.resize.is_live()
     }
 
+    /// The terminal edge handle changed hover: re-bake its close glyph.
+    pub(super) fn terminal_grip_hover(&mut self) {
+        let settings = self.state.icons();
+        self.view.sync_terminal_close(&mut self.icon_runtime, settings);
+    }
+
     /// Publish the pointer gate after one resize feed.
     pub(super) fn sync_resize_gate(&self) {
         self.gesture_gate.sync(self.dnd.owns_pointer() || self.resize_live());

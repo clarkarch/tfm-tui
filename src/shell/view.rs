@@ -6,7 +6,7 @@ mod pointer;
 mod resize;
 mod status;
 
-use build::{build_files, build_sidebar};
+use build::{build_files, build_sidebar, terminal_close_background, terminal_close_highlight};
 pub(crate) use focus::ShellFocusAdapter;
 
 use super::layout::ShellLayout;
@@ -522,9 +522,18 @@ impl ShellView {
 
     /// Present the terminal header's semantic close icon.
     pub(crate) fn sync_terminal_close(&mut self, icons: &mut IconRuntime, settings: IconSettings) {
-        // Straight alpha, so the header tint shows through the glyph's cells
-        // instead of an opaque square stopping it.
-        let background = Color::from_rgba(0, 0, 0, 0);
+        // A flattened raster ignores the fill's alpha, so the highlight is an
+        // opaque tint over the resting fill instead of a transparent one.
+        let background = if self.resize.terminal_tinted() {
+            terminal_close_highlight(
+                self.transparent_bg,
+                self.ui_style,
+                self.resolved.surface_raised,
+                self.resolved.accent,
+            )
+        } else {
+            terminal_close_background(self.transparent_bg, self.ui_style, self.resolved.surface_raised)
+        };
         let _ = icons.present_semantic(
             &mut self.terminal_close_icon,
             IconSemanticRequest::new(
@@ -907,6 +916,24 @@ mod tests {
         let (column, row) = handle_cell(&view, ResizeEdge::Terminal);
         pointer(&app, MouseEventKind::Moved, (column, row));
         assert_eq!(app.mouse_pointer(), MousePointer::NS_RESIZE, "the terminal edge asks for a vertical shape");
+    }
+
+    #[test]
+    fn the_terminal_close_highlights_opaque_over_its_resting_fill() {
+        let surface = Color::from_rgb(0x16, 0x16, 0x1e);
+        let accent = Color::from_rgb(0x7a, 0xa2, 0xf7);
+        assert_eq!(
+            super::terminal_close_background(TransparentBg::Off, UiStyle::Solid, surface),
+            surface,
+            "the resting fill is the raised surface"
+        );
+        let highlight = super::terminal_close_highlight(TransparentBg::Off, UiStyle::Solid, surface, accent);
+        assert!(highlight.is_opaque(), "a flattened glyph needs an opaque fill");
+        assert_ne!(highlight, surface, "the highlight is visibly different");
+        assert!(
+            super::terminal_close_highlight(TransparentBg::Off, UiStyle::Outline, surface, accent).is_opaque(),
+            "a transparent resting fill still highlights opaquely"
+        );
     }
 
     #[test]
