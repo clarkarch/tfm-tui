@@ -1,9 +1,9 @@
 //! Widget construction for the shell regions.
 
 use super::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color, Container, Edge, FileWidgets, IconView, Justify,
-    MESSAGE_ICON_SLOT, MessageWidgets, ResolvedTheme, RuntimeEvent, SidebarTitleView, SidebarWidgets, StatusTone,
-    TAB_STRIP_PAD_X, Target, Text, Theme, TransparentBg, UiStyle, View, Widget, WrapMode,
+    Align, Alignment, App, AppProxy, BorderStyle, Container, Edge, FileWidgets, IconView, Justify, MESSAGE_ICON_SLOT,
+    MessageWidgets, ResolvedTheme, RuntimeEvent, SidebarTitleView, SidebarWidgets, StatusTone, TAB_STRIP_PAD_X, Target,
+    Text, Theme, View, Widget, WrapMode,
 };
 
 pub(super) fn build_sidebar(app: &App, theme: &Theme, resolved: &ResolvedTheme) -> SidebarWidgets {
@@ -110,17 +110,4 @@ pub(super) fn build_message(app: &App, theme: &Theme) -> MessageWidgets {
         .child(&caption)
         .child(&detail);
     MessageWidgets { root, icon, caption, detail, mounted: None }
-}
-
-/// The fill behind the terminal header's close glyph.
-///
-/// The drawer is chrome, not a floating panel: under Force (or Outline, which
-/// has no rest fill) the glyph keeps straight alpha instead of painting an
-/// opaque square on the transparent bar.
-pub(super) fn terminal_close_background(transparent_bg: TransparentBg, ui_style: UiStyle, surface: Color) -> Color {
-    if transparent_bg == TransparentBg::Force || ui_style == UiStyle::Outline {
-        Color::from_rgba(0, 0, 0, 0)
-    } else {
-        surface
-    }
 }

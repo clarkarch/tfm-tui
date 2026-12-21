@@ -89,9 +89,9 @@ pub(crate) fn terminal_visibility(runtime: &mut ShellRuntime, app: &App, visible
         runtime.push_error(app, &format!("{title}: {}", super::super::notify_ops::ended(&notice.message)));
     }
     runtime.view.set_terminal_title(&runtime.terminal.title());
-    // The drawer changes the workspace height, so every scroll
-    // viewport must re-derive its explicit height.
-    runtime.sync_file_area(app);
+    // The drawer changes the workspace height and the grip's row, so the whole
+    // layout is re-applied, not only the file-area geometry.
+    apply(runtime, app);
 }
 
 /// Hide the drawer and tear its session down, for an explicit close.
@@ -106,7 +106,9 @@ pub(crate) fn terminal_close(runtime: &mut ShellRuntime, app: &App) {
         );
     }
     runtime.view.set_terminal_title(&runtime.terminal.title());
-    runtime.sync_file_area(app);
+    // Hiding the drawer gives its rows back, so the grip returns to the
+    // workspace's bottom row with a full layout apply.
+    apply(runtime, app);
 }
 
 /// The shell's starting directory: the browser's folder, or `$HOME` for a

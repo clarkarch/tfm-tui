@@ -16,17 +16,23 @@
 
 use super::ShellRuntime;
 use crate::shell::resize::{RegionSize, ResizeEdge, ResizeEffect, ResizeEvent};
-use crate::shell::state::ShellEvent;
+use crate::shell::state::{ShellEffect, ShellEvent};
 use opentui::prelude::Cx;
 
 impl ShellRuntime {
     /// A left press landed on an edge handle.
     pub(super) fn resize_press(&mut self, cx: &mut Cx<'_>, edge: ResizeEdge, column: u16, row: u16) {
         self.cancel_dnd(cx.app());
+        // A press after a lost release must not leave the body pinned.
+        self.view.release_terminal_rows();
         let start = self.state.region_size(edge);
         let cell = edge.cell(column, row);
         crate::log::debug("resize", &format!("press {} {}", edge.label(), start.label()));
         let _ = self.resize.transition(ResizeEvent::Press { edge, cell, start });
+        // Pin the body so the PTY is not resized on every drag cell.
+        if edge == ResizeEdge::Terminal && self.state.terminal_open() {
+            self.view.hold_terminal_rows();
+        }
         self.sync_resize_gate();
     }
 
@@ -40,6 +46,11 @@ impl ShellRuntime {
         if let Some(effect) = self.resize.transition(ResizeEvent::Move { cell, limits }) {
             self.apply_resize_effect(cx, effect);
         }
+        // A drawer opened by this drag pins from the next event, once its body
+        // has a painted height.
+        if edge == ResizeEdge::Terminal && self.state.terminal_open() {
+            self.view.hold_terminal_rows();
+        }
         self.sync_resize_gate();
     }
 
@@ -50,8 +61,15 @@ impl ShellRuntime {
         };
         let limits = self.state.resize_limits(edge);
         let cell = edge.cell(column, row);
+        let pinned = edge == ResizeEdge::Terminal;
+        if pinned {
+            self.view.release_terminal_rows();
+        }
         if let Some(effect) = self.resize.transition(ResizeEvent::Release { cell, limits }) {
             self.apply_resize_effect(cx, effect);
+        } else if pinned {
+            // The body was pinned but no size changed, so settle it back.
+            self.apply_effect(cx.app(), ShellEffect::Layout);
         }
         self.sync_resize_gate();
     }
@@ -64,9 +82,15 @@ impl ShellRuntime {
         if !self.resize.is_live() {
             return false;
         }
+        let pinned = self.resize.edge() == Some(ResizeEdge::Terminal);
+        if pinned {
+            self.view.release_terminal_rows();
+        }
         let effect = self.resize.transition(ResizeEvent::Cancel);
         if let Some(effect) = effect {
             self.apply_resize_effect(cx, effect);
+        } else if pinned {
+            self.apply_effect(cx.app(), ShellEffect::Layout);
         }
         self.sync_resize_gate();
         effect.is_some()

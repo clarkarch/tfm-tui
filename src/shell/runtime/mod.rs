@@ -7652,6 +7652,23 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_terminal_moves_its_grip_to_the_drawer_top() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (_, closed_row) = resize_cell(&app, &runtime, ResizeEdge::Terminal);
+        assert_eq!(closed_row, 23, "a closed drawer grips the bottom row");
+
+        open_terminal(&app, &runtime);
+
+        let (_, open_row) = resize_cell(&app, &runtime, ResizeEdge::Terminal);
+        let height = runtime.borrow().state.layout().terminal_height();
+        assert_eq!(open_row, 24 - height, "an open drawer grips its top row");
+    }
+
+    #[test]
     fn dragging_the_terminal_edge_up_grows_the_drawer() {
         use crate::shell::resize::ResizeEdge;
 

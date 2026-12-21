@@ -6,7 +6,7 @@ mod pointer;
 mod resize;
 mod status;
 
-use build::{build_files, build_sidebar, terminal_close_background};
+use build::{build_files, build_sidebar};
 pub(crate) use focus::ShellFocusAdapter;
 
 use super::layout::ShellLayout;
@@ -27,7 +27,7 @@ use crate::panes::layout::PaneSide;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::native::EmbeddedTerminalOptions;
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MousePointer,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer,
     ScrollBox, Sides, TerminalView, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
@@ -123,6 +123,9 @@ pub(crate) struct ShellView {
     terminal_close: View,
     terminal_close_icon: IconView,
     terminal_view: TerminalView,
+    /// The row that absorbs the drawer's growth while the terminal body is
+    /// pinned during an edge drag.
+    terminal_spacer: View,
     /// Whether the drawer is mounted inside the file-area column.
     terminal_inside: bool,
     /// The pane whose file column carries the drawer.
@@ -212,13 +215,26 @@ impl ShellView {
             cx.stop_propagation();
             let _ = close_proxy.send(RuntimeEvent::State(ShellEvent::CloseTerminal));
         });
-        let terminal_header = View::new(app).row().height(1).child(&terminal_title).child(&terminal_close);
+        // The tint underlay for the close slot. It sits below the close button,
+        // which has no fill of its own, so the X highlights with the row.
+        let terminal_tint = View::new(app)
+            .absolute()
+            .position(Edge::Right, 0u32)
+            .position(Edge::Top, 0u32)
+            .size(TERMINAL_CLOSE_SLOT.width(), 1u32)
+            .bg(OpenColor::TRANSPARENT);
+        let terminal_header =
+            View::new(app).row().height(1).child(&terminal_title).child(&terminal_tint).child(&terminal_close);
         let terminal_inside = terminal.inside_file_view();
         let options = EmbeddedTerminalOptions {
             max_scrollback: terminal.scrollback_bytes(),
             ..EmbeddedTerminalOptions::default()
         };
         let terminal_view = TerminalView::with_options(app, options).grow(1.0);
+        // Zero rows at rest. While the terminal edge is dragged it takes the
+        // drawer's growth, so the body keeps its size and the PTY is resized
+        // once, on release, instead of on every cell.
+        let terminal_spacer = View::new(app).height(0);
         let terminal = View::new(app)
             .column()
             .height(8)
@@ -227,10 +243,11 @@ impl ShellView {
             .padding_x(1)
             .visible(false)
             .child(&terminal_header)
+            .child(&terminal_spacer)
             .child(&terminal_view);
 
         let ghost = super::drag_ghost::DragGhost::new(app, &theme);
-        let resize = resize::ResizeHandles::new(app, proxy);
+        let resize = resize::ResizeHandles::new(app, proxy, &terminal_tint);
         resize.attach_workspace(&workspace);
 
         root.add(&notice);
@@ -266,6 +283,7 @@ impl ShellView {
             terminal_close,
             terminal_close_icon,
             terminal_view,
+            terminal_spacer,
             terminal_inside,
             terminal_side: PaneSide::First,
             theme,
@@ -396,7 +414,8 @@ impl ShellView {
             .border(BorderStyle::Rounded)
             .border_sides(border_sides);
         self.terminal_header.bg(chrome);
-        self.terminal_close.bg(chrome);
+        // Transparent, so the header tint shows under the close glyph.
+        self.terminal_close.bg(OpenColor::TRANSPARENT);
     }
 
     /// Paint the sidebar title mode with the published palette.
@@ -459,6 +478,32 @@ impl ShellView {
         self.terminal.visible(visible);
     }
 
+    /// Pin the terminal body at its painted size while the drawer edge moves.
+    ///
+    /// The header follows the pointer and the spacer takes the growth, so the
+    /// body stays bottom-anchored. The PTY keeps its size and the shell prompt
+    /// is not redrawn on every drag cell.
+    pub(crate) fn hold_terminal_rows(&self) {
+        let height = super::layout::screen_cell(f64::from(self.terminal_view.rect().height));
+        if height == 0 {
+            return;
+        }
+        self.terminal_view.grow(0.0).height(u32::from(height));
+        self.terminal_spacer.grow(1.0).height(Length::Auto);
+    }
+
+    /// Let the terminal body follow the drawer again.
+    pub(crate) fn release_terminal_rows(&self) {
+        self.terminal_view.grow(1.0).height(Length::Auto);
+        self.terminal_spacer.grow(0.0).height(0);
+    }
+
+    /// The terminal body's painted height, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn terminal_body_height(&self) -> u16 {
+        super::layout::screen_cell(f64::from(self.terminal_view.rect().height))
+    }
+
     /// Move the mounted drawer between the file column and the workspace row.
     ///
     /// A reparent keeps the same widget, so the live terminal session and its
@@ -477,7 +522,9 @@ impl ShellView {
 
     /// Present the terminal header's semantic close icon.
     pub(crate) fn sync_terminal_close(&mut self, icons: &mut IconRuntime, settings: IconSettings) {
-        let background = terminal_close_background(self.transparent_bg, self.ui_style, self.resolved.surface_raised);
+        // Straight alpha, so the header tint shows through the glyph's cells
+        // instead of an opaque square stopping it.
+        let background = Color::from_rgba(0, 0, 0, 0);
         let _ = icons.present_semantic(
             &mut self.terminal_close_icon,
             IconSemanticRequest::new(
@@ -863,6 +910,53 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_edge_highlights_the_close_slot_too() {
+        use crate::shell::resize::ResizeEdge;
+        use opentui::prelude::MouseEventKind;
+
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.set_terminal_visible(true);
+        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 12), viewport, false);
+        let _ = app.render();
+
+        let close = view.terminal_close.rect();
+        let x = u32::from(crate::shell::layout::screen_cell(close.screen_x));
+        let y = u32::from(crate::shell::layout::screen_cell(close.screen_y));
+        let before = app.render().cell(x, y).map(|cell| cell.bg);
+
+        let grip = view.resize_handle_rect(ResizeEdge::Terminal);
+        let at = (crate::shell::layout::screen_cell(grip.screen_x), crate::shell::layout::screen_cell(grip.screen_y));
+        pointer(&app, MouseEventKind::Moved, at);
+        let after = app.render().cell(x, y).map(|cell| cell.bg);
+
+        assert_ne!(before, after, "the close slot tints with the header edge");
+    }
+
+    #[test]
+    fn a_terminal_edge_drag_pins_the_body_until_release() {
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.set_terminal_visible(true);
+        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 12), viewport, false);
+        let _ = app.render();
+        let before = view.terminal_body_height();
+        assert!(before > 0, "the body paints at the configured height");
+
+        view.hold_terminal_rows();
+        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 18), viewport, false);
+        let _ = app.render();
+        assert_eq!(view.terminal_body_height(), before, "the body is pinned while the drawer grows");
+
+        view.release_terminal_rows();
+        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 18), viewport, false);
+        let _ = app.render();
+        assert!(view.terminal_body_height() > before, "the release lets the body follow the drawer");
+    }
+
+    #[test]
     fn the_terminal_grip_stays_reachable_when_the_drawer_is_a_workspace_sibling() {
         use crate::shell::resize::ResizeEdge;
         use opentui::prelude::{MouseEventKind, MousePointer};
@@ -1120,15 +1214,6 @@ mod tests {
             view.terminal.rect().height - 1.0,
             "the body fills every row below the header"
         );
-    }
-
-    #[test]
-    fn the_terminal_close_keeps_its_fill_only_on_an_opaque_solid_bar() {
-        let surface = Color::from_rgb(0x16, 0x16, 0x1e);
-        let clear = Color::from_rgba(0, 0, 0, 0);
-        assert_eq!(super::terminal_close_background(TransparentBg::Off, UiStyle::Solid, surface), surface);
-        assert_eq!(super::terminal_close_background(TransparentBg::Force, UiStyle::Solid, surface), clear);
-        assert_eq!(super::terminal_close_background(TransparentBg::Off, UiStyle::Outline, surface), clear);
     }
 
     #[test]
