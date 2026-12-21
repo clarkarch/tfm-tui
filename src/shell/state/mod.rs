@@ -581,6 +581,8 @@ pub(crate) struct ShellState {
     overlay: OverlayState,
     /// The persisted diagnostic level the Settings row shows.
     log_level: crate::log::Level,
+    /// Whether the log console should stay open.
+    log_console: bool,
     windowed_rendering: bool,
     streamed_loading: bool,
     smooth_scrolling: bool,

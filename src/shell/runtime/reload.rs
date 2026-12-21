@@ -256,6 +256,9 @@ impl ShellRuntime {
         if self.state.log_level() != config.advanced.log_level() {
             changes.push(ConfigChange::LogLevel(config.advanced.log_level()));
         }
+        if self.state.log_console() != config.advanced.log_console() {
+            changes.push(ConfigChange::LogConsole(config.advanced.log_console()));
+        }
 
         if self.state.windowed_rendering() != config.performance.windowed_rendering() {
             changes.push(ConfigChange::WindowedRendering(config.performance.windowed_rendering()));

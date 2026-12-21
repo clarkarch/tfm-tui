@@ -317,6 +317,13 @@ impl ShellRuntime {
                 // The sink is the runtime owner of the level, so apply it here
                 // and repaint the row that shows it.
                 crate::log::set_level(*level);
+                if *level == crate::log::Level::Off {
+                    self.set_console(cx.app(), false);
+                }
+                self.sync_menu();
+            }
+            ConfigChange::LogConsole(open) => {
+                self.set_console(cx.app(), *open && crate::log::enabled());
                 self.sync_menu();
             }
             ConfigChange::WindowedRendering(_) => {

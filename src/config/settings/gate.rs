@@ -31,6 +31,7 @@ pub(super) fn value_text(key: ConfigKey, context: &SettingsContext) -> Option<St
         ConfigKey::StatusBar(StatusBarKey::ShowSize) => context.status_bar().show_size().to_string(),
         ConfigKey::StatusBar(StatusBarKey::Transient) => context.status_bar().transient().to_string(),
         ConfigKey::Advanced(AdvancedKey::DebugOverlay) => context.overlay_visible().to_string(),
+        ConfigKey::Advanced(AdvancedKey::LogLevel) => context.log_level().as_str().to_owned(),
         ConfigKey::ScrimStyle => context.scrim().style().as_str().to_owned(),
         ConfigKey::IconMode => context.icons.mode().as_str().to_owned(),
         ConfigKey::Performance(PerformanceKey::Thumbnails) => context.thumbnails().to_string(),

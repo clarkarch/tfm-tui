@@ -593,7 +593,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 advanced.overlay.unwrap_or_default(),
                 advanced.corner.unwrap_or_default(),
                 advanced.log_level.unwrap_or_default(),
-            ),
+            )
+            .with_log_console(advanced.log_console.unwrap_or_default()),
             performance: super::performance::PerformanceSettings::new(
                 performance.windowed_rendering.unwrap_or(crate::config::WINDOWED_RENDERING_DEFAULT),
                 performance.streamed_loading.unwrap_or(crate::config::STREAMED_LOADING_DEFAULT),
@@ -717,6 +718,7 @@ struct AdvancedLoading {
     overlay: Option<bool>,
     corner: Option<super::advanced::OverlayCorner>,
     log_level: Option<crate::log::Level>,
+    log_console: Option<bool>,
 }
 
 /// The performance settings still being loaded from `[performance]`.
@@ -1058,7 +1060,11 @@ fn apply_advanced(
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => advanced.overlay = Some(enabled),
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Advanced(super::schema::AdvancedKey::DebugOverlay) => advanced.overlay = Some(enabled),
+                ConfigKey::Advanced(super::schema::AdvancedKey::LogConsole) => advanced.log_console = Some(enabled),
+                _ => {}
+            },
             Ok(SettingValue::OverlayCorner(corner)) => advanced.corner = Some(corner),
             Ok(SettingValue::LogLevel(level)) => advanced.log_level = Some(level),
             Ok(_) => {}
@@ -1077,6 +1083,7 @@ fn apply_advanced(
                     ConfigKey::Advanced(super::schema::AdvancedKey::LogLevel) => {
                         advanced.log_level = Some(crate::log::Level::default());
                     }
+                    ConfigKey::Advanced(super::schema::AdvancedKey::LogConsole) => advanced.log_console = Some(false),
                     _ => {}
                 }
             }
@@ -1946,12 +1953,13 @@ mod tests {
         let path = TestPath::new("advanced");
         let loaded = load_text(
             &path,
-            "[advanced]\ndebug-overlay = true\ndebug-overlay-corner = \"bottom-left\"\nlog-level = \"warn\"\n",
+            "[advanced]\ndebug-overlay = true\ndebug-overlay-corner = \"bottom-left\"\nlog-level = \"warn\"\nlog-console = true\n",
         )
         .expect("the advanced config should load");
         assert!(loaded.config.advanced.enabled());
         assert_eq!(loaded.config.advanced.corner(), crate::config::OverlayCorner::BottomLeft);
         assert_eq!(loaded.config.advanced.log_level(), crate::log::Level::Warn);
+        assert!(loaded.config.advanced.log_console());
         assert_eq!(loaded.warnings, Vec::new());
 
         let path = TestPath::new("invalid-advanced");
@@ -1977,6 +1985,19 @@ mod tests {
         assert_eq!(
             loaded.warnings[0].to_string(),
             "Settings warning: 'advanced.log-level' = 'trace' isn't valid; expected one of off, error, warn, info, debug. Using 'off'."
+        );
+    }
+
+    #[test]
+    fn an_invalid_log_console_falls_back_to_off() {
+        let path = TestPath::new("invalid-log-console");
+        let loaded =
+            load_text(&path, "[advanced]\nlog-console = \"yes\"\n").expect("the advanced config should fall back");
+        assert!(!loaded.config.advanced.log_console());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "Settings warning: 'advanced.log-console' = 'yes' isn't valid; expected true or false. Using false."
         );
     }
 

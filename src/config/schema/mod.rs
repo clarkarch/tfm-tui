@@ -247,6 +247,8 @@ pub enum AdvancedKey {
     DebugOverlayCorner,
     /// How much detail the diagnostic log keeps.
     LogLevel,
+    /// Whether the log console opens at startup.
+    LogConsole,
 }
 
 /// One notification setting.
@@ -1351,6 +1353,23 @@ const LOG_LEVEL_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+const LOG_CONSOLE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Advanced(AdvancedKey::LogConsole),
+    section: "advanced",
+    toml_key: "log-console",
+    kind: SettingKind::Boolean,
+    label: "Console",
+    category: SettingsCategory::Advanced,
+    default_text: "false",
+    help: "Show the log console.",
+    tradeoff: Some("The console takes the keyboard until you close it with Escape."),
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate {
+        key: ConfigKey::Advanced(AdvancedKey::LogLevel),
+        allowed: &["error", "warn", "info", "debug"],
+    }),
+};
+
 const CONTEXT_ENABLED_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ContextMenu(ContextMenuKey::Enabled),
     section: "context-menu",
@@ -1607,6 +1626,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     DEBUG_OVERLAY_SPEC,
     DEBUG_OVERLAY_CORNER_SPEC,
     LOG_LEVEL_SPEC,
+    LOG_CONSOLE_SPEC,
 ];
 
 /// Visit every supported setting in schema order.
@@ -1908,6 +1928,10 @@ fn validate_advanced(key: AdvancedKey, value: &Value) -> Result<SettingValue, Va
             };
             crate::log::Level::parse(text).map(SettingValue::LogLevel).ok_or_else(ValidationError::advanced_log_level)
         }
+        AdvancedKey::LogConsole => match value.as_bool() {
+            Some(open) => Ok(SettingValue::Boolean(open)),
+            None => Err(ValidationError::advanced_log_console()),
+        },
     }
 }
 
@@ -2290,7 +2314,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 219);
+        assert_eq!(rows.len(), 220);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2331,7 +2355,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 105);
+        assert_eq!(rows.len(), 106);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2727,9 +2751,20 @@ mod tests {
             validate(ConfigKey::Advanced(AdvancedKey::LogLevel), &Value::Boolean(true)),
             Err(super::ValidationError::advanced_log_level())
         );
+        for open in [true, false] {
+            assert_eq!(
+                validate(ConfigKey::Advanced(AdvancedKey::LogConsole), &Value::Boolean(open)),
+                Ok(SettingValue::Boolean(open))
+            );
+        }
+        assert_eq!(
+            validate(ConfigKey::Advanced(AdvancedKey::LogConsole), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::advanced_log_console())
+        );
         assert_eq!(super::ValidationError::advanced_debug_overlay_corner().fallback, "'top-right'");
         assert_eq!(super::ValidationError::advanced_debug_overlay().fallback, "false");
         assert_eq!(super::ValidationError::advanced_log_level().fallback, "'off'");
+        assert_eq!(super::ValidationError::advanced_log_console().fallback, "false");
     }
 
     #[test]

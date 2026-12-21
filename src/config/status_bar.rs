@@ -502,6 +502,7 @@ impl StatusBarSettings {
             | ConfigChange::FolderIcons(_)
             | ConfigChange::TabBar(_)
             | ConfigChange::LogLevel(_)
+            | ConfigChange::LogConsole(_)
             | ConfigChange::DualPane(_)
             | ConfigChange::RestoreSession(_)
             | ConfigChange::DebugOverlay(_)

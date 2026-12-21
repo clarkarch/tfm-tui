@@ -225,6 +225,8 @@ settings_context! {
     overlay_corner: OverlayCorner,
     /// The live diagnostic level, including any session override.
     log_level: crate::log::Level,
+    /// Whether the log console opens at startup.
+    log_console: bool,
     /// Whether windowed rendering is on.
     windowed_rendering: bool,
     /// Whether streamed loading is on.
@@ -295,6 +297,7 @@ settings_getters! {
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
         log_level: crate::log::Level,
+        log_console: bool,
         icons: IconSettings,
         layout: BrowserLayout,
     }
@@ -578,6 +581,10 @@ impl SettingsModel {
                 direction,
                 ConfigChange::LogLevel,
             ),
+            SettingsRowId::LogConsole => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::LogConsole(!context.log_console()),
+            }),
             SettingsRowId::WindowedRendering
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
@@ -856,6 +863,7 @@ mod tests {
             overlay_visible: false,
             overlay_corner: OverlayCorner::TopRight,
             log_level: crate::log::Level::Off,
+            log_console: false,
             windowed_rendering: true,
             streamed_loading: true,
             smooth_scrolling: true,
@@ -1156,6 +1164,28 @@ mod tests {
             .adjust(SettingsRowId::DebugOverlayCorner, SettingDirection::Previous, &on)
             .expect("the corner should cycle back");
         assert_eq!(adjustment.change, ConfigChange::DebugOverlayCorner(OverlayCorner::TopLeft));
+
+        let adjustment =
+            model.adjust(SettingsRowId::LogConsole, SettingDirection::Next, &off).expect("the console should flip on");
+        assert_eq!(adjustment.change, ConfigChange::LogConsole(true));
+        let console_on = SettingsContext { log_console: true, ..context(UiStyle::Solid) };
+        let adjustment = model
+            .adjust(SettingsRowId::LogConsole, SettingDirection::Next, &console_on)
+            .expect("the console should flip off");
+        assert_eq!(adjustment.change, ConfigChange::LogConsole(false));
+    }
+
+    #[test]
+    fn the_console_row_appears_only_when_logging_is_on() {
+        let model = model();
+        let off = context(UiStyle::Solid);
+        let rows = model.rows("", &off, Some(super::SettingsCategory::Advanced));
+        assert!(rows.iter().all(|row| row.id != SettingsRowId::LogConsole), "off hides the console row");
+
+        let warn = SettingsContext { log_level: crate::log::Level::Warn, ..context(UiStyle::Solid) };
+        let rows = model.rows("", &warn, Some(super::SettingsCategory::Advanced));
+        let console = rows.iter().find(|row| row.id == SettingsRowId::LogConsole).expect("the console row shows");
+        assert_eq!(console.value, "Off");
     }
 
     #[test]

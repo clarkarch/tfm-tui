@@ -172,6 +172,8 @@ pub enum ConfigChange {
     DebugOverlayCorner(crate::config::advanced::OverlayCorner),
     /// Change how much detail the diagnostic log keeps.
     LogLevel(crate::log::Level),
+    /// Change whether the log console opens at startup.
+    LogConsole(bool),
     /// Change whether only the visible rows are mounted.
     WindowedRendering(bool),
     /// Change whether directory pages and search hits paint as they arrive.
@@ -297,6 +299,7 @@ impl ConfigChange {
             Self::DebugOverlay(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlay),
             Self::DebugOverlayCorner(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlayCorner),
             Self::LogLevel(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::LogLevel),
+            Self::LogConsole(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::LogConsole),
             Self::WindowedRendering(_) => {
                 ConfigKey::Performance(crate::config::schema::PerformanceKey::WindowedRendering)
             }
@@ -406,6 +409,7 @@ impl ConfigChange {
             | Self::StatusBarTransientMs(_)
             | Self::StatusBarTransientNavigation(_)
             | Self::DebugOverlay(_)
+            | Self::LogConsole(_)
             | Self::WindowedRendering(_)
             | Self::StreamedLoading(_)
             | Self::SmoothScrolling(_)
@@ -481,6 +485,7 @@ impl ConfigChange {
             | Self::StatusBarTransient(enabled)
             | Self::StatusBarTransientNavigation(enabled)
             | Self::DebugOverlay(enabled)
+            | Self::LogConsole(enabled)
             | Self::WindowedRendering(enabled)
             | Self::StreamedLoading(enabled)
             | Self::SmoothScrolling(enabled)

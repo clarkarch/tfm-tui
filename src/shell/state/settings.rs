@@ -22,6 +22,7 @@ settings_getters! {
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         log_level: crate::log::Level,
+        log_console: bool,
         streamed_loading: bool,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
@@ -176,6 +177,7 @@ impl ShellState {
             overlay_visible: self.overlay.visible(),
             overlay_corner: self.overlay.corner(),
             log_level: crate::log::level(),
+            log_console: self.log_console,
             windowed_rendering: self.windowed_rendering,
             streamed_loading: self.streamed_loading,
             smooth_scrolling: self.smooth_scrolling,
@@ -374,6 +376,7 @@ impl ShellState {
                 self.key_config.set_binding(*action, shortcuts.clone());
             }
             ConfigChange::LogLevel(level) => self.log_level = *level,
+            ConfigChange::LogConsole(open) => self.log_console = *open,
             ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::DebugOverlay(_)

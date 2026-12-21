@@ -95,6 +95,26 @@ impl ShellRuntime {
         self.dispatch_file_action(cx, action);
     }
 
+    /// Open or close the log console, remembering the focus to restore.
+    ///
+    /// The console owns its visibility, so this reads it instead of keeping a
+    /// second copy. Only the widget to refocus on close is stored.
+    pub(super) fn set_console(&mut self, app: &App, wanted: bool) {
+        let console = app.console();
+        if wanted {
+            if !console.is_visible() {
+                self.console_return_focus = app.focused();
+                // Focusing the body makes the overlay's own keys work.
+                console.focus();
+            }
+        } else if console.is_visible() {
+            console.hide();
+            if let Some(widget) = self.console_return_focus.take() {
+                app.focus(&widget);
+            }
+        }
+    }
+
     /// Route the actions that have their own focus rule. Returns whether the
     /// action was handled here.
     fn dispatch_contextual(&mut self, cx: &mut Cx<'_>, action: Action, focus: FocusTarget) -> bool {
@@ -193,17 +213,11 @@ impl ShellRuntime {
                 // The opentui console owns its visibility and focus; a copy in
                 // ShellState would be parallel state. Only the focus to give
                 // back on close is kept here.
-                if !crate::log::enabled() {
-                    self.push_info(cx.app(), "Logging is off. Set a log level to use the console.");
-                } else if cx.app().console().is_visible() {
-                    cx.app().console().hide();
-                    if let Some(widget) = self.console_return_focus.take() {
-                        cx.app().focus(&widget);
-                    }
+                if crate::log::enabled() {
+                    let wanted = !cx.app().console().is_visible();
+                    self.set_console(cx.app(), wanted);
                 } else {
-                    self.console_return_focus = cx.app().focused();
-                    // Focusing the body makes the overlay's own keys work.
-                    cx.app().console().focus();
+                    self.push_info(cx.app(), "Logging is off. Set a log level to use the console.");
                 }
             }
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),

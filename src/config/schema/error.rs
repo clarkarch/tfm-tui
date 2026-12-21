@@ -354,6 +354,10 @@ impl ValidationError {
         Self { expected: "one of off, error, warn, info, debug", fallback: "'off'" }
     }
 
+    pub(super) fn advanced_log_console() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
     pub(super) fn shortcut_list() -> Self {
         Self { expected: "an array of shortcut strings", fallback: "the preset shortcut" }
     }

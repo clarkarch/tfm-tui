@@ -3363,6 +3363,25 @@ mod tests {
     }
 
     #[test]
+    fn a_console_change_opens_and_closes_with_focus_restored() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let advanced = crate::config::AdvancedSettings::new(
+            false,
+            crate::config::OverlayCorner::TopRight,
+            crate::log::Level::Warn,
+        );
+        let mut runtime = overlay_runtime(&app, &tree, advanced);
+
+        runtime.set_console(&app, true);
+        assert!(app.console().is_visible(), "the console opens");
+        runtime.set_console(&app, true);
+        assert!(app.console().is_visible(), "an already open console stays open");
+        runtime.set_console(&app, false);
+        assert!(!app.console().is_visible(), "the console closes");
+    }
+
+    #[test]
     fn the_overlay_key_flips_the_app_and_state_and_starts_or_stops_the_timer() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

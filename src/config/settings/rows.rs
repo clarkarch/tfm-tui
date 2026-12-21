@@ -120,6 +120,7 @@ impl SettingsModel {
                 AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
                 AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
                 AdvancedKey::LogLevel => SettingsRowId::LogLevel,
+                AdvancedKey::LogConsole => SettingsRowId::LogConsole,
             },
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
             ConfigKey::ContextMenu(context_key) => match context_key {
@@ -239,6 +240,7 @@ impl SettingsModel {
             SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
             SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
             SettingsRowId::LogLevel => context.log_level().title().to_owned(),
+            SettingsRowId::LogConsole => on_off(context.log_console()),
             SettingsRowId::WindowedRendering
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
@@ -429,6 +431,8 @@ pub(crate) enum SettingsRowId {
     DebugOverlayCorner,
     /// How much detail the diagnostic log keeps.
     LogLevel,
+    /// Whether the log console opens at startup.
+    LogConsole,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
     /// Whether directory pages and search hits paint as they arrive.

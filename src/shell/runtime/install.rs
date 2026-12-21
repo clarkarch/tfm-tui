@@ -187,6 +187,9 @@ pub(super) fn install_with_icon_setup(
         startup_warnings.insert(0, message.clone());
         runtime.show_notice(app, message);
     }
+    if runtime.state.log_console() && crate::log::enabled() {
+        runtime.set_console(app, true);
+    }
     let menu_input = runtime.menu.input_adapter();
     let toolbar_input = runtime.active_pane_mut().top_bar.input_adapter();
     let focus = runtime.view.focus_adapter();

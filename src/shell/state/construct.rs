@@ -73,6 +73,7 @@ impl ShellState {
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
             log_level: advanced.log_level(),
+            log_console: advanced.log_console(),
             windowed_rendering: performance.windowed_rendering(),
             streamed_loading: performance.streamed_loading(),
             smooth_scrolling: behavior.smooth_scrolling(),

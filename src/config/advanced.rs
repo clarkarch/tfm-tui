@@ -70,17 +70,26 @@ impl fmt::Display for OverlayCorner {
 
 /// The validated diagnostics settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each bool is an independent setting")]
 pub struct AdvancedSettings {
     enabled: bool,
     corner: OverlayCorner,
     log_level: crate::log::Level,
+    log_console: bool,
 }
 
 impl AdvancedSettings {
     /// Build one validated snapshot.
     #[must_use]
     pub const fn new(enabled: bool, corner: OverlayCorner, log_level: crate::log::Level) -> Self {
-        Self { enabled, corner, log_level }
+        Self { enabled, corner, log_level, log_console: false }
+    }
+
+    /// Set whether the log console opens at startup.
+    #[must_use]
+    pub const fn with_log_console(mut self, log_console: bool) -> Self {
+        self.log_console = log_console;
+        self
     }
 
     /// Whether the overlay starts visible.
@@ -100,6 +109,12 @@ impl AdvancedSettings {
     pub const fn log_level(self) -> crate::log::Level {
         self.log_level
     }
+
+    /// Whether the log console opens at startup.
+    #[must_use]
+    pub const fn log_console(self) -> bool {
+        self.log_console
+    }
 }
 
 #[cfg(test)]
@@ -112,12 +127,15 @@ mod tests {
         assert!(!settings.enabled());
         assert_eq!(settings.corner(), OverlayCorner::TopRight);
         assert_eq!(settings.log_level(), crate::log::Level::Off);
+        assert!(!settings.log_console());
     }
 
     #[test]
-    fn the_constructor_keeps_the_log_level() {
-        let settings = AdvancedSettings::new(false, OverlayCorner::BottomLeft, crate::log::Level::Warn);
+    fn the_constructor_keeps_the_log_level_and_console() {
+        let settings =
+            AdvancedSettings::new(false, OverlayCorner::BottomLeft, crate::log::Level::Warn).with_log_console(true);
         assert_eq!(settings.log_level(), crate::log::Level::Warn);
+        assert!(settings.log_console());
         assert_eq!(settings.corner(), OverlayCorner::BottomLeft);
     }
 
