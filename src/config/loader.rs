@@ -538,15 +538,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.tab_bar.unwrap_or_default(),
                 browser.dual_pane.unwrap_or_default(),
             ),
-            behavior: super::behavior::BehaviorSettings::new(
-                behavior.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
-                behavior.drag_threshold_cells.unwrap_or(crate::config::DRAG_THRESHOLD_CELLS_DEFAULT),
-                behavior.loading_delay_ms.unwrap_or(crate::config::LOADING_DELAY_MS_DEFAULT),
-                behavior.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
-                behavior.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
-                behavior.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
-                behavior.restore_session.unwrap_or(crate::config::RESTORE_SESSION_DEFAULT),
-            ),
+            behavior: behavior.resolve(),
             preview: super::preview::PreviewSettings::new(
                 preview.width.unwrap_or(crate::config::PREVIEW_WIDTH_DEFAULT),
                 preview.enabled.unwrap_or_default(),

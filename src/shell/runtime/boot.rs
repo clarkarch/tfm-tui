@@ -75,9 +75,12 @@ impl ShellRuntime {
         );
         view.apply_theme(open_theme);
         view.show_sidebar_title(state.sidebar().title());
-        view.apply_layout(state.layout(), state.viewport(), false);
+        // The resize handles read the drawer's visibility, so it must be
+        // mounted before the first layout, not after it.
         let terminal_open = state.terminal_open();
         view.set_terminal_visible(terminal_open);
+        view.set_resize_enabled(state.resize_edges());
+        view.apply_layout(state.layout(), state.viewport(), false);
         let embedded_terminal =
             super::terminal::EmbeddedTerminal::new(proxy, view.terminal_view(), terminal_open, &terminal_settings);
         // The launch theme must reach the shell before it spawns, through the
@@ -209,6 +212,7 @@ impl ShellRuntime {
             sidebar: sidebar_view,
             keybindings,
             dnd: crate::dnd::Dnd::new(),
+            resize: crate::shell::resize::ResizeGesture::default(),
             remote: super::dnd_remote::Remote::default(),
             dnd_timer: None,
             dnd_hover: None,

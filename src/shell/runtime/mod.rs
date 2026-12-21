@@ -60,6 +60,7 @@ mod places;
 mod preview;
 mod properties;
 mod reload;
+mod resize;
 mod resolve;
 mod save;
 mod search;
@@ -257,6 +258,8 @@ struct ShellRuntime {
     keybindings: KeyBindings,
     /// The local pointer gesture.
     dnd: crate::dnd::Dnd,
+    /// The region edge resize gesture.
+    resize: crate::shell::resize::ResizeGesture,
     /// The incoming-drop staging and request timers.
     remote: dnd_remote::Remote,
     /// The armed outgoing-session epilogue timer.
@@ -7573,5 +7576,234 @@ mod tests {
         let second = runtime.borrow().pane(PaneSide::Second).top_bar.crumb_hovered(index);
         assert!(!first, "a hover in the second bar must not paint the first bar");
         assert!(second, "the hover paints the bar it happened in");
+    }
+
+    fn resize_runtime(app: &TestApp, tree: &TempTree) -> (Rc<std::cell::RefCell<ShellRuntime>>, Arc<ConfigWriter>) {
+        let runtime = thumbnail_runtime(app, tree);
+        let writer = Arc::new(ConfigWriter::new(ConfigLocation {
+            path: tree.root.join("config.toml"),
+            origin: ConfigOrigin::Default,
+        }));
+        runtime.borrow_mut().writer = Some(Arc::clone(&writer));
+        (runtime, writer)
+    }
+
+    fn resize_cell(
+        app: &TestApp,
+        runtime: &Rc<std::cell::RefCell<ShellRuntime>>,
+        edge: crate::shell::resize::ResizeEdge,
+    ) -> (u16, u16) {
+        let _ = app.render();
+        let rect = runtime.borrow().view.resize_handle_rect(edge);
+        let x = crate::shell::layout::screen_cell(rect.screen_x);
+        let height = crate::shell::layout::screen_cell(f64::from(rect.height));
+        let y = crate::shell::layout::screen_cell(rect.screen_y).saturating_add(height.saturating_sub(1) / 2);
+        (x, y)
+    }
+
+    fn open_terminal(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
+        let effects = runtime.borrow_mut().state.transition(ShellEvent::ToggleTerminal);
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(app, effect);
+        }
+        runtime.borrow_mut().apply_effect(app, ShellEffect::Layout);
+    }
+
+    fn drag(app: &TestApp, from: (u16, u16), to: (u16, u16)) {
+        use opentui::prelude::{MouseButton, MouseEventKind};
+        app.mouse(MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+    }
+
+    #[test]
+    fn dragging_the_sidebar_edge_grows_it_and_saves_once() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, writer) = resize_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        let before = runtime.borrow().state.sidebar().width();
+
+        drag(&app, (x, y), (x.saturating_add(5), y));
+        runtime.borrow_mut().save.flush();
+
+        assert_eq!(runtime.borrow().state.sidebar().width(), before.saturating_add(5));
+        assert_eq!(writer.writes(), 1, "one release writes once");
+    }
+
+    #[test]
+    fn dragging_the_preview_edge_left_grows_it() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, writer) = resize_runtime(&app, &tree);
+        open_preview(&app, &runtime);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Preview);
+        let before = runtime.borrow().state.preview_width();
+
+        drag(&app, (x, y), (x.saturating_sub(5), y));
+        runtime.borrow_mut().save.flush();
+
+        assert_eq!(runtime.borrow().state.preview_width(), before.saturating_add(5));
+        assert_eq!(writer.writes(), 1);
+    }
+
+    #[test]
+    fn dragging_the_terminal_edge_up_grows_the_drawer() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, writer) = resize_runtime(&app, &tree);
+        open_terminal(&app, &runtime);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Terminal);
+        let before = runtime.borrow().state.terminal().height();
+
+        drag(&app, (x, y), (x, y.saturating_sub(2)));
+        runtime.borrow_mut().save.flush();
+
+        assert_eq!(runtime.borrow().state.terminal().height(), before.saturating_add(2));
+        assert_eq!(writer.writes(), 1);
+    }
+
+    #[test]
+    fn dragging_the_sidebar_past_its_minimum_collapses_it() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, _) = resize_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        let before = runtime.borrow().state.sidebar().width();
+
+        drag(&app, (x, y), (x.saturating_sub(20), y));
+
+        assert!(!runtime.borrow().state.sidebar().enabled(), "the drag turns the sidebar off");
+        assert_eq!(runtime.borrow().state.sidebar().width(), before, "the width is kept for the reopen");
+        assert_eq!(
+            runtime.borrow().state.focus_target(),
+            crate::shell::state::FocusTarget::Workspace(crate::shell::state::WorkspaceRegion::Files)
+        );
+    }
+
+    #[test]
+    fn dragging_right_from_the_collapsed_edge_reopens_it() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, writer) = resize_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        drag(&app, (x, y), (x.saturating_sub(20), y));
+        runtime.borrow_mut().save.flush();
+        let collapsed =
+            crate::config::loader::load_selected(writer.location()).expect("the collapsed config loads").config;
+        assert!(!collapsed.sidebar.enabled(), "the collapse persists the disabled flag");
+
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        assert_eq!(x, 0, "the collapsed grip sits at column zero");
+
+        drag(&app, (x, y), (crate::config::SIDEBAR_WIDTH_RANGE.0, y));
+        runtime.borrow_mut().save.flush();
+
+        assert!(runtime.borrow().state.sidebar().enabled(), "the drag turns it back on");
+        assert_eq!(runtime.borrow().state.sidebar().width(), crate::config::SIDEBAR_WIDTH_RANGE.0);
+        let reopened =
+            crate::config::loader::load_selected(writer.location()).expect("the reopened config loads").config;
+        assert!(reopened.sidebar.enabled(), "the reopen persists the enabled flag");
+        assert_eq!(reopened.sidebar.width(), crate::config::SIDEBAR_WIDTH_RANGE.0, "the reopen persists the size");
+    }
+
+    #[test]
+    fn a_drag_that_ends_where_it_started_writes_nothing() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, writer) = resize_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+
+        drag(&app, (x, y), (x, y));
+
+        assert_eq!(writer.writes(), 0, "a press with no movement commits nothing");
+    }
+
+    #[test]
+    fn clicking_the_terminal_close_cell_still_closes_the_drawer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_terminal(&app, &runtime);
+        let _ = app.render();
+        let close = runtime.borrow().view.terminal_close_rect();
+        let x = crate::shell::layout::screen_cell(close.screen_x);
+        let y = crate::shell::layout::screen_cell(close.screen_y);
+
+        app.click(x, y);
+
+        assert!(!runtime.borrow().state.terminal_open(), "the close button keeps its cells");
+    }
+
+    #[test]
+    fn escape_during_a_drag_restores_the_press_time_size() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let (runtime, _) = resize_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        let before = runtime.borrow().state.sidebar().width();
+
+        app.mouse(opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), x, y);
+        app.mouse(opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left), x.saturating_sub(20), y);
+        assert!(!runtime.borrow().state.sidebar().enabled());
+        app.press("escape");
+
+        assert!(runtime.borrow().state.sidebar().enabled(), "escape restores the visibility");
+        assert_eq!(runtime.borrow().state.sidebar().width(), before, "escape restores the size");
+        assert!(!runtime.borrow().resize_live(), "the gesture ends");
+    }
+
+    #[test]
+    fn a_press_one_cell_off_the_handle_starts_no_resize() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        let before = runtime.borrow().state.sidebar().width();
+
+        app.mouse(opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), x.saturating_add(1), y);
+
+        assert!(!runtime.borrow().resize_live());
+        assert_eq!(runtime.borrow().state.sidebar().width(), before);
+    }
+
+    #[test]
+    fn the_resize_gate_hides_the_handles_and_a_press_then_starts_nothing() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (x, y) = resize_cell(&app, &runtime, ResizeEdge::Sidebar);
+        let before = runtime.borrow().state.sidebar().width();
+
+        runtime.borrow().view.set_resize_enabled(false);
+        let _ = app.render();
+        app.mouse(opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), x, y);
+        assert!(!runtime.borrow().resize_live(), "a hidden handle starts no resize");
+        assert_eq!(runtime.borrow().state.sidebar().width(), before);
+
+        runtime.borrow().view.set_resize_enabled(true);
+        let _ = app.render();
+        app.mouse(opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Left), x, y);
+        app.mouse(opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left), x.saturating_add(5), y);
+        app.mouse(opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), x.saturating_add(5), y);
+        assert_eq!(runtime.borrow().state.sidebar().width(), before.saturating_add(5), "the gate restores them live");
     }
 }

@@ -24,6 +24,8 @@ pub const SMOOTH_SCROLL_MS_DEFAULT: u16 = 160;
 pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
 /// The default for `restore-session`.
 pub const RESTORE_SESSION_DEFAULT: bool = false;
+/// The default for `resize-edges`.
+pub const RESIZE_EDGES_DEFAULT: bool = true;
 
 /// The validated cross-surface interaction thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,7 @@ pub struct BehaviorSettings {
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
     restore_session: bool,
+    resize_edges: bool,
 }
 
 impl Default for BehaviorSettings {
@@ -48,6 +51,7 @@ impl Default for BehaviorSettings {
             smooth_scrolling: SMOOTH_SCROLLING_DEFAULT,
             smooth_scroll_ms: SMOOTH_SCROLL_MS_DEFAULT,
             restore_session: RESTORE_SESSION_DEFAULT,
+            resize_edges: RESIZE_EDGES_DEFAULT,
         }
     }
 }
@@ -56,6 +60,7 @@ impl BehaviorSettings {
     /// Build one validated behavior snapshot, clamping into range.
     #[must_use]
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
+    #[allow(clippy::too_many_arguments, reason = "one constructor keeps every behavior setting explicit")]
     pub fn new(
         double_click_ms: u16,
         drag_threshold_cells: u16,
@@ -64,6 +69,7 @@ impl BehaviorSettings {
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
         restore_session: bool,
+        resize_edges: bool,
     ) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
@@ -74,6 +80,7 @@ impl BehaviorSettings {
             smooth_scrolling,
             smooth_scroll_ms: Self::clamp_smooth_ms(smooth_scroll_ms),
             restore_session,
+            resize_edges,
         }
     }
 
@@ -119,6 +126,22 @@ impl BehaviorSettings {
         self.restore_session
     }
 
+    /// Whether the region edges show their drag handles.
+    #[must_use]
+    pub const fn resize_edges(self) -> bool {
+        self.resize_edges
+    }
+
+    /// Apply one writer change, keeping every other field.
+    #[must_use]
+    pub fn apply(&self, change: &crate::config::writer::ConfigChange) -> Self {
+        let mut next = *self;
+        if let crate::config::writer::ConfigChange::ResizeEdges(enabled) = change {
+            next.resize_edges = *enabled;
+        }
+        next
+    }
+
     /// Clamp one smooth-scroll budget into the accepted range.
     #[must_use]
     pub const fn clamp_smooth_ms(value: u16) -> u16 {
@@ -151,7 +174,7 @@ mod tests {
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000, true);
+        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000, true, false);
         assert_eq!(settings.double_click_ms(), 100);
         assert_eq!(settings.drag_threshold_cells(), DRAG_THRESHOLD_CELLS_RANGE.1);
         assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_RANGE.1);
@@ -159,5 +182,19 @@ mod tests {
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_RANGE.1);
         assert!(settings.restore_session());
+    }
+
+    #[test]
+    fn applying_the_resize_edges_change_keeps_every_other_field() {
+        let before = BehaviorSettings::default();
+        let after = before.apply(&crate::config::writer::ConfigChange::ResizeEdges(false));
+        assert!(!after.resize_edges());
+        assert_eq!(after.double_click_ms(), before.double_click_ms());
+        assert_eq!(after.drag_threshold_cells(), before.drag_threshold_cells());
+        assert_eq!(after.loading_delay_ms(), before.loading_delay_ms());
+        assert_eq!(after.wheel_step(), before.wheel_step());
+        assert_eq!(after.smooth_scrolling(), before.smooth_scrolling());
+        assert_eq!(after.smooth_scroll_ms(), before.smooth_scroll_ms());
+        assert_eq!(after.restore_session(), before.restore_session());
     }
 }

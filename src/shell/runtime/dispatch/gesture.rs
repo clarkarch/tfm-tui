@@ -49,8 +49,10 @@ pub(crate) fn background_release(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, co
 /// A live cancel already syncs the file area through its effects, so the
 /// file area is only synced again for a non-live cancel.
 pub(crate) fn cancel(runtime: &mut ShellRuntime, cx: &mut Cx<'_>) {
+    let resized = runtime.resize_cancel(cx);
     let app = cx.app();
-    if !runtime.cancel_dnd(app) {
+    let dragged = runtime.cancel_dnd(app);
+    if !resized && !dragged {
         runtime.sync_file_area(app);
     }
 }

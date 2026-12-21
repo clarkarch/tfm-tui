@@ -49,7 +49,7 @@ impl ShellRuntime {
     /// Publish the interaction gates after a batch of effects.
     fn sync_effect_gates(&mut self) {
         self.capture_gate.sync(self.state.capture());
-        self.gesture_gate.sync(self.dnd.owns_pointer());
+        self.sync_resize_gate();
         self.type_search_gate.sync(self.state.type_to_search());
         self.search_arrow_gate.sync(self.state.search_arrow_navigation());
     }

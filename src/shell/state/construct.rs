@@ -70,6 +70,7 @@ impl ShellState {
             tab_bar: browser.tab_bar(),
             dual_pane: browser.dual_pane(),
             restore_session: behavior.restore_session(),
+            resize_edges: behavior.resize_edges(),
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
             log_level: advanced.log_level(),

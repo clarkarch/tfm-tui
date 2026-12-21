@@ -226,6 +226,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::DualPane(!context.dual_pane()),
             }),
+            SettingsRowId::ResizeEdges => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::ResizeEdges(!context.resize_edges()),
+            }),
             SettingsRowId::TruncatePosition => {
                 let choices = [TruncatePosition::Left, TruncatePosition::Middle, TruncatePosition::Right];
                 let current_index = choices.iter().position(|choice| *choice == context.layout().truncate())?;

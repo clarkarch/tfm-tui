@@ -308,7 +308,7 @@ impl ShellRuntime {
                 DndEffect::Incoming(effect) => super::dnd::apply_incoming(self, app, effect),
             }
         }
-        self.gesture_gate.sync(self.dnd.owns_pointer());
+        self.sync_resize_gate();
         if sync {
             self.sync_file_area(app);
         }

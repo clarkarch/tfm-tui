@@ -3,6 +3,7 @@
 mod build;
 mod focus;
 mod pointer;
+mod resize;
 mod status;
 
 use build::{build_files, build_sidebar, terminal_close_background};
@@ -135,6 +136,7 @@ pub(crate) struct ShellView {
     status_muted_color: OpenColor,
     focus_adapter: ShellFocusAdapter,
     ghost: super::drag_ghost::DragGhost,
+    resize: resize::ResizeHandles,
 }
 
 impl ShellView {
@@ -228,6 +230,8 @@ impl ShellView {
             .child(&terminal_view);
 
         let ghost = super::drag_ghost::DragGhost::new(app, &theme);
+        let resize = resize::ResizeHandles::new(app, proxy);
+        resize.attach_workspace(&workspace);
 
         root.add(&notice);
         root.add(&workspace);
@@ -236,6 +240,7 @@ impl ShellView {
         } else {
             root.add(&terminal);
         }
+        resize.attach_root(&root);
         root.add(ghost.widget());
 
         pointer::attach_click_handlers(
@@ -272,6 +277,7 @@ impl ShellView {
             status_muted_color: theme.muted,
             focus_adapter: ShellFocusAdapter::new(),
             ghost,
+            resize,
         };
         view.apply_ui_style(ui_style);
         let file_surface = if transparent_bg == TransparentBg::Force {
@@ -302,6 +308,7 @@ impl ShellView {
             files.message.detail.fg(theme.muted);
         }
         self.ghost.apply_theme(&theme);
+        self.resize.apply_theme(&self.resolved);
         self.preview.set_resolved_theme(self.resolved);
         self.preview.apply_theme(theme);
         self.terminal_title.fg(theme.muted);
@@ -421,6 +428,7 @@ impl ShellView {
                 .margin_edge(Edge::Right, 0);
         }
         self.divider.visible(split_columns).width(if split_columns { super::layout::PANE_GUTTER } else { 0 });
+        self.apply_resize_layout(layout, viewport, split);
     }
 
     /// The pane whose file column carries the terminal drawer.
@@ -432,6 +440,18 @@ impl ShellView {
     #[cfg(test)]
     pub(crate) fn focused_file_side(&self) -> Option<PaneSide> {
         [PaneSide::First, PaneSide::Second].into_iter().find(|side| self.file_area(*side).root.is_focused())
+    }
+
+    /// One handle's painted rectangle, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn resize_handle_rect(&self, edge: crate::shell::resize::ResizeEdge) -> opentui::prelude::Rect {
+        self.resize.handle(edge).rect()
+    }
+
+    /// The terminal close button's painted rectangle, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn terminal_close_rect(&self) -> opentui::prelude::Rect {
+        self.terminal_close.rect()
     }
 
     /// Show or hide the terminal drawer.
@@ -500,6 +520,7 @@ impl ShellView {
         self.workspace.add(&self.divider);
         self.workspace.add(&self.files[1].root);
         self.workspace.add(self.preview.root());
+        self.resize.attach_workspace(&self.workspace);
     }
 
     /// Mount the sidebar body in place of the placeholder region.
@@ -754,6 +775,109 @@ mod tests {
 
     fn sidebar_text(frame: &opentui::testing::Capture, row: u32) -> String {
         frame.row(row).chars().take(24).collect()
+    }
+
+    fn pointer(app: &TestApp, kind: opentui::prelude::MouseEventKind, at: (u16, u16)) {
+        app.event(opentui::prelude::Event::Mouse(opentui::prelude::MouseEvent {
+            kind,
+            x: at.0,
+            y: at.1,
+            modifiers: opentui::prelude::Modifiers::NONE,
+        }));
+    }
+
+    fn handle_cell(view: &ShellView, edge: crate::shell::resize::ResizeEdge) -> (u16, u16) {
+        let rect = view.resize_handle_rect(edge);
+        (crate::shell::layout::screen_cell(rect.screen_x), crate::shell::layout::screen_cell(rect.screen_y))
+    }
+
+    #[test]
+    fn each_handle_sits_on_its_edge_shown_and_hidden() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.set_terminal_visible(true);
+        let layout = ShellLayout::calculate(viewport, true, 24, true, 40, 12);
+        view.apply_layout(layout, viewport, false);
+        let _ = app.render();
+
+        assert_eq!(handle_cell(&view, ResizeEdge::Sidebar), (23, 0));
+        assert_eq!(handle_cell(&view, ResizeEdge::Preview), (80, 0));
+        let terminal = handle_cell(&view, ResizeEdge::Terminal);
+        assert_eq!(terminal.1, 24 - 12, "the terminal grip sits on the drawer's top row");
+
+        let hidden = ShellLayout::calculate(viewport, false, 24, false, 40, 12);
+        view.apply_layout(hidden, viewport, false);
+        let _ = app.render();
+        assert_eq!(handle_cell(&view, ResizeEdge::Sidebar), (0, 0), "a hidden sidebar keeps a grip at column zero");
+        assert_eq!(handle_cell(&view, ResizeEdge::Preview), (119, 0), "a hidden preview grips the right edge");
+    }
+
+    #[test]
+    fn the_terminal_grip_leaves_the_close_button_clickable() {
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.set_terminal_visible(true);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, 12);
+        view.apply_layout(layout, viewport, false);
+        let _ = app.render();
+
+        let grip = view.resize_handle_rect(crate::shell::resize::ResizeEdge::Terminal);
+        let close = view.terminal_close.rect();
+        let grip_right =
+            crate::shell::layout::screen_cell(grip.screen_x) + crate::shell::layout::screen_cell(f64::from(grip.width));
+        assert!(
+            grip_right <= crate::shell::layout::screen_cell(close.screen_x),
+            "the grip stops before the close slot: grip {grip:?}, close {close:?}"
+        );
+    }
+
+    #[test]
+    fn a_handle_asks_for_its_resize_cursor_through_the_whole_drag() {
+        use crate::shell::resize::ResizeEdge;
+        use opentui::prelude::{MouseButton, MouseEventKind, MousePointer};
+
+        let app = TestApp::new(120, 24);
+        let view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, true, 24, true, 40, 12);
+        view.apply_layout(layout, viewport, false);
+        let _ = app.render();
+
+        let (column, row) = handle_cell(&view, ResizeEdge::Sidebar);
+        pointer(&app, MouseEventKind::Moved, (column, row));
+        assert_eq!(app.mouse_pointer(), MousePointer::EW_RESIZE, "the sidebar edge asks for a horizontal shape");
+
+        pointer(&app, MouseEventKind::Down(MouseButton::Left), (column, row));
+        pointer(&app, MouseEventKind::Drag(MouseButton::Left), (column.saturating_add(5), row));
+        assert_eq!(app.mouse_pointer(), MousePointer::EW_RESIZE, "the captured handle keeps its shape off the cell");
+        pointer(&app, MouseEventKind::Up(MouseButton::Left), (column.saturating_add(5), row));
+        assert_eq!(app.mouse_pointer(), MousePointer::DEFAULT, "the release re-targets hover");
+
+        let (column, row) = handle_cell(&view, ResizeEdge::Terminal);
+        pointer(&app, MouseEventKind::Moved, (column, row));
+        assert_eq!(app.mouse_pointer(), MousePointer::NS_RESIZE, "the terminal edge asks for a vertical shape");
+    }
+
+    #[test]
+    fn the_terminal_grip_stays_reachable_when_the_drawer_is_a_workspace_sibling() {
+        use crate::shell::resize::ResizeEdge;
+        use opentui::prelude::{MouseEventKind, MousePointer};
+
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.set_terminal_placement(false);
+        view.set_terminal_visible(true);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 12), viewport, false);
+        let _ = app.render();
+
+        let (column, row) = handle_cell(&view, ResizeEdge::Terminal);
+        pointer(&app, MouseEventKind::Moved, (column, row));
+        assert_eq!(app.mouse_pointer(), MousePointer::NS_RESIZE, "a workspace drawer's top edge is still a target");
     }
 
     #[test]

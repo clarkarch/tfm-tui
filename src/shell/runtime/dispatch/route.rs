@@ -58,6 +58,11 @@ impl ShellRuntime {
                 self.in_pane(cx.app(), side, false, |this| super::gesture::background_release(this, cx, column, row));
             }
             RuntimeEvent::GestureCancel => super::gesture::cancel(self, cx),
+            RuntimeEvent::ResizePress { edge, column, row } => {
+                self.resize_press(cx, *edge, *column, *row);
+            }
+            RuntimeEvent::ResizeDrag { column, row } => self.resize_drag(cx, *column, *row),
+            RuntimeEvent::ResizeRelease { column, row } => self.resize_release(cx, *column, *row),
             RuntimeEvent::DndReply(reply) => super::super::dnd::reply(self, cx, reply),
             RuntimeEvent::DndTimer { token } => super::super::dnd::timer(self, cx, *token),
             RuntimeEvent::DndServeChunk { generation, frames, label, done } => {

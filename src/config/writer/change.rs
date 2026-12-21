@@ -188,6 +188,8 @@ pub enum ConfigChange {
     SmoothScrollMs(u16),
     /// Change whether the last session is restored on startup.
     RestoreSession(bool),
+    /// Change whether the region edges show their drag handles.
+    ResizeEdges(bool),
     /// Change whether thumbnails are generated.
     Thumbnails(bool),
     /// Change the largest thumbnail source in MiB.
@@ -250,6 +252,7 @@ impl ConfigChange {
             Self::LoadingDelayMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::LoadingDelayMs),
             Self::WheelStep(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::WheelStep),
             Self::RestoreSession(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::RestoreSession),
+            Self::ResizeEdges(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::ResizeEdges),
             Self::PreviewWidth(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Enabled),
             Self::PreviewWrap(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Wrap),
@@ -405,6 +408,7 @@ impl ConfigChange {
             | Self::TabBar(_)
             | Self::DualPane(_)
             | Self::RestoreSession(_)
+            | Self::ResizeEdges(_)
             | Self::StatusBarEnabled(_)
             | Self::StatusBarPadding(_)
             | Self::StatusBarShowSize(_)
@@ -485,6 +489,7 @@ impl ConfigChange {
             | Self::TabBar(enabled)
             | Self::DualPane(enabled)
             | Self::RestoreSession(enabled)
+            | Self::ResizeEdges(enabled)
             | Self::StatusBarEnabled(enabled)
             | Self::StatusBarShowSize(enabled)
             | Self::StatusBarShowHidden(enabled)

@@ -154,6 +154,7 @@ wheel-step = 1                             # Wheel notch step, from 1 to 20: row
 smooth-scrolling = false                   # Glide wheel notches and focus reveals instead of jumping.
 smooth-scroll-ms = 160                     # How long a scroll takes to settle, from 0 to 800; 0 is instant.
 restore-session = false                    # Reopen the last session's tabs on startup.
+resize-edges = true                        # Drag the sidebar, preview, and terminal edges to resize them.
 
 [notifications]
 # Notification settings.

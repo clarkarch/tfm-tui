@@ -181,6 +181,29 @@ pub(crate) enum RuntimeEvent {
     },
     /// The local gesture was cancelled, by Escape or a competing mode.
     GestureCancel,
+    /// A left press landed on one region edge handle.
+    ResizePress {
+        /// The pressed edge.
+        edge: crate::shell::resize::ResizeEdge,
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// The pointer moved while an edge handle holds the press.
+    ResizeDrag {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
+    /// The left button came up after an edge press.
+    ResizeRelease {
+        /// The pointer column.
+        column: u16,
+        /// The pointer row.
+        row: u16,
+    },
     /// One complete OSC 72 reply, byte-exact.
     DndReply(Vec<u8>),
     /// An outgoing-session epilogue timer came due.

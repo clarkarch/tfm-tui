@@ -16,6 +16,7 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
 mod actions;
+mod context;
 mod gate;
 mod labels;
 mod layout;
@@ -219,6 +220,8 @@ settings_context! {
     hidden_muted: bool,
     /// Whether folder artwork is shown.
     folder_icons: bool,
+    /// Whether the region edges show their drag handles.
+    resize_edges: bool,
     /// The status bar settings.
     status_bar: StatusBarSettings,
     /// Whether the debug overlay is visible.
@@ -257,6 +260,7 @@ settings_getters! {
     SettingsContext {
         hidden_muted: bool,
         folder_icons: bool,
+        resize_edges: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         streamed_loading: bool,
@@ -302,35 +306,6 @@ settings_getters! {
         log_console: bool,
         icons: IconSettings,
         layout: BrowserLayout,
-    }
-}
-
-impl SettingsContext {
-    /// The current file view, for gates and view-dependent row text.
-    #[must_use]
-    pub(crate) const fn view(&self) -> crate::config::BrowserView {
-        self.preferences.view
-    }
-
-    /// The embedded-terminal settings.
-    pub(crate) fn terminal(&self) -> &TerminalSettings {
-        &self.terminal
-    }
-
-    /// The running keybinding configuration.
-    pub(crate) fn keys(&self) -> &KeyConfig {
-        &self.keys
-    }
-
-    /// The live context menu document.
-    pub(crate) fn context_menu(&self) -> &super::context_menu::ContextMenuSettings {
-        &self.context_menu
-    }
-
-    /// The places sidebar width in cells.
-    #[must_use]
-    pub(crate) const fn sidebar_width(&self) -> u16 {
-        self.sidebar.width()
     }
 }
 
@@ -550,6 +525,7 @@ impl SettingsModel {
             | SettingsRowId::FolderIcons
             | SettingsRowId::TabBar
             | SettingsRowId::DualPane
+            | SettingsRowId::ResizeEdges
             | SettingsRowId::Wrap
             | SettingsRowId::TruncatePosition => self.adjust_layout(id, direction, context),
             SettingsRowId::StatusEnabled
@@ -842,6 +818,7 @@ mod tests {
             match_highlight: true,
             hidden_muted: true,
             folder_icons: true,
+            resize_edges: true,
             status_bar: crate::config::StatusBarSettings::default(),
             overlay_visible: false,
             overlay_corner: OverlayCorner::TopRight,
@@ -918,7 +895,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 184);
+        assert_eq!(rows.len(), 185);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -1623,7 +1600,7 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 7);
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 8);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);

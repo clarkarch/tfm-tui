@@ -67,6 +67,7 @@ mod menu;
 pub(crate) mod menu_settings;
 mod notice;
 mod reset;
+mod resize;
 mod settings;
 mod toolbar;
 mod workspace;
@@ -277,6 +278,18 @@ pub(crate) enum ShellEvent {
     },
     /// Show or clear the shell notice.
     NoticeChanged(Option<ShellNotice>),
+    /// Resize one region to a shown size.
+    ResizeRegion {
+        /// The region edge to resize.
+        region: crate::shell::resize::ResizeEdge,
+        /// The requested size in cells.
+        size: u16,
+    },
+    /// Collapse one region without tearing its content down.
+    CollapseRegion {
+        /// The region edge to collapse.
+        region: crate::shell::resize::ResizeEdge,
+    },
     /// Open the floating menu with current theme values.
     OpenMenu {
         /// Why the menu opened.
@@ -580,6 +593,7 @@ pub(crate) struct ShellState {
     dual_pane: bool,
     /// Whether the last session is restored on startup.
     restore_session: bool,
+    resize_edges: bool,
     status_bar: StatusBarSettings,
     overlay: OverlayState,
     /// The persisted diagnostic level the Settings row shows.
@@ -615,6 +629,8 @@ impl ShellState {
             ShellEvent::TogglePreview => self.toggle_preview(),
             ShellEvent::ToggleSidebar => self.toggle_sidebar(),
             ShellEvent::ToggleDebugOverlay => self.toggle_debug_overlay(),
+            ShellEvent::ResizeRegion { region, size } => self.resize_region(region, size),
+            ShellEvent::CollapseRegion { region } => self.collapse_region(region),
             ShellEvent::ViewportResized { width, height } => self.resize(width, height),
             ShellEvent::NoticeChanged(notice) => {
                 if self.notice == notice {

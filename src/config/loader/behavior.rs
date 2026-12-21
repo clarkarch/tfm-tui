@@ -18,6 +18,23 @@ pub(super) struct BehaviorLoading {
     pub(super) smooth_scrolling: Option<bool>,
     pub(super) smooth_scroll_ms: Option<u16>,
     pub(super) restore_session: Option<bool>,
+    pub(super) resize_edges: Option<bool>,
+}
+
+impl BehaviorLoading {
+    /// Build the validated behavior snapshot from the loaded values.
+    pub(super) fn resolve(&self) -> crate::config::BehaviorSettings {
+        crate::config::BehaviorSettings::new(
+            self.double_click_ms.unwrap_or(crate::config::DOUBLE_CLICK_MS_DEFAULT),
+            self.drag_threshold_cells.unwrap_or(crate::config::DRAG_THRESHOLD_CELLS_DEFAULT),
+            self.loading_delay_ms.unwrap_or(crate::config::LOADING_DELAY_MS_DEFAULT),
+            self.wheel_step.unwrap_or(crate::config::WHEEL_STEP_DEFAULT),
+            self.smooth_scrolling.unwrap_or(crate::config::SMOOTH_SCROLLING_DEFAULT),
+            self.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
+            self.restore_session.unwrap_or(crate::config::RESTORE_SESSION_DEFAULT),
+            self.resize_edges.unwrap_or(crate::config::RESIZE_EDGES_DEFAULT),
+        )
+    }
 }
 
 pub(super) fn apply(
@@ -34,6 +51,9 @@ pub(super) fn apply(
                 }
                 ConfigKey::Behavior(crate::config::schema::BehaviorKey::RestoreSession) => {
                     behavior.restore_session = Some(enabled);
+                }
+                ConfigKey::Behavior(crate::config::schema::BehaviorKey::ResizeEdges) => {
+                    behavior.resize_edges = Some(enabled);
                 }
                 _ => {}
             },

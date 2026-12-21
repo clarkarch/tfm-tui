@@ -19,6 +19,7 @@ settings_getters! {
         tab_bar: bool,
         dual_pane: bool,
         restore_session: bool,
+        resize_edges: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         log_level: crate::log::Level,
@@ -167,6 +168,7 @@ impl ShellState {
             match_highlight: self.match_highlight,
             hidden_muted: self.hidden_muted,
             folder_icons: self.folder_icons,
+            resize_edges: self.resize_edges,
             status_bar: self.status_bar,
             overlay_visible: self.overlay.visible(),
             overlay_corner: self.overlay.corner(),
@@ -267,6 +269,7 @@ impl ShellState {
             ConfigChange::TabBar(enabled) => self.tab_bar = *enabled,
             ConfigChange::DualPane(enabled) => self.dual_pane = *enabled,
             ConfigChange::RestoreSession(enabled) => self.restore_session = *enabled,
+            ConfigChange::ResizeEdges(enabled) => self.resize_edges = *enabled,
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarAlign(_)
             | ConfigChange::StatusBarPadding(_)

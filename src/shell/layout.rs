@@ -135,12 +135,12 @@ impl ShellLayout {
         let terminal_height = drawer_height(viewport.height, terminal_height);
 
         Self {
-            sidebar: if sidebar_enabled && viewport.width >= SIDEBAR_BREAKPOINT {
+            sidebar: if sidebar_enabled && Self::sidebar_fits(viewport) {
                 RegionVisibility::Visible
             } else {
                 RegionVisibility::Hidden
             },
-            preview: if preview_open && viewport.width >= PREVIEW_BREAKPOINT {
+            preview: if preview_open && Self::preview_fits(viewport) {
                 RegionVisibility::Visible
             } else {
                 RegionVisibility::Hidden
@@ -149,6 +149,18 @@ impl ShellLayout {
             preview_width,
             terminal_height,
         }
+    }
+
+    /// Whether the viewport is wide enough to show the sidebar.
+    #[must_use]
+    pub(crate) const fn sidebar_fits(viewport: ShellViewport) -> bool {
+        viewport.width >= SIDEBAR_BREAKPOINT
+    }
+
+    /// Whether the viewport is wide enough to show the preview.
+    #[must_use]
+    pub(crate) const fn preview_fits(viewport: ShellViewport) -> bool {
+        viewport.width >= PREVIEW_BREAKPOINT
     }
 
     /// Whether the sidebar is visible.

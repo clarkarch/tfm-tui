@@ -65,6 +65,7 @@ impl ShellState {
         self.tab_bar = defaults.browser.tab_bar();
         self.dual_pane = defaults.browser.dual_pane();
         self.restore_session = behavior.restore_session();
+        self.resize_edges = behavior.resize_edges();
         self.status_bar = status;
         self.overlay = overlay;
         self.log_level = defaults.advanced.log_level();
@@ -147,6 +148,7 @@ impl ShellState {
             ConfigChange::TabBar(self.tab_bar),
             ConfigChange::DualPane(self.dual_pane),
             ConfigChange::RestoreSession(self.restore_session),
+            ConfigChange::ResizeEdges(self.resize_edges),
             ConfigChange::StatusBarEnabled(status.enabled()),
             ConfigChange::StatusBarAlign(status.align()),
             ConfigChange::StatusBarPadding(status.padding()),

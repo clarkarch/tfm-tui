@@ -4,6 +4,7 @@
 //! any restore target suspended by a menu, toolbar, dialog, or inline editor.
 //! Invariants: focus never points to a hidden region after a completed resize,
 //! and closing the terminal restores the region that had focus before it opened.
+//! A drag resize never takes focus; only a collapse repairs it.
 //! A workspace region can take focus while the terminal stays open. After every
 //! applied change the App overlay corner equals `overlay.corner()` and its
 //! visibility equals `overlay.visible()`. The memory sampler exists exactly
@@ -18,6 +19,7 @@ use super::{
     TerminalDrawer, ToolbarMode, WorkspaceRegion,
 };
 use crate::config::schema::SettingsCategory;
+use crate::config::writer::ConfigChange;
 use crate::panes::layout::{PaneSide, PaneStops};
 use crate::shell::layout::{ShellLayout, ShellViewport};
 use crate::shell::overlay::OverlayState;
@@ -275,7 +277,7 @@ impl ShellState {
     /// Flip the master sidebar toggle from a key action, without saving.
     pub(super) fn toggle_sidebar(&mut self) -> Vec<ShellEffect> {
         let enabled = !self.sidebar.enabled();
-        self.apply_sidebar_change(&crate::config::writer::ConfigChange::SidebarEnabled(enabled));
+        self.apply_sidebar_change(&ConfigChange::SidebarEnabled(enabled));
         let mut effects = vec![ShellEffect::Layout];
         if !enabled {
             effects.extend(self.repair_hidden_regions());

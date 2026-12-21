@@ -367,6 +367,10 @@ impl ShellRuntime {
                 self.listing_backend.set_archive_cache_mode(*mode);
                 self.sync_menu();
             }
+            ConfigChange::ResizeEdges(enabled) => {
+                self.view.set_resize_enabled(*enabled);
+                self.sync_menu();
+            }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 

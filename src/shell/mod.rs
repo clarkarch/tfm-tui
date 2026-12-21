@@ -93,6 +93,7 @@ mod preview_bar;
 mod preview_view;
 mod probe;
 pub(crate) mod properties;
+pub(crate) mod resize;
 mod row_view;
 pub(crate) mod runtime;
 mod scroll_glide;
