@@ -2,7 +2,7 @@
 //!
 //! The shell has one state owner and one transition owner. [`ShellState::transition`]
 //! is the only event-driven mutator. Two documented seams write state outside
-//! it: `set_file_view`, the mirror sync for the live browser view, and
+//! it: `set_preferences`, the mirror sync for the live browser preferences, and
 //! `apply_config_change`, which applies one already-validated `ConfigChange`
 //! (from the loader or the Settings UI) and returns the same kind of effects a
 //! transition does. Both are narrow, total functions over a validated input,

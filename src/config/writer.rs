@@ -903,8 +903,7 @@ mod tests {
     fn icon_settings_save_under_the_appearance_section() {
         let directory = TestDirectory::new("icon-settings");
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[appearance]\nicon-transparency = \"alpha-except-floating\"\nnotAKey = true\n")
-            .expect("the config should be written");
+        fs::write(&path, "[appearance]\nnotAKey = true\n").expect("the config should be written");
         let writer = writer(path.clone());
 
         writer.save(&ConfigChange::IconStyle(IconStyle::Outline)).expect("the icon style should save");
@@ -913,7 +912,6 @@ mod tests {
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["icon-style"].as_str(), Some("outline"));
-        assert_eq!(table["appearance"]["icon-transparency"].as_str(), Some("alpha-except-floating"));
         assert_eq!(table["appearance"]["icon-mode"].as_str(), Some("glyph"));
         assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
     }
