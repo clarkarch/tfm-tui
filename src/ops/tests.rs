@@ -453,6 +453,21 @@ fn a_path_is_within_itself_or_below_an_ancestor_only() {
 }
 
 #[test]
+fn is_busy_follows_the_phase_map() {
+    use super::{OpId, Phase};
+
+    let (engine, _receiver) = setup();
+    assert!(!engine.is_busy(), "no submitted job is idle");
+    let id = OpId::new(1);
+    engine.shared.phases.lock().expect("phases").insert(id, Phase::Pending);
+    assert!(engine.is_busy(), "a pending job is busy");
+    engine.shared.phases.lock().expect("phases").insert(id, Phase::Running);
+    assert!(engine.is_busy(), "a running job is busy");
+    engine.shared.phases.lock().expect("phases").remove(&id);
+    assert!(!engine.is_busy(), "a settled job is idle");
+}
+
+#[test]
 fn settling_recovers_a_poisoned_phase_and_control_map() {
     use super::{OpControls, OpId, Phase, Shared, settle};
     use std::collections::HashMap;

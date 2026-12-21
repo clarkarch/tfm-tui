@@ -178,6 +178,7 @@ impl ShellRuntime {
         }
         match action {
             Action::Quit => super::effects::quit::quit(self, cx),
+            Action::Restart => super::effects::restart::request(self, cx),
             Action::Menu | Action::Help => {
                 let source =
                     if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };

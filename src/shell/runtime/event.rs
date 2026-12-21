@@ -301,6 +301,11 @@ pub(crate) enum RuntimeEvent {
         /// The outcome.
         outcome: crate::shell::properties::PropsOutcome,
     },
+    /// A restart exec task failed, so this process is still alive.
+    RestartFailed {
+        /// The failure text.
+        error: String,
+    },
     /// Replace the bulk-rename stem from its input.
     DialogStem(String),
     /// Select one bulk numbering style.

@@ -248,6 +248,8 @@ impl ShellRuntime {
             ops,
             batches: std::collections::HashMap::new(),
             next_batch: 1,
+            restart: effects::restart::Request::default(),
+            restart_exec: Arc::new(crate::restart::exec),
             last_archive_format: crate::fs::archive::write::CompressChoice::default_choice(),
             clipboard: None,
             next_clipboard: 0,

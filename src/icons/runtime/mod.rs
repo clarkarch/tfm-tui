@@ -46,7 +46,7 @@
 //!   thread settles it, unless a clear cancelled the clear-cycle token first,
 //!   so a cleared tier stays empty. The CPU worker never writes to disk.
 //! - The disk backlog is bounded: a persist past
-//!   [`DISK_BACKLOG_LIMIT`] waiting jobs is dropped, never queued.
+//!   `DISK_BACKLOG_LIMIT` waiting jobs is dropped, never queued.
 //! - A persist job re-reads the live mode and skips the write when it is no
 //!   longer `Disk`.
 //! - A failed raster records the failure under the primary key and caches its

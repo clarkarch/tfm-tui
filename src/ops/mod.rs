@@ -68,6 +68,7 @@ mod copy;
 mod create;
 mod delete;
 mod empty_trash;
+mod engine;
 mod r#move;
 mod restore;
 mod sweep;
@@ -91,13 +92,12 @@ pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
 use crate::fs::identity::FileId;
 use crate::fs::trash::{TrashInfo, TrashRoot};
 use crate::notify::model::ProgressControl;
-use crate::work::{Priority, WorkPool};
+use crate::work::WorkPool;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 /// A submitted operation identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -739,129 +739,6 @@ impl From<rustix::io::Errno> for Fault {
 
 fn fail(error: rustix::io::Errno) -> Fault {
     Fault::from_errno(error)
-}
-
-impl Engine {
-    /// Spawns an engine with `workers` threads.
-    ///
-    /// The sink receives every event on a worker thread, so it must not block
-    /// on the UI thread.
-    #[must_use]
-    #[allow(clippy::needless_pass_by_value, reason = "the engine owns the sink and shares it with every worker")]
-    pub fn new(workers: usize, sink: EventSink) -> Self {
-        let shared = Arc::new(Shared {
-            sink,
-            controls: Mutex::new(HashMap::new()),
-            phases: Mutex::new(HashMap::new()),
-            devices: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-        });
-        let processor_shared = Arc::clone(&shared);
-        let pool = WorkPool::new(workers, Arc::new(move |job| process(&processor_shared, job)));
-        Self { pool, shared }
-    }
-
-    /// Queues `job` and returns its id.
-    ///
-    /// An engine that already stopped settles the job `Cancelled` right away.
-    pub fn submit(&self, mut job: Job, priority: Priority) -> OpHandle {
-        let id = OpId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
-        job.set_id(id);
-        let controls = Arc::new(OpControls::default());
-        let handle = OpHandle { id, controls: Arc::clone(&controls) };
-        if self.pool.phase() == crate::work::PhaseView::Stopped {
-            self.settle(id, Outcome::Cancelled);
-            return handle;
-        }
-        if let Ok(mut current) = self.shared.controls.lock() {
-            let _ = current.insert(id, controls);
-        }
-        if let Ok(mut phases) = self.shared.phases.lock() {
-            let _ = phases.insert(id, Phase::Pending);
-        }
-        self.pool.enqueue(job, priority, Duration::ZERO);
-        if self.pool.phase() == crate::work::PhaseView::Stopped {
-            self.settle_pending(id);
-        }
-        handle
-    }
-
-    /// Asks the job to stop at its next check.
-    ///
-    /// Reports whether the id was still unsettled.
-    pub fn cancel(&self, id: OpId) -> bool {
-        let controls = self.shared.controls.lock().ok().and_then(|current| current.get(&id).map(Arc::clone));
-        let Some(controls) = controls else {
-            return false;
-        };
-        controls.cancel();
-        true
-    }
-
-    /// Settles every pending job `Cancelled` and drops it from the queue.
-    ///
-    /// Running jobs finish normally.
-    pub fn clear(&self) {
-        let taking = self.take_pending();
-        self.pool.clear();
-        for id in taking {
-            self.settle(id, Outcome::Cancelled);
-        }
-    }
-
-    /// Settles pending jobs, stops the pool, and joins the workers.
-    pub fn shutdown(&mut self) {
-        // A paused running job would otherwise hold the worker join forever.
-        if let Ok(controls) = self.shared.controls.lock() {
-            for control in controls.values() {
-                control.cancel();
-            }
-        }
-        let taking = self.take_pending();
-        self.pool.shutdown();
-        for id in taking {
-            self.settle(id, Outcome::Cancelled);
-        }
-    }
-
-    fn take_pending(&self) -> Vec<OpId> {
-        let Ok(mut phases) = self.shared.phases.lock() else {
-            return Vec::new();
-        };
-        let taking: Vec<OpId> =
-            phases.iter().filter_map(|(id, phase)| (*phase == Phase::Pending).then_some(*id)).collect();
-        for id in &taking {
-            let _ = phases.remove(id);
-        }
-        drop(phases);
-        if let Ok(mut controls) = self.shared.controls.lock() {
-            for id in &taking {
-                let _ = controls.remove(id);
-            }
-        }
-        taking
-    }
-
-    fn settle_pending(&self, id: OpId) {
-        let Ok(mut phases) = self.shared.phases.lock() else {
-            return;
-        };
-        if phases.get(&id) != Some(&Phase::Pending) {
-            return;
-        }
-        let _ = phases.remove(&id);
-        drop(phases);
-        if let Ok(mut controls) = self.shared.controls.lock() {
-            let _ = controls.remove(&id);
-        }
-        (self.shared.sink)(OpEvent::Settled { id, outcome: Outcome::Cancelled });
-    }
-
-    fn settle(&self, id: OpId, outcome: Outcome) {
-        self.shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        self.shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
-        (self.shared.sink)(OpEvent::Settled { id, outcome });
-    }
 }
 
 impl Drop for Engine {

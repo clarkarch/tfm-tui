@@ -293,6 +293,9 @@ struct ShellRuntime {
     ops: Engine,
     batches: std::collections::HashMap<u64, notify_ops::Batch>,
     next_batch: u64,
+    /// The restart request gate and the exec seam it hands off to.
+    restart: effects::restart::Request,
+    restart_exec: effects::restart::Exec,
     /// The last compression format chosen this session.
     last_archive_format: crate::fs::archive::write::CompressChoice,
     clipboard: Option<notify_ops::Clipboard>,

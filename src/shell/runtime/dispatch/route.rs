@@ -266,6 +266,7 @@ impl ShellRuntime {
             RuntimeEvent::PropsSettled { generation, outcome } => {
                 super::dialog::props_settled(self, cx, *generation, outcome.clone());
             }
+            RuntimeEvent::RestartFailed { error } => super::super::effects::restart::failed(self, cx.app(), error),
         }
     }
 }

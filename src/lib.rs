@@ -18,6 +18,7 @@ pub mod ops;
 pub mod panes;
 pub mod places;
 pub mod preview;
+pub mod restart;
 pub mod shell;
 pub mod sys;
 pub mod terminal;
