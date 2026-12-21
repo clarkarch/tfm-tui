@@ -245,6 +245,8 @@ pub enum AdvancedKey {
     DebugOverlay,
     /// Where the debug overlay panel sits.
     DebugOverlayCorner,
+    /// How much detail the diagnostic log keeps.
+    LogLevel,
 }
 
 /// One notification setting.
@@ -423,6 +425,8 @@ pub enum SettingKind {
     BarStyle,
     /// A debug overlay corner.
     OverlayCorner,
+    /// How much detail the diagnostic log keeps.
+    LogLevel,
     /// What the preview header shows.
     InfoMode,
     /// How a multi-entry preview shows its entries.
@@ -1333,6 +1337,20 @@ const DEBUG_OVERLAY_CORNER_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Advanced(AdvancedKey::DebugOverlay), allowed: &["true"] }),
 };
 
+const LOG_LEVEL_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Advanced(AdvancedKey::LogLevel),
+    section: "advanced",
+    toml_key: "log-level",
+    kind: SettingKind::LogLevel,
+    label: "Log level",
+    category: SettingsCategory::Advanced,
+    default_text: "off",
+    help: "Write diagnostics to tfm.log: off, error, warn, info, or debug.",
+    tradeoff: Some("Debug grows the file fast; it rotates at 5 MiB."),
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 const CONTEXT_ENABLED_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::ContextMenu(ContextMenuKey::Enabled),
     section: "context-menu",
@@ -1588,6 +1606,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     ARCHIVE_INDEX_CACHE_SPEC,
     DEBUG_OVERLAY_SPEC,
     DEBUG_OVERLAY_CORNER_SPEC,
+    LOG_LEVEL_SPEC,
 ];
 
 /// Visit every supported setting in schema order.
@@ -1882,6 +1901,12 @@ fn validate_advanced(key: AdvancedKey, value: &Value) -> Result<SettingValue, Va
             OverlayCorner::parse(text)
                 .map(SettingValue::OverlayCorner)
                 .ok_or_else(ValidationError::advanced_debug_overlay_corner)
+        }
+        AdvancedKey::LogLevel => {
+            let Some(text) = value.as_str() else {
+                return Err(ValidationError::advanced_log_level());
+            };
+            crate::log::Level::parse(text).map(SettingValue::LogLevel).ok_or_else(ValidationError::advanced_log_level)
         }
     }
 }
@@ -2213,6 +2238,8 @@ pub enum SettingValue {
     BarStyle(BarStyle),
     /// A validated debug overlay corner.
     OverlayCorner(OverlayCorner),
+    /// A validated diagnostic log level.
+    LogLevel(crate::log::Level),
     /// A validated preview header mode.
     InfoMode(InfoMode),
     /// A validated entry style.
@@ -2263,7 +2290,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 218);
+        assert_eq!(rows.len(), 219);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2304,7 +2331,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 104);
+        assert_eq!(rows.len(), 105);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2680,8 +2707,29 @@ mod tests {
             validate(ConfigKey::Advanced(AdvancedKey::DebugOverlay), &Value::String("yes".to_owned())),
             Err(super::ValidationError::advanced_debug_overlay())
         );
+        for level in [
+            crate::log::Level::Off,
+            crate::log::Level::Error,
+            crate::log::Level::Warn,
+            crate::log::Level::Info,
+            crate::log::Level::Debug,
+        ] {
+            assert_eq!(
+                validate(ConfigKey::Advanced(AdvancedKey::LogLevel), &Value::String(level.as_str().to_owned())),
+                Ok(SettingValue::LogLevel(level))
+            );
+        }
+        assert_eq!(
+            validate(ConfigKey::Advanced(AdvancedKey::LogLevel), &Value::String("trace".to_owned())),
+            Err(super::ValidationError::advanced_log_level())
+        );
+        assert_eq!(
+            validate(ConfigKey::Advanced(AdvancedKey::LogLevel), &Value::Boolean(true)),
+            Err(super::ValidationError::advanced_log_level())
+        );
         assert_eq!(super::ValidationError::advanced_debug_overlay_corner().fallback, "'top-right'");
         assert_eq!(super::ValidationError::advanced_debug_overlay().fallback, "false");
+        assert_eq!(super::ValidationError::advanced_log_level().fallback, "'off'");
     }
 
     #[test]

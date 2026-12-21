@@ -21,6 +21,7 @@ settings_getters! {
         restore_session: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
+        log_level: crate::log::Level,
         streamed_loading: bool,
         smooth_scrolling: bool,
         smooth_scroll_ms: u16,
@@ -174,6 +175,7 @@ impl ShellState {
             status_bar: self.status_bar,
             overlay_visible: self.overlay.visible(),
             overlay_corner: self.overlay.corner(),
+            log_level: self.log_level,
             windowed_rendering: self.windowed_rendering,
             streamed_loading: self.streamed_loading,
             smooth_scrolling: self.smooth_scrolling,
@@ -371,6 +373,7 @@ impl ShellState {
             ConfigChange::Binding { action, shortcuts } => {
                 self.key_config.set_binding(*action, shortcuts.clone());
             }
+            ConfigChange::LogLevel(level) => self.log_level = *level,
             ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::DebugOverlay(_)

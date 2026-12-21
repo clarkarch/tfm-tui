@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     };
 
     let resolved_log = tfm::log::resolve_path();
-    tfm::log::init(log_level(options.debug), resolved_log.path.as_ref());
+    tfm::log::init(log_level(options.debug, loaded.config.advanced.log_level()), resolved_log.path.as_ref());
     install_panic_hook();
     tfm::log::info("startup", &format!("tfm {}", env!("CARGO_PKG_VERSION")));
     tfm::log::info("startup", &format!("config {} ({:?})", loaded.location.path.display(), loaded.location.origin));
@@ -100,12 +100,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// The session level: `--debug` wins, then `TFM_LOG_LEVEL`, then `off`.
-fn log_level(debug: bool) -> tfm::log::Level {
+/// The session level: `--debug` wins, then `TFM_LOG_LEVEL`, then the setting.
+fn log_level(debug: bool, configured: tfm::log::Level) -> tfm::log::Level {
     if debug {
         return tfm::log::Level::Debug;
     }
-    env::var("TFM_LOG_LEVEL").ok().and_then(|text| tfm::log::Level::parse(&text)).unwrap_or(tfm::log::Level::Off)
+    env::var("TFM_LOG_LEVEL").ok().and_then(|text| tfm::log::Level::parse(&text)).unwrap_or(configured)
 }
 
 /// Log every panic, then keep the previous hook's terminal behavior.

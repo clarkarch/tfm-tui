@@ -119,6 +119,7 @@ impl SettingsModel {
             ConfigKey::Advanced(advanced_key) => match advanced_key {
                 AdvancedKey::DebugOverlay => SettingsRowId::DebugOverlay,
                 AdvancedKey::DebugOverlayCorner => SettingsRowId::DebugOverlayCorner,
+                AdvancedKey::LogLevel => SettingsRowId::LogLevel,
             },
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
             ConfigKey::ContextMenu(context_key) => match context_key {
@@ -237,6 +238,7 @@ impl SettingsModel {
             SettingsRowId::StatusTransientNavigation => on_off(context.status_bar().transient_navigation()),
             SettingsRowId::DebugOverlay => on_off(context.overlay_visible()),
             SettingsRowId::DebugOverlayCorner => context.overlay_corner().label().to_owned(),
+            SettingsRowId::LogLevel => context.log_level().title().to_owned(),
             SettingsRowId::WindowedRendering
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
@@ -425,6 +427,8 @@ pub(crate) enum SettingsRowId {
     DebugOverlay,
     /// The debug overlay corner.
     DebugOverlayCorner,
+    /// How much detail the diagnostic log keeps.
+    LogLevel,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
     /// Whether directory pages and search hits paint as they arrive.

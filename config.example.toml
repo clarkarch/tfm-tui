@@ -275,4 +275,5 @@ archive-index-cache = "memory"             # Keep a browsed archive's file list 
 # Diagnostics and maintenance settings.
 debug-overlay = false                      # Show frame statistics. Redraws once a second while idle.
 debug-overlay-corner = "top-right"         # Choose where the panel sits.
+log-level = "off"                          # Write diagnostics to tfm.log: off, error, warn, info, or debug.
 

@@ -223,6 +223,8 @@ settings_context! {
     overlay_visible: bool,
     /// The debug overlay corner.
     overlay_corner: OverlayCorner,
+    /// The persisted diagnostic level.
+    log_level: crate::log::Level,
     /// Whether windowed rendering is on.
     windowed_rendering: bool,
     /// Whether streamed loading is on.
@@ -292,6 +294,7 @@ settings_getters! {
         match_highlight: bool,
         overlay_visible: bool,
         overlay_corner: OverlayCorner,
+        log_level: crate::log::Level,
         icons: IconSettings,
         layout: BrowserLayout,
     }
@@ -561,6 +564,19 @@ impl SettingsModel {
                 context.overlay_corner(),
                 direction,
                 ConfigChange::DebugOverlayCorner,
+            ),
+            SettingsRowId::LogLevel => choice_adjustment(
+                self,
+                &[
+                    crate::log::Level::Off,
+                    crate::log::Level::Error,
+                    crate::log::Level::Warn,
+                    crate::log::Level::Info,
+                    crate::log::Level::Debug,
+                ],
+                context.log_level(),
+                direction,
+                ConfigChange::LogLevel,
             ),
             SettingsRowId::WindowedRendering
             | SettingsRowId::StreamedLoading
@@ -839,6 +855,7 @@ mod tests {
             status_bar: crate::config::StatusBarSettings::default(),
             overlay_visible: false,
             overlay_corner: OverlayCorner::TopRight,
+            log_level: crate::log::Level::Off,
             windowed_rendering: true,
             streamed_loading: true,
             smooth_scrolling: true,
@@ -909,7 +926,7 @@ mod tests {
     fn only_the_implemented_rows_are_visible() {
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 175);
+        assert_eq!(rows.len(), 176);
         assert_eq!(rows[0].id, SettingsRowId::ThemeName);
         assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
         assert_eq!(rows[2].id, SettingsRowId::UiStyle);
@@ -1009,9 +1026,10 @@ mod tests {
         assert_eq!(rows[98].id, SettingsRowId::IconCache);
         assert_eq!(rows[99].id, SettingsRowId::ArchiveIndexCache);
         assert_eq!(rows[100].id, SettingsRowId::DebugOverlay);
-        assert!(matches!(rows[101].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[173].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[174].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows[101].id, SettingsRowId::LogLevel);
+        assert!(matches!(rows[102].id, SettingsRowId::Binding(_)));
+        assert_eq!(rows[174].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[175].id, SettingsRowId::ResetDefaults);
         assert!(rows.iter().all(|row| row.label != "bg"));
         let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
         assert_eq!(keys.len(), 73);

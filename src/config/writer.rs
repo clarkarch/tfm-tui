@@ -751,15 +751,18 @@ mod tests {
         writer
             .save(&ConfigChange::DebugOverlayCorner(crate::config::OverlayCorner::BottomRight))
             .expect("the corner saves");
+        writer.save(&ConfigChange::LogLevel(crate::log::Level::Debug)).expect("the log level saves");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["advanced"]["debug-overlay"].as_bool(), Some(true));
         assert_eq!(table["advanced"]["debug-overlay-corner"].as_str(), Some("bottom-right"));
+        assert_eq!(table["advanced"]["log-level"].as_str(), Some("debug"));
         assert_eq!(table["advanced"]["notAKey"].as_bool(), Some(true));
         assert!(contents.contains("# Diagnostics and maintenance settings."));
         assert!(contents.contains("# Show frame statistics. Redraws once a second while idle."));
         assert!(contents.contains("# Choose where the panel sits."));
+        assert!(contents.contains("# Write diagnostics to tfm.log: off, error, warn, info, or debug."));
     }
 
     #[test]

@@ -103,6 +103,18 @@ impl Level {
             Self::Debug => "DEBUG",
         }
     }
+
+    /// The human-readable name shown in Settings.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Error => "Error",
+            Self::Warn => "Warn",
+            Self::Info => "Info",
+            Self::Debug => "Debug",
+        }
+    }
 }
 
 /// The open file, or why there is none.
@@ -235,6 +247,12 @@ pub fn init(level: Level, path: Option<&file::LogPath>) {
     with_sink(|sink| sink.configure(level, path));
 }
 
+/// Change the level, opening or closing the file as the transition requires.
+pub fn set_level(level: Level) {
+    let path = resolve_path().path;
+    with_sink(|sink| sink.set_level(level, path.as_ref()));
+}
+
 /// The current level.
 #[must_use]
 pub fn level() -> Level {
@@ -351,6 +369,7 @@ mod tests {
     fn level_names_round_trip() {
         for level in [Level::Off, Level::Error, Level::Warn, Level::Info, Level::Debug] {
             assert_eq!(Level::parse(level.as_str()), Some(level));
+            assert_eq!(level.title().to_ascii_lowercase(), level.as_str(), "the Settings name matches the config name");
         }
         assert_eq!(Level::parse("trace"), None);
         assert_eq!(Level::parse(""), None);

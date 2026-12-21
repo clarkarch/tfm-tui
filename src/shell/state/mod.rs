@@ -579,6 +579,8 @@ pub(crate) struct ShellState {
     restore_session: bool,
     status_bar: StatusBarSettings,
     overlay: OverlayState,
+    /// The persisted diagnostic level the Settings row shows.
+    log_level: crate::log::Level,
     windowed_rendering: bool,
     streamed_loading: bool,
     smooth_scrolling: bool,
@@ -1004,6 +1006,16 @@ mod tests {
         assert!(effects.contains(&ShellEffect::MenuChanged));
         assert!(matches!(effects.last(), Some(ShellEffect::SettingChanged { .. })));
         assert_eq!(state.overlay().corner(), crate::config::OverlayCorner::BottomLeft);
+    }
+
+    #[test]
+    fn a_log_level_change_updates_the_row_value_and_the_config_tail() {
+        let mut state = state(120, 24);
+
+        let effects = state.apply_config_change(ConfigChange::LogLevel(crate::log::Level::Debug));
+
+        assert_eq!(state.log_level(), crate::log::Level::Debug);
+        assert!(matches!(effects.last(), Some(ShellEffect::ConfigChanged(_))));
     }
 
     #[test]

@@ -253,6 +253,9 @@ impl ShellRuntime {
         if self.state.overlay().corner() != config.advanced.corner() {
             changes.push(ConfigChange::DebugOverlayCorner(config.advanced.corner()));
         }
+        if self.state.log_level() != config.advanced.log_level() {
+            changes.push(ConfigChange::LogLevel(config.advanced.log_level()));
+        }
 
         if self.state.windowed_rendering() != config.performance.windowed_rendering() {
             changes.push(ConfigChange::WindowedRendering(config.performance.windowed_rendering()));

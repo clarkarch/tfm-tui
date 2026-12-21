@@ -67,6 +67,7 @@ impl ShellState {
         self.restore_session = behavior.restore_session();
         self.status_bar = status;
         self.overlay = overlay;
+        self.log_level = defaults.advanced.log_level();
         self.windowed_rendering = defaults.performance.windowed_rendering();
         self.streamed_loading = defaults.performance.streamed_loading();
         self.smooth_scrolling = behavior.smooth_scrolling();
@@ -162,6 +163,7 @@ impl ShellState {
             ConfigChange::StatusBarTransientNavigation(status.transient_navigation()),
             ConfigChange::DebugOverlay(overlay.visible()),
             ConfigChange::DebugOverlayCorner(overlay.corner()),
+            ConfigChange::LogLevel(self.log_level),
             ConfigChange::WindowedRendering(self.windowed_rendering),
             ConfigChange::StreamedLoading(self.streamed_loading),
             ConfigChange::SmoothScrolling(self.smooth_scrolling),

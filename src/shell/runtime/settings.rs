@@ -313,6 +313,12 @@ impl ShellRuntime {
                     self.state.overlay().corner(),
                 );
             }
+            ConfigChange::LogLevel(level) => {
+                // The sink is the runtime owner of the level, so apply it here
+                // and repaint the row that shows it.
+                crate::log::set_level(*level);
+                self.sync_menu();
+            }
             ConfigChange::WindowedRendering(_) => {
                 // The state already holds the flag; remount against it now.
                 self.sync_file_area(cx.app());

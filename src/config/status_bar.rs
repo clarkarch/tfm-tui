@@ -423,6 +423,10 @@ impl StatusBarSettings {
 
     /// Produce the next snapshot for one validated change, leaving other keys alone.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one exhaustive dispatch over every config change keeps the ignored list complete"
+    )]
     pub(crate) fn apply(mut self, change: &ConfigChange) -> Self {
         match change {
             ConfigChange::StatusBarEnabled(value) => self.enabled = *value,
@@ -497,6 +501,7 @@ impl StatusBarSettings {
             | ConfigChange::HiddenMuted(_)
             | ConfigChange::FolderIcons(_)
             | ConfigChange::TabBar(_)
+            | ConfigChange::LogLevel(_)
             | ConfigChange::DualPane(_)
             | ConfigChange::RestoreSession(_)
             | ConfigChange::DebugOverlay(_)

@@ -1186,6 +1186,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("enter");
     app.press("down");
     app.press("down");
+    app.press("down");
     app.press("enter");
     app.press("escape");
 
@@ -1221,6 +1222,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
         app.press("down");
     }
     app.press("enter");
+    app.press("down");
     app.press("down");
     app.press("down");
     let frame = app.render();
@@ -2314,6 +2316,7 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
         app.press("down");
     }
     app.press("enter");
+    app.press("down");
     app.press("down");
     app.press("down");
     app.press("enter");

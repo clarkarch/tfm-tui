@@ -3351,7 +3351,8 @@ mod tests {
     fn startup_applies_an_enabled_overlay_before_any_key() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let advanced =
+            crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight, crate::log::Level::Off);
 
         let runtime = overlay_runtime(&app, &tree, advanced);
 
@@ -3387,7 +3388,8 @@ mod tests {
     fn a_corner_change_while_visible_keeps_one_timer() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let advanced =
+            crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight, crate::log::Level::Off);
         let mut runtime = overlay_runtime(&app, &tree, advanced);
         let first = runtime.memory_timer;
 
@@ -3406,7 +3408,8 @@ mod tests {
     fn disabling_the_overlay_cancels_the_sampler() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let advanced =
+            crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight, crate::log::Level::Off);
         let mut runtime = overlay_runtime(&app, &tree, advanced);
 
         let effects = runtime.state.apply_config_change(ConfigChange::DebugOverlay(false));
@@ -3422,7 +3425,8 @@ mod tests {
     fn the_overlay_paints_only_when_the_terminal_fits() {
         let large = TestApp::new(120, 24);
         let large_tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let advanced =
+            crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight, crate::log::Level::Off);
         let _large_runtime = overlay_runtime(&large, &large_tree, advanced);
         let text = large.render().text();
         assert!(text.contains("Debug Information"), "the large frame carries the panel:\n{text}");
@@ -3440,7 +3444,8 @@ mod tests {
     fn pushed_memory_stats_render_the_memory_row() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight);
+        let advanced =
+            crate::config::AdvancedSettings::new(true, crate::config::OverlayCorner::TopRight, crate::log::Level::Off);
         let _runtime = overlay_runtime(&app, &tree, advanced);
 
         app.set_memory_stats(12 * 1024 * 1024, 24 * 1024 * 1024, 0);

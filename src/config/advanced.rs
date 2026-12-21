@@ -73,13 +73,14 @@ impl fmt::Display for OverlayCorner {
 pub struct AdvancedSettings {
     enabled: bool,
     corner: OverlayCorner,
+    log_level: crate::log::Level,
 }
 
 impl AdvancedSettings {
     /// Build one validated snapshot.
     #[must_use]
-    pub const fn new(enabled: bool, corner: OverlayCorner) -> Self {
-        Self { enabled, corner }
+    pub const fn new(enabled: bool, corner: OverlayCorner, log_level: crate::log::Level) -> Self {
+        Self { enabled, corner, log_level }
     }
 
     /// Whether the overlay starts visible.
@@ -93,6 +94,12 @@ impl AdvancedSettings {
     pub const fn corner(self) -> OverlayCorner {
         self.corner
     }
+
+    /// The persisted diagnostic level.
+    #[must_use]
+    pub const fn log_level(self) -> crate::log::Level {
+        self.log_level
+    }
 }
 
 #[cfg(test)]
@@ -100,10 +107,18 @@ mod tests {
     use super::{AdvancedSettings, OverlayCorner};
 
     #[test]
-    fn defaults_are_off_and_top_right() {
+    fn defaults_are_off_top_right_and_no_logging() {
         let settings = AdvancedSettings::default();
         assert!(!settings.enabled());
         assert_eq!(settings.corner(), OverlayCorner::TopRight);
+        assert_eq!(settings.log_level(), crate::log::Level::Off);
+    }
+
+    #[test]
+    fn the_constructor_keeps_the_log_level() {
+        let settings = AdvancedSettings::new(false, OverlayCorner::BottomLeft, crate::log::Level::Warn);
+        assert_eq!(settings.log_level(), crate::log::Level::Warn);
+        assert_eq!(settings.corner(), OverlayCorner::BottomLeft);
     }
 
     #[test]

@@ -350,6 +350,10 @@ impl ValidationError {
         Self { expected: "one of top-left, top-right, bottom-left, bottom-right", fallback: "'top-right'" }
     }
 
+    pub(super) fn advanced_log_level() -> Self {
+        Self { expected: "one of off, error, warn, info, debug", fallback: "'off'" }
+    }
+
     pub(super) fn shortcut_list() -> Self {
         Self { expected: "an array of shortcut strings", fallback: "the preset shortcut" }
     }

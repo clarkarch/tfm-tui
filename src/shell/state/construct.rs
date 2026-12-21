@@ -72,6 +72,7 @@ impl ShellState {
             restore_session: behavior.restore_session(),
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),
+            log_level: advanced.log_level(),
             windowed_rendering: performance.windowed_rendering(),
             streamed_loading: performance.streamed_loading(),
             smooth_scrolling: behavior.smooth_scrolling(),

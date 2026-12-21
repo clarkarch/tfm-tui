@@ -170,6 +170,8 @@ pub enum ConfigChange {
     DebugOverlay(bool),
     /// Change the debug overlay corner.
     DebugOverlayCorner(crate::config::advanced::OverlayCorner),
+    /// Change how much detail the diagnostic log keeps.
+    LogLevel(crate::log::Level),
     /// Change whether only the visible rows are mounted.
     WindowedRendering(bool),
     /// Change whether directory pages and search hits paint as they arrive.
@@ -294,6 +296,7 @@ impl ConfigChange {
             }
             Self::DebugOverlay(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlay),
             Self::DebugOverlayCorner(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::DebugOverlayCorner),
+            Self::LogLevel(_) => ConfigKey::Advanced(crate::config::schema::AdvancedKey::LogLevel),
             Self::WindowedRendering(_) => {
                 ConfigKey::Performance(crate::config::schema::PerformanceKey::WindowedRendering)
             }
@@ -341,6 +344,7 @@ impl ConfigChange {
             Self::NotificationPosition(value) => Some(value.as_str()),
             Self::NotificationBarStyle(value) => Some(value.as_str()),
             Self::DebugOverlayCorner(value) => Some(value.as_str()),
+            Self::LogLevel(value) => Some(value.as_str()),
             Self::PreviewInfo(value) => Some(value.as_str()),
             Self::PreviewEntryStyle(value) => Some(value.as_str()),
             Self::PreviewTreeStyle(value) => Some(value.as_str()),
@@ -516,6 +520,7 @@ impl ConfigChange {
             | Self::NotificationPosition(_)
             | Self::NotificationBarStyle(_)
             | Self::DebugOverlayCorner(_)
+            | Self::LogLevel(_)
             | Self::PreviewInfo(_)
             | Self::PreviewEntryStyle(_)
             | Self::PreviewTreeStyle(_)
