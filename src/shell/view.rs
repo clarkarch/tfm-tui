@@ -27,7 +27,7 @@ use crate::panes::layout::PaneSide;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::native::EmbeddedTerminalOptions;
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MousePointer,
     ScrollBox, Sides, TerminalView, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
@@ -123,9 +123,6 @@ pub(crate) struct ShellView {
     terminal_close: View,
     terminal_close_icon: IconView,
     terminal_view: TerminalView,
-    /// The row that absorbs the drawer's growth while the terminal body is
-    /// pinned during an edge drag.
-    terminal_spacer: View,
     /// Whether the drawer is mounted inside the file-area column.
     terminal_inside: bool,
     /// The pane whose file column carries the drawer.
@@ -231,10 +228,6 @@ impl ShellView {
             ..EmbeddedTerminalOptions::default()
         };
         let terminal_view = TerminalView::with_options(app, options).grow(1.0);
-        // Zero rows at rest. While the terminal edge is dragged it takes the
-        // drawer's growth, so the body keeps its size and the PTY is resized
-        // once, on release, instead of on every cell.
-        let terminal_spacer = View::new(app).height(0);
         let terminal = View::new(app)
             .column()
             .height(8)
@@ -243,7 +236,6 @@ impl ShellView {
             .padding_x(1)
             .visible(false)
             .child(&terminal_header)
-            .child(&terminal_spacer)
             .child(&terminal_view);
 
         let ghost = super::drag_ghost::DragGhost::new(app, &theme);
@@ -283,7 +275,6 @@ impl ShellView {
             terminal_close,
             terminal_close_icon,
             terminal_view,
-            terminal_spacer,
             terminal_inside,
             terminal_side: PaneSide::First,
             theme,
@@ -476,32 +467,6 @@ impl ShellView {
     /// Show or hide the terminal drawer.
     pub(crate) fn set_terminal_visible(&self, visible: bool) {
         self.terminal.visible(visible);
-    }
-
-    /// Pin the terminal body at its painted size while the drawer edge moves.
-    ///
-    /// The header follows the pointer and the spacer takes the growth, so the
-    /// body stays bottom-anchored. The PTY keeps its size and the shell prompt
-    /// is not redrawn on every drag cell.
-    pub(crate) fn hold_terminal_rows(&self) {
-        let height = super::layout::screen_cell(f64::from(self.terminal_view.rect().height));
-        if height == 0 {
-            return;
-        }
-        self.terminal_view.grow(0.0).height(u32::from(height));
-        self.terminal_spacer.grow(1.0).height(Length::Auto);
-    }
-
-    /// Let the terminal body follow the drawer again.
-    pub(crate) fn release_terminal_rows(&self) {
-        self.terminal_view.grow(1.0).height(Length::Auto);
-        self.terminal_spacer.grow(0.0).height(0);
-    }
-
-    /// The terminal body's painted height, for a mounted test.
-    #[cfg(test)]
-    pub(crate) fn terminal_body_height(&self) -> u16 {
-        super::layout::screen_cell(f64::from(self.terminal_view.rect().height))
     }
 
     /// Move the mounted drawer between the file column and the workspace row.
@@ -959,28 +924,6 @@ mod tests {
         let after = app.render().cell(x, y).map(|cell| cell.bg);
 
         assert_ne!(before, after, "the close slot tints with the header edge");
-    }
-
-    #[test]
-    fn a_terminal_edge_drag_pins_the_body_until_release() {
-        let app = TestApp::new(120, 24);
-        let view = build(&app);
-        let viewport = ShellViewport { width: 120, height: 24 };
-        view.set_terminal_visible(true);
-        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 12), viewport, false);
-        let _ = app.render();
-        let before = view.terminal_body_height();
-        assert!(before > 0, "the body paints at the configured height");
-
-        view.hold_terminal_rows();
-        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 18), viewport, false);
-        let _ = app.render();
-        assert_eq!(view.terminal_body_height(), before, "the body is pinned while the drawer grows");
-
-        view.release_terminal_rows();
-        view.apply_layout(ShellLayout::calculate(viewport, true, 24, false, 40, 18), viewport, false);
-        let _ = app.render();
-        assert!(view.terminal_body_height() > before, "the release lets the body follow the drawer");
     }
 
     #[test]
