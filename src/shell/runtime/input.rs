@@ -221,6 +221,22 @@ pub(super) fn install_input_handlers(
                 return;
             }
         }
+        // The console overlay sits above every widget. While it is open it
+        // owns input: its focused body and frame handle Escape, +/-, Ctrl+O/P,
+        // and Ctrl+S. Only closing it still routes through the shell, so the
+        // focus it took can be given back.
+        if cx.app().console().is_visible() {
+            let stroke = opentui::keymap::Stroke::from_event(key).to_string();
+            if key.matches("escape") || key_menu_input.app_action(&stroke) == Some(Action::Console) {
+                // Stop here so the focused console frame cannot act on the
+                // same key a second time: it would hide, and the queued
+                // action would then see it hidden and reopen it.
+                cx.prevent_default();
+                cx.stop_propagation();
+                let _ = key_proxy.send(RuntimeEvent::Action(Action::Console));
+            }
+            return;
+        }
         match gate.mode() {
             CaptureMode::Capturing => {
                 cx.prevent_default();

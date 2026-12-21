@@ -227,6 +227,7 @@ impl ShellRuntime {
             edge_scroll_timer: None,
             edge_scroll_cell: None,
             capture_gate: CaptureGate::new(),
+            console_return_focus: None,
             repeat_gate: input::RepeatGate::new(),
             type_search_gate: input::TypeSearchGate::new(browser.type_to_search()),
             search_arrow_gate: input::SearchArrowGate::new(browser.search_arrow_navigation()),

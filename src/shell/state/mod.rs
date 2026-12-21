@@ -1019,6 +1019,21 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_row_shows_the_live_level_over_the_saved_one() {
+        crate::log::init(crate::log::Level::Debug, None);
+        let state = state(120, 24);
+
+        assert_eq!(state.log_level(), crate::log::Level::Off, "the saved setting is unchanged");
+        assert_eq!(
+            state.settings_context().log_level(),
+            crate::log::Level::Debug,
+            "the row shows what logging is doing now"
+        );
+
+        crate::log::init(crate::log::Level::Off, None);
+    }
+
+    #[test]
     fn reset_restores_a_hidden_top_right_overlay() {
         let mut state = state(120, 24);
         let _ = state.apply_config_change(ConfigChange::DebugOverlay(true));

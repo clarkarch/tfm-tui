@@ -424,6 +424,8 @@ fn the_console_opens_only_while_logging_is_on() {
     let off = app.render().text();
     assert!(!app.app().console().is_visible(), "logging off keeps the console hidden:\n{off}");
     assert!(off.contains("Logging is off"), "logging off explains the key:\n{off}");
+    // Let the hint toast expire so the later Escape checks see the menu.
+    app.advance(Duration::from_secs(4));
 
     tfm::log::init(tfm::log::Level::Debug, None);
     app.press("ctrl+shift+l");
@@ -431,6 +433,27 @@ fn the_console_opens_only_while_logging_is_on() {
     let _ = app.render();
     assert!(app.app().console().is_visible(), "logging on opens the console");
 
+    // While open, the console owns Escape and the workspace does not act.
+    app.press("escape");
+    app.advance(Duration::from_millis(250));
+    let text = app.render().text();
+    assert!(!app.app().console().is_visible(), "escape closes the console");
+    assert!(!text.contains("About"), "escape did not open the menu underneath:\n{text}");
+
+    // Focus came back, so the workspace handles the next Escape.
+    app.press("escape");
+    app.advance(Duration::from_millis(250));
+    let text = app.render().text();
+    assert!(text.contains("Settings"), "the next escape opens the menu:\n{text}");
+    app.press("escape");
+    app.advance(Duration::from_millis(250));
+    let _ = app.render();
+
+    // The toggle closes it too.
+    app.press("ctrl+shift+l");
+    app.advance(Duration::from_millis(250));
+    let _ = app.render();
+    assert!(app.app().console().is_visible(), "the toggle reopens the console");
     app.press("ctrl+shift+l");
     app.advance(Duration::from_millis(250));
     let _ = app.render();

@@ -223,7 +223,7 @@ settings_context! {
     overlay_visible: bool,
     /// The debug overlay corner.
     overlay_corner: OverlayCorner,
-    /// The persisted diagnostic level.
+    /// The live diagnostic level, including any session override.
     log_level: crate::log::Level,
     /// Whether windowed rendering is on.
     windowed_rendering: bool,

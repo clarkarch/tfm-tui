@@ -270,6 +270,8 @@ struct ShellRuntime {
     /// The last cell an auto-scroll re-resolves the hover at.
     edge_scroll_cell: Option<(u16, u16)>,
     capture_gate: CaptureGate,
+    /// The widget focus the console took, restored when it closes.
+    console_return_focus: Option<opentui::prelude::AnyWidget>,
     repeat_gate: input::RepeatGate,
     type_search_gate: input::TypeSearchGate,
     search_arrow_gate: input::SearchArrowGate,

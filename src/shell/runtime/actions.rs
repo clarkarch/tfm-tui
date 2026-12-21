@@ -190,12 +190,20 @@ impl ShellRuntime {
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
             Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
             Action::Console => {
-                // The opentui console owns its visibility; a copy in ShellState
-                // would be parallel state, so this only toggles or explains.
-                if crate::log::enabled() {
-                    cx.console().toggle();
-                } else {
+                // The opentui console owns its visibility and focus; a copy in
+                // ShellState would be parallel state. Only the focus to give
+                // back on close is kept here.
+                if !crate::log::enabled() {
                     self.push_info(cx.app(), "Logging is off. Set a log level to use the console.");
+                } else if cx.app().console().is_visible() {
+                    cx.app().console().hide();
+                    if let Some(widget) = self.console_return_focus.take() {
+                        cx.app().focus(&widget);
+                    }
+                } else {
+                    self.console_return_focus = cx.app().focused();
+                    // Focusing the body makes the overlay's own keys work.
+                    cx.app().console().focus();
                 }
             }
             Action::MoveUp => self.dispatch_move(app, MoveDirection::Up, false),

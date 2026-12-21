@@ -175,7 +175,7 @@ impl ShellState {
             status_bar: self.status_bar,
             overlay_visible: self.overlay.visible(),
             overlay_corner: self.overlay.corner(),
-            log_level: self.log_level,
+            log_level: crate::log::level(),
             windowed_rendering: self.windowed_rendering,
             streamed_loading: self.streamed_loading,
             smooth_scrolling: self.smooth_scrolling,
