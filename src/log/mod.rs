@@ -294,6 +294,18 @@ pub fn error(tag: &str, message: &str) {
     record(Level::Error, tag, message);
 }
 
+/// The text of a panic payload, shared by the panic hook and worker capture.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        text
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.as_str()
+    } else {
+        "non-string panic payload"
+    }
+}
+
 /// Filter, write to the file, and post to the console overlay.
 fn record(entry: Level, tag: &str, message: &str) {
     with_sink(|sink| sink.write(entry, tag, message, post));

@@ -381,7 +381,9 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
         };
         // A panicking job must not poison the worker or leave its in-flight
         // slot and phase stuck.
-        let _ = catch_unwind(AssertUnwindSafe(|| (processor)(job)));
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| (processor)(job))) {
+            crate::log::error("panic", &format!("worker job panicked: {}", crate::log::panic_message(&*payload)));
+        }
         let finished;
         if let Ok(mut queue) = shared.queue.lock() {
             queue.working = queue.working.saturating_sub(1);

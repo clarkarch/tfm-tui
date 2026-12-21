@@ -461,6 +461,7 @@ impl ShellRuntime {
         if self.active_pane_mut().tabs.browser().location().is_archive().is_none() {
             return false;
         }
+        crate::log::info("archive", &format!("write refused: {action}"));
         self.push_info(
             app,
             &format!(

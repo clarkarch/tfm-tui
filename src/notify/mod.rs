@@ -118,6 +118,12 @@ impl NotificationApi {
         if !admits(self.settings.verbosity(), draft.level) {
             return Vec::new();
         }
+        let text =
+            if draft.title.is_empty() { draft.message.clone() } else { format!("{}: {}", draft.title, draft.message) };
+        match draft.level {
+            Level::Error => crate::log::error("notify", &text),
+            Level::Info | Level::Success => crate::log::debug("notify", &text),
+        }
         let desktop = self.desktop_effect(draft.outcome, &draft.title, &draft.message);
         let message = draft.message.clone();
         let mut effects = self.model.push(draft, width, height, measure);

@@ -183,6 +183,7 @@ pub(super) fn install_with_icon_setup(
     configure_icons(&mut runtime.icon_runtime);
     if let IconRuntimeDiagnostics::Unavailable(error) = runtime.icon_runtime.diagnostics() {
         let message = format!("Icons unavailable: {}", super::notify_ops::ended(&error.to_string()));
+        crate::log::debug("icons", &message);
         startup_warnings.insert(0, message.clone());
         runtime.show_notice(app, message);
     }

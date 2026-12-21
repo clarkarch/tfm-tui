@@ -399,6 +399,7 @@ impl ShellRuntime {
                 format!("Couldn't open {}: {}.", path_name(path), kind.message())
             }
         };
+        crate::log::warn("listing", &text);
         self.push_error(app, &text);
         self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error });
         self.stop_spinner(app);
@@ -652,6 +653,9 @@ impl ShellRuntime {
             FreshFocus::Entry => BrowserEvent::Navigate { location, selected },
             FreshFocus::None => BrowserEvent::NavigateUnfocused { location },
         };
+        if changed {
+            crate::log::debug("nav", &format!("open {target}"));
+        }
         self.announce_navigation(app, target, changed);
         self.apply_browser_event(app, event);
     }
@@ -688,6 +692,7 @@ impl ShellRuntime {
         self.prepare_navigation(app);
         let changed = location != *self.active_pane_mut().tabs.browser().location();
         let target = super::files::location_name(&location);
+        crate::log::debug("nav", &format!("history {} {target}", if forward { "forward" } else { "back" }));
         self.announce_navigation(app, target, changed);
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
     }

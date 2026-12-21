@@ -619,6 +619,8 @@ fn settle_failed(
     cache: &Arc<Mutex<ThumbnailCache>>,
     sink: &ThumbnailSink,
 ) {
+    let message = if sentinel.is_some() { "a thumbnail failed to decode" } else { "a thumbnail had no source" };
+    crate::log::debug("thumbs", message);
     if let Some(key) = &sentinel
         && let Ok(mut cache) = cache.lock()
     {

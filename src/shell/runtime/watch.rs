@@ -259,6 +259,7 @@ impl ShellRuntime {
                 settle: None,
             };
         } else {
+            crate::log::warn("watch", "live refresh could not start for this folder");
             self.active_pane_mut().watch.state = State::Dead { path, warned: prior_warned };
             self.warn_watch_dead(app);
         }
@@ -356,6 +357,10 @@ pub(super) fn poll(runtime: &mut ShellRuntime, app: &App, generation: u64) {
             pending.observe(kind);
         });
         if outcome.is_err() || pending.is_invalidated() {
+            crate::log::warn(
+                "watch",
+                if outcome.is_err() { "folder watch poll failed" } else { "the watched folder went away" },
+            );
             failed_path = Some(path.clone());
         }
     }

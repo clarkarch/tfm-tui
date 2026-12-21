@@ -78,10 +78,12 @@ impl ShellRuntime {
             Outcome::Done => self.push_success(app, &format!("Ran '{label}'.")),
             Outcome::Cancelled => self.push_info(app, &format!("Cancelled '{label}'.")),
             Outcome::TimedOut => {
+                crate::log::warn("ops", &format!("command '{label}' timed out"));
                 self.push_error(app, &format!("'{label}' timed out and was stopped."));
             }
             Outcome::Skipped => self.push_info(app, &format!("'{label}' was skipped.")),
             Outcome::Partial(message) | Outcome::Failed(message) => {
+                crate::log::warn("ops", &format!("command '{label}' failed: {}", ended(&message)));
                 self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
             }
         }
@@ -131,22 +133,22 @@ impl ShellRuntime {
         let Some((_, placeholder, kind)) = self.pending_create.take_if(|(create_id, _, _)| *create_id == id) else {
             return;
         };
-        match outcome {
-            Outcome::Done => {
-                // The placeholder is new on disk, so the projection must read it
-                // before the row can carry the editor.
-                self.apply_browser_event(app, crate::browser::Event::Refresh);
-                let edit = InlineEdit::create(
-                    placeholder.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-                    kind,
-                    placeholder.clone(),
-                    placeholder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                );
-                for effect in self.state.transition(ShellEvent::OpenInlineEdit { edit, path: placeholder }) {
-                    self.apply_effect(app, effect);
-                }
+        if let Outcome::Done = outcome {
+            // The placeholder is new on disk, so the projection must read it
+            // before the row can carry the editor.
+            self.apply_browser_event(app, crate::browser::Event::Refresh);
+            let edit = InlineEdit::create(
+                placeholder.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+                kind,
+                placeholder.clone(),
+                placeholder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            );
+            for effect in self.state.transition(ShellEvent::OpenInlineEdit { edit, path: placeholder }) {
+                self.apply_effect(app, effect);
             }
-            _ => self.push_error(app, "Couldn't create the item."),
+        } else {
+            crate::log::warn("ops", "could not create the item");
+            self.push_error(app, "Couldn't create the item.");
         }
     }
 
@@ -212,6 +214,7 @@ impl ShellRuntime {
             .rev()
             .find(|(landed_id, ..)| *landed_id == id)
             .map_or_else(|| path.clone(), |(_, landed, _)| landed.clone());
+        let tag = if batch.extract.is_some() { "archive" } else { "ops" };
         match outcome {
             Outcome::Done => {
                 batch.successes.push(kept);
@@ -225,8 +228,12 @@ impl ShellRuntime {
                 batch.successes.push(kept);
                 batch.warnings.push(message);
             }
-            Outcome::TimedOut => batch.failures.push((path, "It took too long and was stopped.".to_owned())),
+            Outcome::TimedOut => {
+                crate::log::warn(tag, "an operation timed out and was stopped");
+                batch.failures.push((path, "It took too long and was stopped.".to_owned()));
+            }
             Outcome::Failed(error) => {
+                crate::log::warn(tag, &format!("an operation failed: {}", ended(&error)));
                 batch.failures.push((path, error));
             }
         }

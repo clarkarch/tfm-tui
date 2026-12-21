@@ -666,10 +666,9 @@ impl IconRuntime {
     }
 }
 
-/// Write one opt-in `TFM_DEBUG_KEY` trace line to the terminal.
-#[allow(clippy::print_stderr, reason = "the key trace is an opt-in diagnostic on the alternate screen")]
+/// Write one opt-in `TFM_DEBUG_KEY` trace line to the log.
 fn trace(message: fmt::Arguments<'_>) {
-    eprintln!("{message}");
+    crate::log::debug("icons", &message.to_string());
 }
 
 fn simple_text_glyph(recipe: &IconRecipe) -> char {

@@ -280,6 +280,7 @@ impl IconCache {
             self.diagnostics.missing_glyphs = self.diagnostics.missing_glyphs.saturating_add(1);
         }
         self.diagnostics.failures = self.diagnostics.failures.saturating_add(1);
+        crate::log::debug("icons", &format!("raster failed: {error}"));
         self.records.insert(key.clone(), CacheRecord::Failed { error });
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }

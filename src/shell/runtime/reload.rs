@@ -321,6 +321,10 @@ impl ShellRuntime {
             self.push_info(cx.app(), &format!("Updated {}.", crate::text::plural(changes.len(), "setting")));
         }
         for change in changes {
+            let label = crate::config::schema::specs()
+                .find(|spec| spec.key == change.key())
+                .map_or("setting", |spec| spec.label);
+            crate::log::info("config", &format!("apply {label}"));
             self.apply_reloaded_change(cx, &change);
         }
     }

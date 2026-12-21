@@ -100,9 +100,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// The session level: `--debug` wins, then `TFM_LOG_LEVEL`, then the setting.
+/// The session level: `--debug` or `TFM_DEBUG_KEY` wins, then `TFM_LOG_LEVEL`,
+/// then the setting.
 fn log_level(debug: bool, configured: tfm::log::Level) -> tfm::log::Level {
-    if debug {
+    if debug || env::var_os("TFM_DEBUG_KEY").is_some() {
         return tfm::log::Level::Debug;
     }
     env::var("TFM_LOG_LEVEL").ok().and_then(|text| tfm::log::Level::parse(&text)).unwrap_or(configured)
@@ -116,18 +117,7 @@ fn install_panic_hook() {
             || "unknown location".to_owned(),
             |location| format!("{}:{}:{}", location.file(), location.line(), location.column()),
         );
-        tfm::log::try_error("panic", &format!("{} at {location}", panic_message(info.payload())));
+        tfm::log::try_error("panic", &format!("{} at {location}", tfm::log::panic_message(info.payload())));
         previous(info);
     }));
-}
-
-/// The panic payload as text.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        text
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.as_str()
-    } else {
-        "non-string panic payload"
-    }
 }

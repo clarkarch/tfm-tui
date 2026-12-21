@@ -212,7 +212,7 @@ pub enum ConfigChange {
 
 impl ConfigChange {
     #[allow(clippy::too_many_lines, reason = "one exhaustive key map keeps every config change in one place")]
-    pub(super) fn key(&self) -> ConfigKey {
+    pub(crate) fn key(&self) -> ConfigKey {
         match self {
             Self::ThemeName(_) => ConfigKey::ThemeName,
             Self::ThemeMode(_) => ConfigKey::ThemeMode,
