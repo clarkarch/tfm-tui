@@ -1,7 +1,7 @@
 //! The modal dialog view.
 //!
-//! A full-screen scrim and one centered panel. Destructive rows carry the error
-//! tint; the command editor mounts native `Input` fields and a live preview.
+//! A full-screen scrim and one centered panel. The command editor mounts native
+//! `Input` fields and a live preview.
 
 mod action_bar;
 mod body;
@@ -26,7 +26,7 @@ use crate::shell::state::ShellEvent;
 use crate::text::truncate_chars as truncate;
 use crate::theme::ResolvedTheme;
 use action_bar::ActionBarView;
-use body::{RowFlow, RowRole, body_height, body_rows, prose_rows};
+use body::{RowRole, body_height, body_rows, prose_rows};
 use bulk::{BulkView, bulk_preview, bulk_preview_cap};
 use choice::{ChoiceBody, ChoiceModel, ChoiceRow, ChoiceStatus};
 use editor::CommandEditorView;
@@ -441,8 +441,7 @@ impl DialogView {
         } else {
             self.panel.focus();
         }
-        let mut signature: Vec<String> =
-            rows.iter().map(|row| format!("{:?}:{:?}:{}", row.role, row.flow, row.text)).collect();
+        let mut signature: Vec<String> = rows.iter().map(|row| format!("{:?}:{}", row.role, row.text)).collect();
         signature.push(format!("selected:{}", dialog.selected()));
         if let Some(editor) = editor {
             signature.push(format!("existing:{}", editor.existing));
@@ -453,13 +452,12 @@ impl DialogView {
                 self.rows.clear();
                 for body in &rows {
                     let height = body.height(app, available).max(1);
-                    let text = Text::new(app, body.text.clone()).height(height).selectable(false);
-                    let text = match body.flow {
-                        RowFlow::Line => text.truncate(true),
-                        RowFlow::Prose => text.wrap(WrapMode::Word).truncate(false),
-                    };
+                    let text = Text::new(app, body.text.clone())
+                        .height(height)
+                        .wrap(WrapMode::Word)
+                        .truncate(false)
+                        .selectable(false);
                     let text = text.fg(crate::shell::theme_adapter::to_open_color(match body.role {
-                        RowRole::Error => resolved.feedback_error,
                         RowRole::Muted => resolved.text_muted,
                         RowRole::Normal => resolved.text_base,
                     }));
@@ -659,7 +657,7 @@ mod tests {
         let mut view = DialogView::new(&app, &proxy, &Theme::dark());
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
-        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Reversible, "Confirm");
+        let dialog = Dialog::confirm("Delete", "Permanent?", "Confirm");
         view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
         let frame = app.render();
         let text = frame.text();
@@ -694,7 +692,7 @@ mod tests {
         let mut view = DialogView::new(&app, &proxy, &Theme::dark());
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
-        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Reversible, "Confirm");
+        let dialog = Dialog::confirm("Delete", "Permanent?", "Confirm");
         view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
 
         let captured = Rc::new(Cell::new(None));
@@ -790,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_confirm_body_wraps_and_the_warning_is_destructive_only() {
+    fn a_long_confirm_body_wraps_at_full_color() {
         let resolved = *crate::theme::resolve(
             &crate::theme::ThemeSettings::default(),
             &crate::theme::TerminalThemeInput::default(),
@@ -798,23 +796,32 @@ mod tests {
         .expect("theme")
         .theme();
         let body = "a long confirm body that keeps going and going so it cannot fit on one line at all";
-        let render = |consequence| {
-            let app = TestApp::new(60, 20);
-            let proxy = app.proxy();
-            let mut view = DialogView::new(&app, &proxy, &Theme::dark());
-            let mut icons = IconRuntime::new();
-            let gate = DialogGate::new();
-            let dialog = Dialog::confirm("Delete", body, consequence, "Delete");
-            view.sync(&app, &dialog, &resolved, &proxy, (60, 20), &mut icons, IconSettings::default(), &gate);
-            app.render().text()
-        };
-        let destructive = render(crate::shell::dialog::Consequence::Destructive);
+        let app = TestApp::new(60, 20);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let dialog = Dialog::confirm("Delete", body, "Delete");
+        view.sync(&app, &dialog, &resolved, &proxy, (60, 20), &mut icons, IconSettings::default(), &gate);
+        let rows = super::body_rows(&dialog);
+        assert_eq!(rows.len(), 1, "a confirm body is exactly one description row");
+        assert_eq!(rows[0].role, super::RowRole::Normal, "the description keeps the body color");
+        let frame = app.render();
+        let text = frame.text();
         for word in body.split_whitespace() {
-            assert!(destructive.contains(word), "{word} is truncated: {destructive}");
+            assert!(text.contains(word), "{word} is truncated: {text}");
         }
-        assert!(destructive.contains("can't be undone"));
-        let reversible = render(crate::shell::dialog::Consequence::Reversible);
-        assert!(!reversible.contains("can't be undone"), "a reversible action carries no warning");
+        assert!(!text.contains("can't be undone"), "a confirm carries no warning row: {text}");
+        let line_index = text.lines().position(|line| line.contains("cannot")).expect("the wrapped description");
+        let line = text.lines().nth(line_index).expect("cannot");
+        let column = line[..line.find("cannot").expect("cannot")].chars().count();
+        let cell =
+            frame.cell(u32::try_from(column).expect("column"), u32::try_from(line_index).expect("row")).expect("cell");
+        assert_eq!(
+            cell.fg,
+            crate::shell::theme_adapter::to_open_color(resolved.text_base),
+            "the description paints at full body color"
+        );
     }
 
     #[test]
@@ -841,7 +848,7 @@ mod tests {
         let gate = DialogGate::new();
         let path = std::path::PathBuf::from("/tmp/a.txt");
         let dialogs = vec![
-            Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete"),
+            Dialog::confirm("Delete", "Permanent?", "Delete"),
             Dialog::conflict("a.txt", true),
             Dialog::bulk(vec![path.clone()]),
             Dialog::command(crate::shell::command_editor::CommandEditor::new()),
@@ -1035,7 +1042,7 @@ mod tests {
         let app = TestApp::new(100, 30);
         let proxy = app.proxy();
         let mut view = DialogView::new(&app, &proxy, &Theme::dark());
-        let dialog = Dialog::confirm("Confirm", "Body", crate::shell::dialog::Consequence::Reversible, "Confirm");
+        let dialog = Dialog::confirm("Confirm", "Body", "Confirm");
         let resolved = *crate::theme::resolve(
             &crate::theme::ThemeSettings::default(),
             &crate::theme::TerminalThemeInput::default(),

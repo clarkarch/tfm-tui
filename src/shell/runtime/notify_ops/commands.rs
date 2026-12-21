@@ -66,7 +66,6 @@ impl ShellRuntime {
             cx,
             "Delete forever?",
             &body,
-            crate::shell::dialog::Consequence::Destructive,
             "Delete",
             super::super::dialogs::DialogFollowup::DeleteForever(paths),
         );
@@ -79,14 +78,7 @@ impl ShellRuntime {
             let roots = crate::fs::trash::all_roots(environment.home(), environment.data_home(), &table);
             format!("This removes {} from every Trash.", items(crate::fs::trash::count_entries(&roots)))
         });
-        self.open_confirm(
-            cx,
-            "Empty Trash?",
-            &body,
-            crate::shell::dialog::Consequence::Destructive,
-            "Empty",
-            super::super::dialogs::DialogFollowup::EmptyTrash,
-        );
+        self.open_confirm(cx, "Empty Trash?", &body, "Empty", super::super::dialogs::DialogFollowup::EmptyTrash);
     }
 
     /// Restore the trashed selection.

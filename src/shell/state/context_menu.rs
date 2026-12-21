@@ -122,7 +122,6 @@ impl ShellState {
         vec![ShellEffect::OpenDialog(crate::shell::dialog::Dialog::confirm(
             "Reset all menus?",
             &format!("Every menu goes back to its defaults, and {commands}."),
-            crate::shell::dialog::Consequence::Destructive,
             "Reset",
         ))]
     }

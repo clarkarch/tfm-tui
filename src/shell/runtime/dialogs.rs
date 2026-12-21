@@ -291,7 +291,6 @@ impl ShellRuntime {
                 for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
                     "Delete command?",
                     &format!("'{label}' is removed from every menu."),
-                    crate::shell::dialog::Consequence::Destructive,
                     "Delete",
                 ))) {
                     self.apply_effect(cx.app(), effect);
@@ -370,18 +369,17 @@ impl ShellRuntime {
         }
     }
 
-    /// Opens a confirm with its consequence named.
+    /// Opens a confirm.
     pub(super) fn open_confirm(
         &mut self,
         cx: &mut Cx<'_>,
         title: &str,
         body: &str,
-        consequence: crate::shell::dialog::Consequence,
         verb: &'static str,
         followup: DialogFollowup,
     ) {
         self.pending_dialog = Some(followup);
-        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(title, body, consequence, verb))) {
+        for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(title, body, verb))) {
             self.apply_effect(cx.app(), effect);
         }
     }

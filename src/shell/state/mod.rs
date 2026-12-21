@@ -2227,12 +2227,7 @@ mod tests {
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Preview));
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Preview));
         state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
         state.transition(ShellEvent::ViewportResized { width: 80, height: 30 });
         state.transition(ShellEvent::CloseDialog);
         state.transition(ShellEvent::CloseMenu);
@@ -2248,12 +2243,7 @@ mod tests {
         let mut state = state(140, 30);
         state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
         state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
         // Simulate a viewport that landed without the normal resize path, so
         // only the config change can repair the captured sidebar.
         state.viewport = ShellViewport { width: 40, height: 30 };
@@ -2322,12 +2312,8 @@ mod tests {
     fn a_dialog_opens_and_closes_back_to_files() {
         let mut state = state(120, 24);
 
-        let effects = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        let effects =
+            state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
         assert_eq!(state.focus_target(), FocusTarget::Dialog);
         assert!(effects.contains(&ShellEffect::DialogChanged));
 
@@ -2339,12 +2325,7 @@ mod tests {
     #[test]
     fn an_action_hover_moves_the_dialog_cursor() {
         let mut state = state(120, 24);
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
 
         let effects = state.transition(ShellEvent::ActionHover(1));
 
@@ -2544,12 +2525,8 @@ mod tests {
         let mut state = state(120, 24);
         let effects = state.transition(ShellEvent::OpenSearch);
         assert!(effects.contains(&ShellEffect::ToolbarChanged));
-        let effects = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        let effects =
+            state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
         assert!(effects.contains(&ShellEffect::ToolbarChanged), "the dialog hides the search box: {effects:?}");
         assert!(effects.contains(&ShellEffect::DialogChanged));
     }
@@ -2610,12 +2587,7 @@ mod tests {
     #[test]
     fn an_action_that_changes_nothing_emits_no_changed_effect() {
         let mut state = state(120, 24);
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
         let _ = state.transition(ShellEvent::ActionHover(1));
         let repeated = state.transition(ShellEvent::ActionHover(1));
         assert!(repeated.is_empty(), "the cursor did not move: {repeated:?}");
@@ -2728,12 +2700,7 @@ mod tests {
     #[test]
     fn dialog_cursor_events_move_between_actions() {
         let mut state = state(120, 24);
-        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
-            "q",
-            "b",
-            crate::shell::dialog::Consequence::Reversible,
-            "Confirm",
-        )));
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
 
         let effects = state.transition(ShellEvent::MoveDialog(crate::shell::dialog::Move::Down));
         assert!(effects.contains(&ShellEffect::DialogChanged));

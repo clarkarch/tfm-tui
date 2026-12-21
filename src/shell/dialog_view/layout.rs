@@ -102,8 +102,7 @@ mod tests {
     #[test]
     fn the_panel_never_exceeds_the_viewport() {
         for viewport in [(100_u16, 30_u16), (40, 12), (20, 5), (10, 3)] {
-            let dialog =
-                Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete");
+            let dialog = Dialog::confirm("Delete", "Permanent?", "Delete");
             let rows = dialog.action_rows();
             let solved = solve(
                 viewport,

@@ -9,42 +9,23 @@ pub(super) enum RowRole {
     Normal,
     /// Muted secondary text.
     Muted,
-    /// An error or destructive warning.
-    Error,
 }
 
-/// Whether a row is one line or wrapped prose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RowFlow {
-    /// One truncated line.
-    Line,
-    /// Wrapped prose whose height is measured.
-    Prose,
-}
-
-/// One fallback-body row.
+/// One fallback-body row, always wrapped prose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BodyRow {
     pub(super) text: String,
     pub(super) role: RowRole,
-    pub(super) flow: RowFlow,
 }
 
 impl BodyRow {
-    fn line(text: impl Into<String>, role: RowRole) -> Self {
-        Self { text: text.into(), role, flow: RowFlow::Line }
-    }
-
     fn prose(text: impl Into<String>, role: RowRole) -> Self {
-        Self { text: text.into(), role, flow: RowFlow::Prose }
+        Self { text: text.into(), role }
     }
 
     /// The measured height at one text width.
     pub(super) fn height(&self, app: &App, width: u16) -> u16 {
-        match self.flow {
-            RowFlow::Line => 1,
-            RowFlow::Prose => prose_rows(app, &self.text, width),
-        }
+        prose_rows(app, &self.text, width)
     }
 }
 
@@ -53,12 +34,8 @@ impl BodyRow {
 pub(super) fn body_rows(dialog: &Dialog) -> Vec<BodyRow> {
     let mut rows = Vec::new();
     match dialog.kind() {
-        DialogKind::Confirm { body, consequence, .. } => {
+        DialogKind::Confirm { body, .. } => {
             rows.push(BodyRow::prose(body.clone(), RowRole::Normal));
-            if let Some(warning) = consequence.warning() {
-                rows.push(BodyRow::line(String::new(), RowRole::Muted));
-                rows.push(BodyRow::prose(warning.to_owned(), RowRole::Error));
-            }
         }
         DialogKind::Conflict { name, .. } => {
             rows.push(BodyRow::prose(name.clone(), RowRole::Muted));

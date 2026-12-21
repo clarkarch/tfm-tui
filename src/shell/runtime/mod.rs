@@ -2206,7 +2206,6 @@ mod tests {
         held.state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
             "Reset",
             "All menus?",
-            crate::shell::dialog::Consequence::Destructive,
             "Reset",
         )));
         held.sync_dialog(&app);
@@ -7034,7 +7033,6 @@ mod tests {
         let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm(
             "Reset",
             "All menus?",
-            crate::shell::dialog::Consequence::Destructive,
             "Reset",
         )));
 

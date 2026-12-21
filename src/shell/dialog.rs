@@ -3,8 +3,8 @@
 //! ## States
 //!
 //! One [`Dialog`] owns a kind, its cursor, and an optional field error. A
-//! destructive confirm starts on Cancel; a conflict starts on Keep Both and
-//! Escape answers Skip. The bulk dialog stays open while its preview is invalid.
+//! confirm starts on Cancel; a conflict starts on Keep Both and Escape answers
+//! Skip. The bulk dialog stays open while its preview is invalid.
 //!
 //! ## Invariants
 //!
@@ -35,8 +35,6 @@ pub enum DialogKind {
         title: String,
         /// The body.
         body: String,
-        /// What the action does.
-        consequence: Consequence,
         /// The action verb.
         verb: &'static str,
     },
@@ -70,26 +68,6 @@ pub enum DialogKind {
     ArchiveFormat(FormatPicker),
     /// The command palette.
     Palette(Palette),
-}
-
-/// What a confirm's action does, which decides its warning and urgency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Consequence {
-    /// The action can be undone or repeated safely.
-    Reversible,
-    /// The action loses data.
-    Destructive,
-}
-
-impl Consequence {
-    /// The warning row, when there is one.
-    #[must_use]
-    pub const fn warning(self) -> Option<&'static str> {
-        match self {
-            Self::Reversible => None,
-            Self::Destructive => Some("This can't be undone."),
-        }
-    }
 }
 
 /// What Escape did.
@@ -209,11 +187,8 @@ pub struct Dialog {
 impl Dialog {
     /// A confirmation.
     #[must_use]
-    pub fn confirm(title: &str, body: &str, consequence: Consequence, verb: &'static str) -> Self {
-        Self {
-            kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned(), consequence, verb },
-            selected: 0,
-        }
+    pub fn confirm(title: &str, body: &str, verb: &'static str) -> Self {
+        Self { kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned(), verb }, selected: 0 }
     }
 
     /// A conflict.
@@ -806,8 +781,8 @@ mod tests {
     use super::{CommandEditor, ConflictChoice, Dialog, EditorField, NumberStyle};
 
     #[test]
-    fn a_destructive_confirm_starts_on_cancel() {
-        let dialog = Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete");
+    fn a_confirm_starts_on_cancel() {
+        let dialog = Dialog::confirm("Delete", "Permanent?", "Delete");
         assert_eq!(dialog.selected(), 0);
         assert_eq!(dialog.actions()[dialog.selected()], "Cancel");
     }
@@ -976,8 +951,7 @@ mod tests {
 
     #[test]
     fn a_one_row_action_bar_aliases_up_and_down_to_left_and_right() {
-        let mut dialog =
-            Dialog::confirm("Delete", "Permanent?", crate::shell::dialog::Consequence::Destructive, "Delete");
+        let mut dialog = Dialog::confirm("Delete", "Permanent?", "Delete");
         assert_eq!(dialog.selected(), 0);
         dialog.move_selection(crate::shell::dialog::Move::Up);
         assert_eq!(dialog.selected(), 0, "up at the first action stays");
