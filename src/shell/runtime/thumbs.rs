@@ -41,6 +41,8 @@
 //! - A failure is keyed and is not retried until its key changes. A stat
 //!   failure has no key, so only the mounted owner blocks its retry.
 //! - A settled owner with no cached pixels re-plans with a new token.
+//! - A first decision mounts any cached pixels, memory before disk, while its
+//!   request still revalidates the key.
 //! - The wide slot, or a preview, exists from the first paint of every
 //!   eligible row.
 //! - A cancelled request settles nothing.
@@ -621,8 +623,7 @@ impl ThumbnailState {
             return ThumbnailDecision::Icon;
         }
 
-        let preview =
-            if matches!(plan, ThumbnailPlan::Shape) { self.hot_preview(entry, kind, box_pixels) } else { None };
+        let preview = self.cached_preview(&plan, entry, kind, box_pixels);
         let (cancel, _) = Cancel::new();
         let token_id = self.next_token;
         self.next_token = self.next_token.wrapping_add(1);
@@ -637,6 +638,40 @@ impl ThumbnailState {
         );
         self.enqueue(token_id, slot_id, entry, plan.clone(), kind, box_pixels, generation, priority);
         ThumbnailDecision::Pending { plan, generation, preview }
+    }
+
+    /// Cached pixels this slot can paint before its request settles.
+    ///
+    /// A keyed plan reads its exact entry from memory, then from the disk tier
+    /// in `Disk` mode. That one capped read is synchronous so a revisit paints
+    /// in the same frame instead of popping in per worker result, as the
+    /// previous implementation did. A shape plan has no key yet, so it only
+    /// uses the hot index. The request is enqueued either way and revalidates.
+    fn cached_preview(
+        &mut self,
+        plan: &ThumbnailPlan,
+        entry: &Entry,
+        kind: crate::thumbs::ThumbnailKind,
+        box_pixels: ThumbnailBox,
+    ) -> Option<(ThumbnailKey, Arc<ThumbnailPixels>)> {
+        let ThumbnailPlan::Listed(key) = plan else {
+            return self.hot_preview(entry, kind, box_pixels);
+        };
+        let (hit, disk) = {
+            let mut cache = self.cache.lock().ok()?;
+            if cache.mode() == CacheMode::Off || cache.is_failed(key) {
+                return None;
+            }
+            (cache.get(key), cache.disk().cloned())
+        };
+        if let Some(pixels) = hit {
+            return Some((key.clone(), pixels));
+        }
+        let pixels = Arc::new(disk?.read(key).ok().flatten()?);
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(key.clone(), Arc::clone(&pixels));
+        }
+        Some((key.clone(), pixels))
     }
 
     /// Cached pixels that a shape plan can show until the request revalidates
@@ -1323,6 +1358,25 @@ mod tests {
         assert_eq!(key, cached);
     }
 
+    #[test]
+    fn a_listed_memory_hit_previews_in_the_first_pending_decision() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let cached = key(&entry);
+        state.cache_for_test(
+            cached.clone(),
+            Arc::new(ThumbnailPixels::from_rgba(2, 2, [7, 8, 9, 255].repeat(4)).expect("valid pixels")),
+        );
+        let ThumbnailDecision::Pending { plan: ThumbnailPlan::Listed(_), preview: Some((key, _)), .. } =
+            state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window)
+        else {
+            panic!("the listed key previews from memory");
+        };
+        assert_eq!(key, cached);
+        assert_eq!(state.pending_count(), 1, "the preview still revalidates through the pool");
+    }
+
     fn cache_entries(path: &std::path::Path) -> usize {
         std::fs::read_dir(path).map_or(0, |entries| {
             entries
@@ -1434,7 +1488,7 @@ mod tests {
         let app2 = TestApp::new(120, 24);
         let second = Rc::new(RefCell::new(ThumbnailState::for_test(&app2.proxy(), None, Some(cache_root))));
         attach(&app2, &second);
-        let _ = second.borrow_mut().decide(
+        let decision = second.borrow_mut().decide(
             PaneSide::First,
             ViewMode::Grid,
             0,
@@ -1443,6 +1497,10 @@ mod tests {
             1,
             ThumbnailPriority::Window,
         );
+        let ThumbnailDecision::Pending { preview: Some((preview, _)), .. } = decision else {
+            panic!("the disk entry previews before the worker runs");
+        };
+        assert_eq!(preview, restored_key, "the restart paints the entry the disk holds");
         assert!(wait_ready(&app2, &second), "a restart must reuse the disk entry");
         let _ = std::fs::remove_dir_all(&root);
     }
