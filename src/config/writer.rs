@@ -935,6 +935,30 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_preference_saves_under_its_file_view_key() {
+        use crate::browser::BrowserPreferenceChange;
+
+        let directory = TestDirectory::new("browser-preference");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[file-view]\nnotAKey = true\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer
+            .save(&ConfigChange::BrowserPreference(BrowserPreferenceChange::ShowHidden(true)))
+            .expect("the hidden-file preference saves");
+        writer
+            .save(&ConfigChange::BrowserPreference(BrowserPreferenceChange::Zoom(2)))
+            .expect("the zoom preference saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["file-view"]["show-hidden"].as_bool(), Some(true));
+        assert_eq!(table["file-view"]["zoom"].as_integer(), Some(2));
+        assert_eq!(table["file-view"]["notAKey"].as_bool(), Some(true));
+        assert!(contents.contains("# Show dotfiles in the file area."));
+    }
+
+    #[test]
     fn sidebar_flags_save_under_the_sidebar_section() {
         let directory = TestDirectory::new("sidebar-flags");
         let path = directory.path().join("config.toml");

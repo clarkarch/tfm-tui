@@ -16,7 +16,6 @@ mode = "dark"                              # Choose dark or light, or let the te
 ui-style = "solid"                         # Choose solid or outlined surfaces.
 transparent-bg = "off"                     # Show your terminal background behind the app; off keeps the set color.
 icon-style = "filled"                      # Choose filled or outline icon artwork.
-icon-transparency = "flatten"              # Choose how transparent icons look.
 icon-mode = "raster"                       # Choose pictures, half blocks, or text symbols.
 scrim-style = "fill"                       # Fill paints a translucent layer, dim fades the content, none leaves it clear.
 scrim-strength = 50                        # How much a modal backdrop darkens, from 0 to 80 percent.

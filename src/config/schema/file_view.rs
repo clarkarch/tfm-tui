@@ -15,7 +15,7 @@ pub(super) const FILE_VIEW_VIEW_SPEC: SettingSpec = SettingSpec {
     default_text: "grid",
     help: "Choose the startup file view.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 
@@ -29,7 +29,7 @@ pub(super) const FILE_VIEW_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     default_text: "false",
     help: "Show dotfiles in the file area.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 
@@ -43,7 +43,7 @@ pub(super) const FILE_VIEW_SORT_SPEC: SettingSpec = SettingSpec {
     default_text: "name",
     help: "Choose the file sort mode.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 
@@ -57,7 +57,7 @@ pub(super) const FILE_VIEW_SORT_DIRECTION_SPEC: SettingSpec = SettingSpec {
     default_text: "ascending",
     help: "Flip the sort order.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 
@@ -71,7 +71,7 @@ pub(super) const FILE_VIEW_ZOOM_SPEC: SettingSpec = SettingSpec {
     default_text: "0",
     help: "Scale grid tiles from -2 to 4.",
     tradeoff: None,
-    presentation: SettingsPresentation::Hidden,
+    presentation: SettingsPresentation::Choice,
     gate: None,
 };
 

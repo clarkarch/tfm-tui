@@ -36,10 +36,11 @@
 //! - A fresh shell focuses the file area.
 //! - Exactly one workspace region, the terminal, the menu, a toolbar control, an
 //!   anchored context menu, a dialog, or an inline editor has focus.
-//! - The live file view is mirrored into `file_view` so view-gated Settings
-//!   rows follow it. Every browser view transition is followed by the
-//!   runtime's file-area sync calling `set_file_view`, which is the mirror's
-//!   only writer; the browser domain stays the source of truth.
+//! - The active tab's browsing preferences are mirrored into `preferences` so
+//!   view-gated and preference Settings rows follow them. Every browser
+//!   preference transition is followed by the runtime's file-area sync calling
+//!   `set_preferences`, which is the mirror's only writer; the browser domain
+//!   stays the source of truth.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 //!
 //! Every concern module owns its states and invariants; see its module doc.
@@ -562,7 +563,7 @@ pub(crate) struct ShellState {
     preview_tree_connector_color: bool,
     preview_folder_icons: bool,
     terminal: crate::config::TerminalSettings,
-    file_view: crate::config::BrowserView,
+    preferences: crate::browser::Preferences,
     key_config: crate::keys::config::KeyConfig,
     binding_errors: Vec<(crate::keys::action::Action, String)>,
     type_to_search: bool,
@@ -1134,11 +1135,13 @@ mod tests {
     }
 
     #[test]
-    fn the_file_view_mirror_follows_set_file_view() {
+    fn the_preference_mirror_follows_set_preferences() {
         let mut state = state(120, 24);
-        assert_eq!(state.settings_context().view(), crate::config::BrowserView::Grid);
-        state.set_file_view(crate::config::BrowserView::List);
-        assert_eq!(state.settings_context().view(), crate::config::BrowserView::List);
+        assert_eq!(state.settings_context().preferences().view, crate::config::BrowserView::Grid);
+        let mut preferences = state.settings_context().preferences();
+        preferences.view = crate::config::BrowserView::List;
+        state.set_preferences(preferences);
+        assert_eq!(state.settings_context().preferences().view, crate::config::BrowserView::List);
     }
 
     #[test]

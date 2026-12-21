@@ -1248,6 +1248,68 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_and_a_preset_stay_live_and_never_write_config() {
+        use crate::keys::action::Action;
+        use crate::keys::presets::KeymapPreset;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[keys]\npreset = \"tfm\"\n").expect("the config writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().writer =
+            Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+        let (jobs_tx, jobs) = channel::<u64>();
+        let processor: SaveProcessor = Arc::new(move |job: SaveJob| {
+            let _ = jobs_tx.send(job.generation());
+        });
+        runtime.borrow_mut().save.replace_processor(processor);
+        let before = std::fs::read_to_string(&path).expect("the config reads");
+
+        let binding = ConfigChange::Binding { action: Action::Quit, shortcuts: vec!["ctrl+q".to_owned()] };
+        app.proxy().send(super::RuntimeEvent::KeyChange(binding)).expect("the binding sends");
+        app.advance(Duration::ZERO);
+        app.proxy()
+            .send(super::RuntimeEvent::KeyChange(ConfigChange::KeymapPreset(KeymapPreset::Yazi)))
+            .expect("the preset sends");
+        app.advance(Duration::ZERO);
+
+        let runtime = runtime.borrow();
+        assert_eq!(
+            runtime.state.key_config().binding_table().get(Action::Quit),
+            ["ctrl+q"].as_slice(),
+            "the binding applies live"
+        );
+        assert_eq!(runtime.state.key_config().preset(), KeymapPreset::Yazi, "the preset applies live");
+        assert!(jobs.try_recv().is_err(), "neither change queues a save");
+        drop(runtime);
+        assert_eq!(std::fs::read_to_string(&path).expect("the config reads"), before, "the file is untouched");
+    }
+
+    #[test]
+    fn the_show_hidden_setting_reaches_every_tab() {
+        use crate::browser::BrowserPreferenceChange;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().open_tab(&app);
+        runtime.borrow_mut().open_tab(&app);
+
+        runtime.borrow_mut().apply_browser_preference(&app, BrowserPreferenceChange::ShowHidden(true));
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.pane(PaneSide::First).tabs.len(), 3, "the active pane opened two more tabs");
+        for pane in &runtime.panes {
+            for tab in pane.tabs.iter() {
+                assert!(tab.browser().preferences().show_hidden, "every tab adopts the setting");
+            }
+        }
+        assert!(runtime.active_pane().tabs.browser().preferences().show_hidden);
+    }
+
+    #[test]
     fn a_failed_save_retries_itself_after_the_delay() {
         use crate::theme::ThemeMode;
         let app = TestApp::new(120, 24);
@@ -1713,7 +1775,7 @@ mod tests {
         let mut runtime = runtime.borrow_mut();
         runtime.apply_browser_event(&app, BrowserEvent::SetView(ViewMode::List));
         assert_eq!(
-            runtime.state.settings_context().view(),
+            runtime.state.settings_context().preferences().view,
             ViewMode::List,
             "the Settings mirror follows the browser view after a runtime change"
         );

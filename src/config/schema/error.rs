@@ -38,10 +38,6 @@ impl ValidationError {
         Self { expected: "one of filled, outline", fallback: "'filled'" }
     }
 
-    pub(super) fn icon_transparency() -> Self {
-        Self { expected: "one of flatten, alpha, alpha-except-floating", fallback: "'flatten'" }
-    }
-
     pub(super) fn icon_mode() -> Self {
         Self { expected: "one of raster, blocks, glyph", fallback: "'raster'" }
     }

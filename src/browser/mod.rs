@@ -669,7 +669,7 @@ impl Browser {
     }
 
     fn zoom(&mut self, delta: i8) -> Effect {
-        self.preferences.zoom = (self.preferences.zoom + delta).clamp(-2, 4);
+        self.preferences.zoom = (self.preferences.zoom + delta).clamp(geometry::ZOOM_MIN, geometry::ZOOM_MAX);
         Effect::None
     }
 

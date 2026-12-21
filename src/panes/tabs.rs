@@ -284,6 +284,14 @@ impl TabSet {
         std::iter::once(&self.first).chain(self.rest.iter())
     }
 
+    /// Every tab in strip order, mutably.
+    ///
+    /// The active index is left alone, so a caller that edits each tab keeps
+    /// the same tab in the foreground.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        std::iter::once(&mut self.first).chain(self.rest.iter_mut())
+    }
+
     /// The active tab's browser.
     #[must_use]
     pub fn browser(&self) -> &Browser {

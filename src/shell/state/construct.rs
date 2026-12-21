@@ -58,7 +58,7 @@ impl ShellState {
             preview_tree_connector_color: preview.tree_connector_color(),
             preview_folder_icons: preview.folder_icons(),
             terminal,
-            file_view: browser.preferences().view,
+            preferences: browser.preferences(),
             key_config: keys,
             binding_errors: Vec::new(),
             type_to_search: browser.type_to_search(),

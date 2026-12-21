@@ -131,7 +131,7 @@ impl ShellRuntime {
                 let resolved = self.published_theme;
                 self.publish_theme(cx, &resolved);
             }
-            ConfigChange::IconStyle(_) | ConfigChange::IconTransparency(_) | ConfigChange::IconMode(_) => {
+            ConfigChange::IconStyle(_) | ConfigChange::IconMode(_) => {
                 self.icon_runtime.invalidate();
                 self.refresh_thumbnail_policy(cx.app());
                 self.repaint_icon_surfaces(cx.app());
@@ -151,6 +151,10 @@ impl ShellRuntime {
                 // The shell state already applied the layout; repaint the
                 // file views with the new sizes and the Settings rows.
                 self.sync_file_area(cx.app());
+                self.sync_menu();
+            }
+            ConfigChange::BrowserPreference(preference) => {
+                self.apply_browser_preference(cx.app(), *preference);
                 self.sync_menu();
             }
             ConfigChange::SidebarWidth(_) | ConfigChange::TerminalHeight(_) => {
@@ -364,9 +368,32 @@ impl ShellRuntime {
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 
-        if persist {
+        if persist && !super::effects::settings::is_runtime_only(change) {
             self.save_config(change);
         }
+    }
+
+    /// Adopt one browsing preference in every tab while keeping each tab's
+    /// other choices.
+    ///
+    /// The row edits the global config default. The active tab runs the full
+    /// browser effect path; the other tabs only need their snapshot updated
+    /// before they are shown again.
+    pub(super) fn apply_browser_preference(&mut self, app: &App, preference: crate::browser::BrowserPreferenceChange) {
+        let mut target = *self.active_pane().tabs.browser().preferences();
+        preference.apply(&mut target);
+        let active = (self.active_side().index(), self.active_pane().tabs.active_index());
+        for (side, pane) in self.panes.iter_mut().enumerate() {
+            for (index, tab) in pane.tabs.iter_mut().enumerate() {
+                if (side, index) == active {
+                    continue;
+                }
+                let mut preferences = *tab.browser().preferences();
+                preference.apply(&mut preferences);
+                let _ = tab.browser_mut().transition(BrowserEvent::ResetPreferences(preferences, false));
+            }
+        }
+        self.apply_browser_event(app, BrowserEvent::ResetPreferences(target, false));
     }
 
     /// Queue one change for the save worker and return at once.

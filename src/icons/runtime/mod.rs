@@ -2,9 +2,10 @@
 //!
 //! ## Transparency policy
 //!
-//! The effective icon transparency combines the configured `icon-transparency`,
-//! the workspace `transparent-bg` mode, the placement's floating flag, and the
-//! terminal's image capability. Force keeps straight alpha for resting icons on
+//! The effective icon transparency combines the icon's configured treatment
+//! (the internal `IconTransparency`, `Flatten` by default), the workspace
+//! `transparent-bg` mode, the placement's floating flag, and the terminal's
+//! image capability. Force keeps straight alpha for resting icons on
 //! alpha-capable terminals (Kitty, Sixel) and keeps flattening on the half-block
 //! fallback, which samples RGB only.
 //!

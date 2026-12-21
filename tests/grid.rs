@@ -1067,6 +1067,9 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
     app.press("enter");
     app.press("down");
     app.press("enter");
+    for _ in 0..5 {
+        app.press("down");
+    }
     app.press("right");
     app.press("right");
     app.press("escape");
@@ -1335,7 +1338,7 @@ fn the_keys_category_lists_the_preset_and_every_binding() -> TestResult {
 }
 
 #[test]
-fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
+fn capturing_a_free_key_rebinds_without_saving() -> TestResult {
     let tree = three_entries("capture")?;
     let (_cfg, config) = config_file("capture-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
@@ -1354,12 +1357,7 @@ fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("ctrl+shift+c"), "the row shows the new binding:\n{text}");
-    // The save runs on its own worker, so wait for the file instead of racing it.
-    assert!(
-        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
-            .is_ok_and(|saved| saved.contains("ctrl+shift+c"))),
-        "the binding was saved"
-    );
+    assert_eq!(fs::read_to_string(&config)?, "", "a binding change stays in this session");
     Ok(())
 }
 
@@ -1385,8 +1383,7 @@ fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("unbound"), "Copy lost the swapped key:\n{text}");
-    let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("file.paste"), "the paste binding was saved:\n{saved}");
+    assert_eq!(fs::read_to_string(&config)?, "", "the swapped binding stays in this session");
     Ok(())
 }
 
@@ -1426,7 +1423,7 @@ fn the_preset_row_switches_keys_without_touching_the_view() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("Yazi"), "the preset row shows Yazi");
     let saved = fs::read_to_string(&config)?;
-    assert!(saved.contains("preset = \"yazi\""), "the preset was saved:\n{saved}");
+    assert!(!saved.contains("preset"), "the preset stays in this session:\n{saved}");
 
     app.press("escape");
     app.press("j");
@@ -1565,11 +1562,7 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     assert!(frame.row(u32::from(copy_row)).contains("ctrl+c"), "Copy kept its key:\n{}", frame.text());
     let (_, paste_row) = find(&frame, "Paste")?;
     assert!(frame.row(u32::from(paste_row)).contains("ctrl+c"), "Paste gained the key:\n{}", frame.text());
-    assert!(
-        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config)
-            .is_ok_and(|saved| saved.contains("file.paste"))),
-        "the new binding was saved"
-    );
+    assert_eq!(fs::read_to_string(&config)?, "", "the new binding stays in this session");
     Ok(())
 }
 
@@ -1705,7 +1698,7 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
     let (x, y) = find(&frame, "File view")?;
     app.click(x, y);
     app.press("right");
-    for _ in 0..4 {
+    for _ in 0..9 {
         app.press("down");
     }
     app.press("right");
@@ -2103,6 +2096,9 @@ fn live_layout_changes_keep_focus_and_selection() -> TestResult {
     app.press("down");
     app.press("enter");
     // Name wrap to Word, then Tile width, then Tile gap one step up each.
+    for _ in 0..5 {
+        app.press("down");
+    }
     app.press("right");
     app.press("right");
     app.press("down");

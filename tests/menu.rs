@@ -1527,6 +1527,9 @@ fn the_ellipsis_row_follows_the_wrap_mode() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("Ellipsis position"), "the row shows while wrap is none:\n{text}");
 
+    for _ in 0..5 {
+        app.press("down");
+    }
     app.press("right");
 
     let text = app.render().text();
@@ -1604,7 +1607,7 @@ fn tab_cycles_through_every_settings_pane() -> TestResult {
 
     app.press("tab");
     let text = app.render().text();
-    assert!(text.contains("Wrap file names"), "Row pane owns the row help:\n{text}");
+    assert!(text.contains("Choose the startup file view."), "Row pane owns the row help:\n{text}");
 
     app.press("tab");
     app.type_text("zzz");

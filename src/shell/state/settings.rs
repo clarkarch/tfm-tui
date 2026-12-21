@@ -132,9 +132,9 @@ impl ShellState {
         self.match_highlight
     }
 
-    /// Track the live file view so view-gated Settings rows follow it.
-    pub(crate) const fn set_file_view(&mut self, view: crate::config::BrowserView) {
-        self.file_view = view;
+    /// Track the active tab's live preferences so Settings rows follow them.
+    pub(crate) const fn set_preferences(&mut self, preferences: crate::browser::Preferences) {
+        self.preferences = preferences;
     }
     /// The running icon presentation settings.
     pub(crate) const fn icons(&self) -> IconSettings {
@@ -152,7 +152,7 @@ impl ShellState {
             drag_threshold_cells: self.drag_threshold_cells,
             loading_delay_ms: self.loading_delay_ms,
             wheel_step: self.wheel_step,
-            view: self.file_view,
+            preferences: self.preferences,
             terminal: self.terminal.clone(),
             preview_width: self.preview_width,
             preview_enabled: self.preview_open,
@@ -218,7 +218,6 @@ impl ShellState {
             ConfigChange::ScrimStrength(strength) => self.scrim = self.scrim.with_strength(*strength),
             ConfigChange::ThumbnailFit(fit) => self.thumbnail_fit = *fit,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
-            ConfigChange::IconTransparency(transparency) => self.icons = self.icons.with_transparency(*transparency),
             ConfigChange::IconMode(mode) => self.icons = self.icons.with_mode(*mode),
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarWidth(_)
@@ -380,7 +379,8 @@ impl ShellState {
             ConfigChange::ThemeName(_)
             | ConfigChange::ThemeMode(_)
             | ConfigChange::DebugOverlay(_)
-            | ConfigChange::DebugOverlayCorner(_) => {}
+            | ConfigChange::DebugOverlayCorner(_)
+            | ConfigChange::BrowserPreference(_) => {}
         }
         let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
         // A preview width or visibility change moves geometry just like the

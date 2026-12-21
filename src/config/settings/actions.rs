@@ -24,6 +24,7 @@ pub(super) fn rows(query: &str) -> Vec<SettingsRow> {
             help: "Delete saved thumbnails and icons.",
             tradeoff: Some("They rebuild the next time they're shown."),
             value: String::new(),
+            toggle: false,
         },
         SettingsRow {
             id: SettingsRowId::ResetDefaults,
@@ -32,6 +33,7 @@ pub(super) fn rows(query: &str) -> Vec<SettingsRow> {
             help: "Restore every setting to its default and save.",
             tradeoff: Some("This replaces your current settings."),
             value: String::new(),
+            toggle: false,
         },
     ];
     rows.retain(|row| row_matches(row, query));

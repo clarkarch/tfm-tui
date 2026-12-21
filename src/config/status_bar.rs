@@ -457,7 +457,6 @@ impl StatusBarSettings {
             | ConfigChange::ScrimStyle(_)
             | ConfigChange::ScrimStrength(_)
             | ConfigChange::IconStyle(_)
-            | ConfigChange::IconTransparency(_)
             | ConfigChange::IconMode(_)
             | ConfigChange::ThumbnailFit(_)
             | ConfigChange::Thumbnails(_)
@@ -466,6 +465,7 @@ impl StatusBarSettings {
             | ConfigChange::KeymapPreset(_)
             | ConfigChange::Binding { .. }
             | ConfigChange::BrowserLayout(_)
+            | ConfigChange::BrowserPreference(_)
             | ConfigChange::SidebarWidth(_)
             | ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarFolderIcons(_)

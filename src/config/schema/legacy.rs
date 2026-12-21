@@ -57,7 +57,6 @@ fn moved_ui_or_theme_key(toml_key: &str) -> Option<ConfigKey> {
         "sort-mode" => key("file-view", "sort"),
         "icon-cells" => key("file-view", "icon-size"),
         "force-glyph" => key("appearance", "icon-mode"),
-        "icons" => key("appearance", "icon-transparency"),
         "windowed-grid" => key("performance", "windowed-rendering"),
         // Both the file view and the status bar own a show-hidden key.
         "show-hidden" => key("file-view", "show-hidden"),

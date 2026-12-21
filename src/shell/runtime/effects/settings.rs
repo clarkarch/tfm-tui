@@ -13,10 +13,20 @@ use opentui::prelude::App;
 pub(crate) fn reset(_runtime: &mut ShellRuntime, _app: &App, _changes: Vec<ConfigChange>) {}
 
 pub(crate) fn config_changed(runtime: &mut ShellRuntime, app: &App, change: &ConfigChange) {
-    if matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_)) {
+    if is_runtime_only(change) {
         runtime.reload_bindings(app);
+        return;
     }
     runtime.save_config(change);
+}
+
+/// Whether a change is applied live but never written back.
+///
+/// A keymap preset or binding edit changes this session's table only; the
+/// config file stays as the user wrote it. Reset is the exception: it writes
+/// the whole default document, keys included, through its own save.
+pub(in crate::shell::runtime) const fn is_runtime_only(change: &ConfigChange) -> bool {
+    matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_))
 }
 
 pub(crate) fn setting_changed(

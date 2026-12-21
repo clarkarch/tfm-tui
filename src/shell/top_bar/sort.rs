@@ -1,4 +1,4 @@
-//! Sort-mode labels and key translation.
+//! Sort-mode icon roles and key translation.
 
 use super::{SORT_MODIFIED_ROLE, SORT_NAME_ROLE, SORT_SIZE_ROLE, SORT_TYPE_ROLE, SortMenuMove, SortMode};
 
@@ -9,16 +9,6 @@ pub(super) fn sort_mode_role(mode: SortMode) -> &'static str {
         SortMode::Size => SORT_SIZE_ROLE,
         SortMode::Modified => SORT_MODIFIED_ROLE,
         SortMode::Type => SORT_TYPE_ROLE,
-    }
-}
-
-/// The visible label for one sort mode row.
-pub(super) const fn sort_label(mode: SortMode) -> &'static str {
-    match mode {
-        SortMode::Name => "Name",
-        SortMode::Size => "Size",
-        SortMode::Modified => "Modified",
-        SortMode::Type => "Type",
     }
 }
 

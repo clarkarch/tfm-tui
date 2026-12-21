@@ -23,7 +23,7 @@ impl SettingsModel {
             ConfigKey::ScrimStyle => SettingsRowId::ScrimStyle,
             ConfigKey::ScrimStrength => SettingsRowId::ScrimStrength,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::IconTransparency | ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
+            ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
                 return None;
             }
             ConfigKey::IconMode => SettingsRowId::IconMode,
@@ -67,11 +67,11 @@ impl SettingsModel {
                 FileViewKey::FolderIcons => SettingsRowId::FolderIcons,
                 FileViewKey::TabBar => SettingsRowId::TabBar,
                 FileViewKey::DualPane => SettingsRowId::DualPane,
-                FileViewKey::View
-                | FileViewKey::ShowHidden
-                | FileViewKey::Sort
-                | FileViewKey::SortDirection
-                | FileViewKey::Zoom => return None,
+                FileViewKey::View => SettingsRowId::FileView,
+                FileViewKey::ShowHidden => SettingsRowId::ShowHidden,
+                FileViewKey::Sort => SettingsRowId::Sort,
+                FileViewKey::SortDirection => SettingsRowId::SortDirection,
+                FileViewKey::Zoom => SettingsRowId::Zoom,
             },
             ConfigKey::Behavior(behavior_key) => match behavior_key {
                 BehaviorKey::DoubleClickMs => SettingsRowId::DoubleClickMs,
@@ -143,6 +143,7 @@ impl SettingsModel {
             help: spec.help,
             tradeoff: spec.tradeoff,
             value,
+            toggle: spec.kind == crate::config::schema::SettingKind::Boolean,
         })
     }
 
@@ -221,6 +222,14 @@ impl SettingsModel {
             SettingsRowId::FolderIcons => on_off(context.folder_icons()),
             SettingsRowId::TabBar => on_off(context.tab_bar()),
             SettingsRowId::DualPane => on_off(context.dual_pane()),
+            SettingsRowId::FileView => match context.view() {
+                crate::browser::ViewMode::Grid => "Grid".to_owned(),
+                crate::browser::ViewMode::List => "List".to_owned(),
+            },
+            SettingsRowId::ShowHidden => on_off(context.preferences().show_hidden),
+            SettingsRowId::Sort => context.preferences().sort.label().to_owned(),
+            SettingsRowId::SortDirection => context.preferences().direction.label().to_owned(),
+            SettingsRowId::Zoom => context.preferences().zoom.to_string(),
             SettingsRowId::StatusEnabled => on_off(context.status_bar().enabled()),
             SettingsRowId::StatusAlign => context.status_bar().align().label().to_owned(),
             SettingsRowId::StatusPadding => format!("{} cells", context.status_bar().padding()),
@@ -393,6 +402,16 @@ pub(crate) enum SettingsRowId {
     TabBar,
     /// Whether two file panes are shown side by side.
     DualPane,
+    /// The file view: grid or list.
+    FileView,
+    /// Whether dotfiles are shown.
+    ShowHidden,
+    /// The file sort mode.
+    Sort,
+    /// The file sort direction.
+    SortDirection,
+    /// The grid zoom level.
+    Zoom,
     /// Whether the status bar is visible.
     StatusEnabled,
     /// The status bar alignment.

@@ -4,7 +4,8 @@
 //! step a choice index, and find the query ranges a row should tint. They live
 //! apart from the row table so `settings.rs` stays inside its size budget.
 
-use super::{SettingDirection, SettingsRow};
+use super::{SettingDirection, SettingsAdjustment, SettingsModel, SettingsRow};
+use crate::config::writer::ConfigChange;
 use crate::theme::{ThemeMode, ThemeName, builtin_themes};
 use std::ops::Range;
 
@@ -80,6 +81,72 @@ pub(super) fn mode_label(mode: ThemeMode) -> String {
     }
 }
 
+/// Put every On/Off row before numeric and choice rows inside the categories
+/// where toggles read best first.
+///
+/// The schema order still drives `config.example.toml`, so this reorders the
+/// collected rows only. Each category arrives as one contiguous run; the sort
+/// is stable inside the two groups, so every other row keeps its schema order.
+pub(super) fn toggles_first(rows: &[SettingsRow]) -> Vec<SettingsRow> {
+    use crate::config::schema::SettingsCategory;
+
+    const TOGGLES_FIRST: [SettingsCategory; 4] =
+        [SettingsCategory::Sidebar, SettingsCategory::Preview, SettingsCategory::Terminal, SettingsCategory::StatusBar];
+    let mut ordered = Vec::with_capacity(rows.len());
+    let mut rest = rows;
+    while let Some((first, tail)) = rest.split_first() {
+        let run = tail.iter().take_while(|row| row.category == first.category).count() + 1;
+        let (group, remaining) = rest.split_at(run);
+        if TOGGLES_FIRST.contains(&first.category) {
+            ordered.extend(group.iter().filter(|row| row.toggle).cloned());
+            ordered.extend(group.iter().filter(|row| !row.toggle).cloned());
+        } else {
+            ordered.extend_from_slice(group);
+        }
+        rest = remaining;
+    }
+    ordered
+}
+
+/// The On/Off label for one boolean row.
+pub(crate) fn on_off(enabled: bool) -> String {
+    if enabled { "On".to_owned() } else { "Off".to_owned() }
+}
+
+/// Step one bounded size, wrapping at both ends.
+pub(crate) fn step_size(current: u16, range: (u16, u16), step: u16, direction: SettingDirection) -> u16 {
+    match direction {
+        SettingDirection::Previous => {
+            if current <= range.0 {
+                range.1
+            } else {
+                current.saturating_sub(step).max(range.0)
+            }
+        }
+        SettingDirection::Next => {
+            if current >= range.1 {
+                range.0
+            } else {
+                current.saturating_add(step).min(range.1)
+            }
+        }
+    }
+}
+
+/// Cycle one choice setting through its ordered choices, wrapping at the ends.
+pub(crate) fn choice_adjustment<T: Copy + PartialEq>(
+    model: &SettingsModel,
+    choices: &[T],
+    current: T,
+    direction: SettingDirection,
+    change: fn(T) -> ConfigChange,
+) -> Option<SettingsAdjustment> {
+    let current_index = choices.iter().position(|choice| *choice == current)?;
+    let next_index = next_index(current_index, choices.len(), direction)?;
+    let value = *choices.get(next_index)?;
+    Some(SettingsAdjustment { settings: model.settings.clone(), change: change(value) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::next_index;
@@ -96,5 +163,44 @@ mod tests {
         assert_eq!(next_index(2, 3, SettingDirection::Next), Some(0));
         assert_eq!(next_index(0, 3, SettingDirection::Previous), Some(2));
         assert_eq!(next_index(1, 3, SettingDirection::Next), Some(2));
+    }
+
+    #[test]
+    fn toggles_lead_only_the_named_categories_and_keep_their_order() {
+        use super::toggles_first;
+        use crate::config::schema::SettingsCategory;
+        use crate::config::settings::{SettingsRow, SettingsRowId};
+
+        let row = |id, category, toggle| SettingsRow {
+            id,
+            category,
+            label: "",
+            help: "",
+            tradeoff: None,
+            value: String::new(),
+            toggle,
+        };
+        let rows = vec![
+            row(SettingsRowId::ShowRecent, SettingsCategory::Sidebar, true),
+            row(SettingsRowId::SidebarWidth, SettingsCategory::Sidebar, false),
+            row(SettingsRowId::ShowStarred, SettingsCategory::Sidebar, true),
+            row(SettingsRowId::ThemeName, SettingsCategory::Appearance, false),
+            row(SettingsRowId::PreviewWidth, SettingsCategory::Preview, false),
+            row(SettingsRowId::PreviewEnabled, SettingsCategory::Preview, true),
+        ];
+
+        let ids: Vec<SettingsRowId> = toggles_first(&rows).iter().map(|row| row.id).collect();
+
+        assert_eq!(
+            ids,
+            vec![
+                SettingsRowId::ShowRecent,
+                SettingsRowId::ShowStarred,
+                SettingsRowId::SidebarWidth,
+                SettingsRowId::ThemeName,
+                SettingsRowId::PreviewEnabled,
+                SettingsRowId::PreviewWidth,
+            ]
+        );
     }
 }

@@ -20,6 +20,7 @@ mod gate;
 mod labels;
 mod layout;
 mod performance;
+mod preferences;
 mod row;
 mod rows;
 mod sidebar;
@@ -27,6 +28,7 @@ mod status;
 mod terminal;
 
 pub(crate) use labels::match_ranges;
+pub(crate) use labels::{choice_adjustment, on_off, step_size};
 pub(crate) use row::{SettingsAdjustment, SettingsRow};
 pub(crate) use rows::SettingsRowId;
 /// Emit plain getters for a live settings snapshot. The field and the getter
@@ -175,8 +177,8 @@ settings_context! {
     loading_delay_ms: u16,
     /// The wheel step per notch.
     wheel_step: u16,
-    /// The current file view.
-    view: crate::config::BrowserView,
+    /// The active tab's live browsing preferences.
+    preferences: crate::browser::Preferences,
     /// The embedded-terminal settings.
     terminal: TerminalSettings,
     /// The preview pane width in cells.
@@ -276,7 +278,7 @@ settings_getters! {
         drag_threshold_cells: u16,
         loading_delay_ms: u16,
         wheel_step: u16,
-        view: crate::config::BrowserView,
+        preferences: crate::browser::Preferences,
         preview_width: u16,
         preview_enabled: bool,
         preview_wrap: WrapMode,
@@ -304,6 +306,12 @@ settings_getters! {
 }
 
 impl SettingsContext {
+    /// The current file view, for gates and view-dependent row text.
+    #[must_use]
+    pub(crate) const fn view(&self) -> crate::config::BrowserView {
+        self.preferences.view
+    }
+
     /// The embedded-terminal settings.
     pub(crate) fn terminal(&self) -> &TerminalSettings {
         &self.terminal
@@ -386,6 +394,7 @@ impl SettingsModel {
             .filter_map(|spec| self.row_for(spec, context))
             .filter(|row| row_matches(row, query))
             .collect();
+        rows = labels::toggles_first(&rows);
         if category.is_none_or(|wanted| wanted == SettingsCategory::Keys) {
             let table = context.keys().binding_table();
             for action in Action::all() {
@@ -398,6 +407,7 @@ impl SettingsModel {
                     help: action.help(),
                     tradeoff: None,
                     value,
+                    toggle: false,
                 };
                 if row_matches(&row, query) {
                     rows.push(row);
@@ -421,6 +431,11 @@ impl SettingsModel {
     ) -> Option<SettingsAdjustment> {
         match id {
             SettingsRowId::Terminal(key) => self.adjust_terminal(key, direction, context),
+            SettingsRowId::FileView
+            | SettingsRowId::ShowHidden
+            | SettingsRowId::Sort
+            | SettingsRowId::SortDirection
+            | SettingsRowId::Zoom => self.adjust_preferences(id, direction, context),
             SettingsRowId::ThemeName => {
                 let current = self.settings.name().as_str();
                 let mut choices = vec!["system".to_owned()];
@@ -736,20 +751,6 @@ fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
     spec.gate.is_none_or(|gate| gate::is_open(&gate, context))
 }
 
-/// Cycle one choice setting through its ordered choices, wrapping at the ends.
-fn choice_adjustment<T: Copy + PartialEq>(
-    model: &SettingsModel,
-    choices: &[T],
-    current: T,
-    direction: SettingDirection,
-    change: fn(T) -> ConfigChange,
-) -> Option<SettingsAdjustment> {
-    let current_index = choices.iter().position(|choice| *choice == current)?;
-    let next_index = next_index(current_index, choices.len(), direction)?;
-    let value = *choices.get(next_index)?;
-    Some(SettingsAdjustment { settings: model.settings.clone(), change: change(value) })
-}
-
 /// Step one integer setting through its inclusive range, wrapping at the ends.
 fn size_adjustment(
     model: &SettingsModel,
@@ -762,34 +763,9 @@ fn size_adjustment(
     SettingsAdjustment { settings: model.settings.clone(), change: change(step_size(current, range, step, direction)) }
 }
 
-/// Step one bounded size, wrapping at both ends.
-fn step_size(current: u16, range: (u16, u16), step: u16, direction: SettingDirection) -> u16 {
-    match direction {
-        SettingDirection::Previous => {
-            if current <= range.0 {
-                range.1
-            } else {
-                current.saturating_sub(step).max(range.0)
-            }
-        }
-        SettingDirection::Next => {
-            if current >= range.1 {
-                range.0
-            } else {
-                current.saturating_add(step).min(range.1)
-            }
-        }
-    }
-}
-
 /// The bounded strength change for one stepped scrim row.
 fn scrim_strength_change(value: u16) -> ConfigChange {
     ConfigChange::ScrimStrength(u8::try_from(value).unwrap_or(crate::config::SCRIM_STRENGTH_DEFAULT))
-}
-
-/// The On/Off label for one boolean row.
-fn on_off(enabled: bool) -> String {
-    if enabled { "On".to_owned() } else { "Off".to_owned() }
 }
 
 fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSettings) -> bool {
@@ -838,7 +814,13 @@ mod tests {
             drag_threshold_cells: crate::config::DRAG_THRESHOLD_CELLS_DEFAULT,
             loading_delay_ms: crate::config::LOADING_DELAY_MS_DEFAULT,
             wheel_step: crate::config::WHEEL_STEP_DEFAULT,
-            view: crate::config::BrowserView::Grid,
+            preferences: crate::browser::Preferences {
+                show_hidden: false,
+                sort: crate::browser::SortMode::Name,
+                direction: crate::browser::SortDirection::Ascending,
+                zoom: 0,
+                view: crate::browser::ViewMode::Grid,
+            },
             terminal: crate::config::TerminalSettings::default(),
             preview_width: crate::config::PREVIEW_WIDTH_DEFAULT,
             preview_enabled: false,
@@ -930,118 +912,143 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines, reason = "one exhaustive assertion over the visible row order")]
     fn only_the_implemented_rows_are_visible() {
+        use crate::config::schema::SettingsCategory;
+
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 176);
-        assert_eq!(rows[0].id, SettingsRowId::ThemeName);
-        assert_eq!(rows[1].id, SettingsRowId::ThemeMode);
-        assert_eq!(rows[2].id, SettingsRowId::UiStyle);
-        assert_eq!(rows[3].id, SettingsRowId::TransparentBg);
-        assert_eq!(rows[4].id, SettingsRowId::IconStyle);
-        assert_eq!(rows[5].id, SettingsRowId::IconMode);
-        assert_eq!(rows[6].id, SettingsRowId::ScrimStyle);
-        assert_eq!(rows[7].id, SettingsRowId::ScrimStrength);
-        assert_eq!(rows[8].id, SettingsRowId::Wrap);
-        assert_eq!(rows[9].id, SettingsRowId::TruncatePosition);
-        assert_eq!(rows[10].id, SettingsRowId::TileWidth);
-        assert_eq!(rows[11].id, SettingsRowId::TileHeight);
-        assert_eq!(rows[12].id, SettingsRowId::Gap);
-        assert_eq!(rows[13].id, SettingsRowId::IconSize);
-        assert_eq!(rows[14].id, SettingsRowId::ThumbnailFit);
-        assert_eq!(rows[15].id, SettingsRowId::TypeToSearch);
-        assert_eq!(rows[16].id, SettingsRowId::SearchArrowNavigation);
-        assert_eq!(rows[17].id, SettingsRowId::RecursiveSearch);
-        assert_eq!(rows[18].id, SettingsRowId::MatchHighlight);
-        assert_eq!(rows[19].id, SettingsRowId::HiddenMuted);
-        assert_eq!(rows[20].id, SettingsRowId::FolderIcons);
-        assert_eq!(rows[22].id, SettingsRowId::DualPane);
-        assert_eq!(rows[23].id, SettingsRowId::SidebarWidth);
-        assert_eq!(rows[24].id, SettingsRowId::SectionTitles);
-        assert_eq!(rows[25].id, SettingsRowId::SidebarTitle);
-        assert_eq!(rows[26].id, SettingsRowId::SidebarFolderIcons);
-        assert_eq!(rows[27].id, SettingsRowId::ShowRecent);
-        assert_eq!(rows[28].id, SettingsRowId::ShowStarred);
-        assert_eq!(rows[29].id, SettingsRowId::ShowTrash);
-        assert_eq!(rows[30].id, SettingsRowId::ShowUserDirs);
-        assert_eq!(rows[31].id, SettingsRowId::ShowBookmarks);
-        assert_eq!(rows[32].id, SettingsRowId::ShowDevices);
-        assert_eq!(rows[33].id, SettingsRowId::PreviewWidth);
-        assert_eq!(rows[34].id, SettingsRowId::PreviewEnabled);
-        assert_eq!(rows[35].id, SettingsRowId::PreviewWrap);
-        assert_eq!(rows[36].id, SettingsRowId::PreviewLineNumbers);
-        assert_eq!(rows[37].id, SettingsRowId::PreviewMarkdownStyle);
-        assert_eq!(rows[38].id, SettingsRowId::PreviewInfo);
-        assert_eq!(rows[39].id, SettingsRowId::PreviewInfoDetails);
-        assert_eq!(rows[40].id, SettingsRowId::PreviewDivider);
-        assert_eq!(rows[41].id, SettingsRowId::PreviewEntryStyle);
-        assert_eq!(rows[42].id, SettingsRowId::PreviewFolderSummary);
-        assert_eq!(rows[43].id, SettingsRowId::PreviewTreeStyle);
-        assert_eq!(rows[44].id, SettingsRowId::PreviewTreeConnectorColor);
-        assert_eq!(rows[45].id, SettingsRowId::PreviewFolderIcons);
-        assert_eq!(rows[46].id, SettingsRowId::Terminal(TerminalKey::Height));
-        assert_eq!(rows[47].id, SettingsRowId::Terminal(TerminalKey::InsideFileView));
-        assert_eq!(rows[48].id, SettingsRowId::Terminal(TerminalKey::ScrollbackMb));
-        assert_eq!(rows[49].id, SettingsRowId::Terminal(TerminalKey::ThemeSync));
-        assert_eq!(rows[50].id, SettingsRowId::Terminal(TerminalKey::KeepOpenOnExit));
-        assert_eq!(rows[51].id, SettingsRowId::Terminal(TerminalKey::PasteOnDrop));
-        assert_eq!(rows[52].id, SettingsRowId::Terminal(TerminalKey::OpenAtHome));
-        assert_eq!(rows[53].id, SettingsRowId::StatusEnabled);
-        assert_eq!(rows[54].id, SettingsRowId::StatusAlign);
-        assert_eq!(rows[55].id, SettingsRowId::StatusPadding);
-        assert_eq!(rows[56].id, SettingsRowId::StatusSurface);
-        assert_eq!(rows[57].id, SettingsRowId::StatusCount);
-        assert_eq!(rows[58].id, SettingsRowId::StatusShowSize);
-        assert_eq!(rows[59].id, SettingsRowId::StatusSizeFormat);
-        assert_eq!(rows[60].id, SettingsRowId::StatusShowHidden);
-        assert_eq!(rows[61].id, SettingsRowId::StatusShowBreakdown);
-        assert_eq!(rows[62].id, SettingsRowId::StatusShowSort);
-        assert_eq!(rows[63].id, SettingsRowId::StatusShowView);
-        assert_eq!(rows[64].id, SettingsRowId::StatusClick);
-        assert_eq!(rows[65].id, SettingsRowId::StatusPosition);
-        assert_eq!(rows[66].id, SettingsRowId::StatusTransient);
-        assert_eq!(rows[67].id, SettingsRowId::StatusTransientMs);
-        assert_eq!(rows[68].id, SettingsRowId::StatusTransientNavigation);
-        assert_eq!(rows[69].id, SettingsRowId::DoubleClickMs);
-        assert_eq!(rows[70].id, SettingsRowId::DragThresholdCells);
-        assert_eq!(rows[71].id, SettingsRowId::LoadingDelayMs);
-        assert_eq!(rows[72].id, SettingsRowId::WheelStep);
-        assert_eq!(rows[73].id, SettingsRowId::SmoothScrolling);
-        assert_eq!(rows[74].id, SettingsRowId::SmoothScrollMs);
-        assert_eq!(rows[76].id, SettingsRowId::NotificationDurationMs);
-        assert_eq!(rows[77].id, SettingsRowId::NotificationVerbosity);
-        assert_eq!(rows[78].id, SettingsRowId::NotificationDesktop);
-        assert_eq!(rows[79].id, SettingsRowId::NotificationPosition);
-        assert_eq!(rows[80].id, SettingsRowId::NotificationBarStyle);
-        assert_eq!(rows[81].id, SettingsRowId::NotificationShowIcons);
-        assert_eq!(rows[82].id, SettingsRowId::NotificationAnimation);
-        assert_eq!(rows[83].id, SettingsRowId::KeymapPreset);
-        assert_eq!(rows[84].id, SettingsRowId::ContextEnabled);
-        assert_eq!(rows[85].id, SettingsRowId::ContextShowIcons);
-        assert_eq!(rows[86].id, SettingsRowId::ContextShowShortcuts);
-        assert_eq!(rows[87].id, SettingsRowId::ContextLabelCounts);
-        assert_eq!(rows[88].id, SettingsRowId::ContextShowHeader);
-        assert_eq!(rows[89].id, SettingsRowId::ContextShowCustomizeRow);
-        assert_eq!(rows[90].id, SettingsRowId::ContextTypeAhead);
-        assert_eq!(rows[91].id, SettingsRowId::ContextAnimateReorder);
-        assert_eq!(rows[92].id, SettingsRowId::ContextReorderMs);
-        assert_eq!(rows[93].id, SettingsRowId::WindowedRendering);
-        assert_eq!(rows[94].id, SettingsRowId::StreamedLoading);
-        assert_eq!(rows[95].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[96].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[97].id, SettingsRowId::ThumbnailCache);
-        assert_eq!(rows[98].id, SettingsRowId::IconCache);
-        assert_eq!(rows[99].id, SettingsRowId::ArchiveIndexCache);
-        assert_eq!(rows[100].id, SettingsRowId::DebugOverlay);
-        assert_eq!(rows[101].id, SettingsRowId::LogLevel);
-        assert!(matches!(rows[102].id, SettingsRowId::Binding(_)));
-        assert_eq!(rows[174].id, SettingsRowId::ClearCache);
-        assert_eq!(rows[175].id, SettingsRowId::ResetDefaults);
+        assert_eq!(rows.len(), 181);
+        // Appearance leads, and the file-view preferences follow the theme rows.
+        let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
+        assert_eq!(
+            leading,
+            vec![
+                SettingsRowId::ThemeName,
+                SettingsRowId::ThemeMode,
+                SettingsRowId::UiStyle,
+                SettingsRowId::TransparentBg,
+                SettingsRowId::IconStyle,
+                SettingsRowId::IconMode,
+                SettingsRowId::ScrimStyle,
+                SettingsRowId::ScrimStrength,
+                SettingsRowId::FileView,
+                SettingsRowId::ShowHidden,
+                SettingsRowId::Sort,
+                SettingsRowId::SortDirection,
+                SettingsRowId::Zoom,
+            ]
+        );
+
+        // The spec rows keep their schema category order, one run per category,
+        // until the appended binding rows start.
+        let spec_rows: Vec<_> = rows.iter().take_while(|row| !matches!(row.id, SettingsRowId::Binding(_))).collect();
+        let mut categories: Vec<SettingsCategory> = Vec::new();
+        for row in &spec_rows {
+            if categories.last() != Some(&row.category) {
+                assert!(!categories.contains(&row.category), "{:?} runs twice", row.category);
+                categories.push(row.category);
+            }
+        }
+        assert_eq!(categories, SettingsModel::categories());
+
+        // On/Off rows lead inside the categories where that reads best.
+        for category in [
+            SettingsCategory::Sidebar,
+            SettingsCategory::Preview,
+            SettingsCategory::Terminal,
+            SettingsCategory::StatusBar,
+        ] {
+            let run: Vec<_> = spec_rows.iter().filter(|row| row.category == category).collect();
+            let first_value = run.iter().position(|row| !row.toggle);
+            if let Some(first) = first_value {
+                assert!(run[first..].iter().all(|row| !row.toggle), "{category:?} puts toggles first");
+            }
+        }
+
         assert!(rows.iter().all(|row| row.label != "bg"));
-        let keys = model().rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Keys));
+        let bindings = rows.iter().filter(|row| matches!(row.id, SettingsRowId::Binding(_))).count();
+        assert_eq!(bindings, crate::keys::action::Action::all().count());
+        assert_eq!(rows[rows.len() - 2].id, SettingsRowId::ClearCache);
+        assert_eq!(rows[rows.len() - 1].id, SettingsRowId::ResetDefaults);
+
+        let keys = model().rows("", &context(UiStyle::Solid), Some(SettingsCategory::Keys));
         assert_eq!(keys.len(), 73);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn every_schema_spec_has_a_row_except_the_allowlist() {
+        use crate::config::schema::{ConfigKey, specs};
+
+        let context = context(UiStyle::Solid);
+        for spec in specs() {
+            let row = model().row_for(spec, &context);
+            match spec.key {
+                ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
+                    assert!(row.is_none(), "{:?} is intentionally rowless", spec.key);
+                }
+                _ => assert!(row.is_some(), "{:?} has no Settings row", spec.key),
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_view_preference_rows_show_and_cycle() {
+        use crate::browser::{BrowserPreferenceChange, Preferences, SortDirection, SortMode, ViewMode};
+
+        let model = model();
+        let context = context(UiStyle::Solid);
+        let rows = model.rows("", &context, Some(super::SettingsCategory::FileView));
+        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
+        assert_eq!(value(SettingsRowId::FileView), "Grid");
+        assert_eq!(value(SettingsRowId::ShowHidden), "Off");
+        assert_eq!(value(SettingsRowId::Sort), "Name");
+        assert_eq!(value(SettingsRowId::SortDirection), "Ascending");
+        assert_eq!(value(SettingsRowId::Zoom), "0");
+
+        let changed = |id, direction| model.adjust(id, direction, &context).expect("the row adjusts").change;
+        assert_eq!(
+            changed(SettingsRowId::FileView, SettingDirection::Next),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::View(ViewMode::List))
+        );
+        assert_eq!(
+            changed(SettingsRowId::ShowHidden, SettingDirection::Next),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::ShowHidden(true))
+        );
+        assert_eq!(
+            changed(SettingsRowId::Sort, SettingDirection::Next),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::Sort(SortMode::Size))
+        );
+        assert_eq!(
+            changed(SettingsRowId::Sort, SettingDirection::Previous),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::Sort(SortMode::Type))
+        );
+        assert_eq!(
+            changed(SettingsRowId::SortDirection, SettingDirection::Next),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::SortDirection(SortDirection::Descending))
+        );
+        assert_eq!(
+            changed(SettingsRowId::Zoom, SettingDirection::Next),
+            ConfigChange::BrowserPreference(BrowserPreferenceChange::Zoom(1))
+        );
+
+        let live = SettingsContext::new(SettingsInputs {
+            preferences: Preferences {
+                show_hidden: true,
+                sort: SortMode::Modified,
+                direction: SortDirection::Descending,
+                zoom: 3,
+                view: ViewMode::List,
+            },
+            ..inputs()
+        });
+        let rows = model.rows("", &live, Some(super::SettingsCategory::FileView));
+        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
+        assert_eq!(value(SettingsRowId::FileView), "List");
+        assert_eq!(value(SettingsRowId::ShowHidden), "On");
+        assert_eq!(value(SettingsRowId::Sort), "Modified");
+        assert_eq!(value(SettingsRowId::SortDirection), "Descending");
+        assert_eq!(value(SettingsRowId::Zoom), "3");
     }
 
     #[test]
@@ -1318,7 +1325,9 @@ mod tests {
         assert!(rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));
 
-        let list = SettingsContext::new(SettingsInputs { view: crate::config::BrowserView::List, ..inputs() });
+        let mut preferences = inputs().preferences;
+        preferences.view = crate::browser::ViewMode::List;
+        let list = SettingsContext::new(SettingsInputs { preferences, ..inputs() });
         let rows = model().rows("", &list, Some(super::SettingsCategory::FileView));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::TileWidth));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::ListRowHeight));

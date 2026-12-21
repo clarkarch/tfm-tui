@@ -102,37 +102,6 @@ pub enum IconTransparency {
 }
 
 impl IconTransparency {
-    /// Parse a stable icon-transparency name.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "flatten" => Some(Self::Flatten),
-            "alpha" => Some(Self::Alpha),
-            "alpha-except-floating" => Some(Self::AlphaExceptFloating),
-            _ => None,
-        }
-    }
-
-    /// The stable public name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Flatten => "flatten",
-            Self::Alpha => "alpha",
-            Self::AlphaExceptFloating => "alpha-except-floating",
-        }
-    }
-
-    /// The human-readable name shown in Settings.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Flatten => "Flatten",
-            Self::Alpha => "Alpha",
-            Self::AlphaExceptFloating => "Alpha except floating",
-        }
-    }
-
     /// Resolve the effective pixel treatment for one placement.
     #[must_use]
     pub const fn resolve(self, in_floating_layer: bool) -> RasterTransparency {
@@ -241,12 +210,6 @@ impl IconSettings {
     #[must_use]
     pub const fn transparency(self) -> IconTransparency {
         self.transparency
-    }
-
-    /// Return these settings with one transparency behavior.
-    #[must_use]
-    pub const fn with_transparency(self, transparency: IconTransparency) -> Self {
-        Self { transparency, ..self }
     }
 
     /// The selected presentation mode.

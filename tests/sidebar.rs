@@ -506,7 +506,7 @@ fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    for _ in 0..8 {
+    for _ in 0..6 {
         app.press("down");
     }
     app.press("right");
@@ -699,17 +699,16 @@ fn the_title_position_changes_live_from_settings() -> TestResult {
     let (x, _) = find(&app.render(), "Places")?;
     assert_eq!(x, 1, "starts left");
 
-    // Settings -> Sidebar category -> Title position row (fifth row).
+    // Settings -> Sidebar category -> Title position row.
     app.press("escape");
     app.press("down");
     app.press("enter");
     app.press("down");
     app.press("down");
     app.press("enter");
-    app.press("down");
-    app.press("down");
-    app.press("down");
-    app.press("down");
+    for _ in 0..10 {
+        app.press("down");
+    }
     app.press("right");
     app.press("escape");
 

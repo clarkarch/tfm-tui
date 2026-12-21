@@ -49,9 +49,6 @@ impl ShellRuntime {
         if self.state.icons().style() != config.icons.style() {
             changes.push(ConfigChange::IconStyle(config.icons.style()));
         }
-        if self.state.icons().transparency() != config.icons.transparency() {
-            changes.push(ConfigChange::IconTransparency(config.icons.transparency()));
-        }
         if self.state.icons().mode() != config.icons.mode() {
             changes.push(ConfigChange::IconMode(config.icons.mode()));
         }
@@ -397,7 +394,6 @@ mod tests {
     use crate::browser::{Preferences, SortDirection, SortMode, ViewMode};
     use crate::config::writer::ConfigWriter;
     use crate::config::{ConfigLocation, ConfigOrigin};
-    use crate::icons::IconTransparency;
     use opentui::testing::TestApp;
     use std::sync::Arc;
     use std::time::Duration;
@@ -429,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn an_external_terminal_and_transparency_change_reloads_live() {
+    fn an_external_terminal_change_reloads_live() {
         let app = TestApp::new(120, 24);
         let tree = super::super::tests::TempTree::new();
         let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
@@ -441,17 +437,14 @@ mod tests {
                 Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
             runtime.start_config_watch(&app);
         }
-        std::fs::write(&path, "[terminal]\nheight = 8\n[appearance]\nicon-transparency = \"alpha-except-floating\"\n")
-            .expect("the edit writes");
+        std::fs::write(&path, "[terminal]\nheight = 8\n").expect("the edit writes");
 
         assert!(
             app.wait_until(Duration::from_secs(5), || {
                 app.advance(Duration::from_millis(200));
-                let runtime = runtime.borrow();
-                runtime.state.terminal().height() == 8
-                    && runtime.state.icons().transparency() == IconTransparency::AlphaExceptFloating
+                runtime.borrow().state.terminal().height() == 8
             }),
-            "the external terminal and transparency changes apply without a restart"
+            "the external terminal change applies without a restart"
         );
     }
 }

@@ -29,8 +29,6 @@ pub enum ConfigChange {
     ScrimStrength(u8),
     /// Change the selected icon artwork variant.
     IconStyle(IconStyle),
-    /// Change the selected icon transparency behavior.
-    IconTransparency(crate::icons::IconTransparency),
     /// Change the selected icon presentation mode.
     IconMode(IconMode),
     /// Change the thumbnail fit.
@@ -46,6 +44,8 @@ pub enum ConfigChange {
     },
     /// Change one file-view layout setting.
     BrowserLayout(crate::browser::geometry::LayoutChange),
+    /// Change one live browsing preference.
+    BrowserPreference(crate::browser::BrowserPreferenceChange),
     /// Change the places sidebar width.
     SidebarWidth(u16),
     /// Change whether sidebar groups are named instead of divided.
@@ -223,12 +223,12 @@ impl ConfigChange {
             Self::ScrimStyle(_) => ConfigKey::ScrimStyle,
             Self::ScrimStrength(_) => ConfigKey::ScrimStrength,
             Self::IconStyle(_) => ConfigKey::IconStyle,
-            Self::IconTransparency(_) => ConfigKey::IconTransparency,
             Self::IconMode(_) => ConfigKey::IconMode,
             Self::ThumbnailFit(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::ThumbnailFit),
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
+            Self::BrowserPreference(change) => ConfigKey::FileView(preference_key(*change)),
             Self::SidebarWidth(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::Width),
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::SectionTitles),
             Self::SidebarFolderIcons(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::FolderIcons),
@@ -360,12 +360,12 @@ impl ConfigChange {
             | Self::UiStyle(_)
             | Self::TransparentBg(_)
             | Self::IconStyle(_)
-            | Self::IconTransparency(_)
             | Self::IconMode(_)
             | Self::ThumbnailFit(_)
             | Self::KeymapPreset(_)
             | Self::Binding { .. }
             | Self::BrowserLayout(_)
+            | Self::BrowserPreference(_)
             | Self::SidebarWidth(_)
             | Self::SidebarSectionTitles(_)
             | Self::SidebarFolderIcons(_)
@@ -445,7 +445,6 @@ impl ConfigChange {
             Self::UiStyle(style) => Value::String(style.as_str().to_owned()),
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
-            Self::IconTransparency(transparency) => Value::String(transparency.as_str().to_owned()),
             Self::IconMode(mode) => Value::String(mode.as_str().to_owned()),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
             Self::ThumbnailCache(mode) | Self::IconCache(mode) | Self::ArchiveIndexCache(mode) => {
@@ -506,6 +505,7 @@ impl ConfigChange {
             Self::SidebarTitle(title) => Value::String(title.as_str().to_owned()),
             Self::Binding { shortcuts, .. } => Value::Array(shortcuts.iter().cloned().map(Value::String).collect()),
             Self::BrowserLayout(change) => layout_value(*change),
+            Self::BrowserPreference(change) => preference_value(*change),
             Self::SidebarWidth(width) | Self::PreviewWidth(width) => Value::Integer(i64::from(*width)),
             Self::DoubleClickMs(ms) | Self::LoadingDelayMs(ms) => Value::Integer(i64::from(*ms)),
             Self::DragThresholdCells(cells) => Value::Integer(i64::from(*cells)),
@@ -549,6 +549,31 @@ fn layout_key(change: crate::browser::geometry::LayoutChange) -> crate::config::
         LayoutChange::ListRowHeight(_) => crate::config::schema::FileViewKey::ListRowHeight,
         LayoutChange::Wrap(_) => crate::config::schema::FileViewKey::Wrap,
         LayoutChange::Truncate(_) => crate::config::schema::FileViewKey::TruncatePosition,
+    }
+}
+
+/// The schema key for one browsing preference change.
+fn preference_key(change: crate::browser::BrowserPreferenceChange) -> crate::config::schema::FileViewKey {
+    use crate::browser::BrowserPreferenceChange;
+    use crate::config::schema::FileViewKey;
+    match change {
+        BrowserPreferenceChange::View(_) => FileViewKey::View,
+        BrowserPreferenceChange::ShowHidden(_) => FileViewKey::ShowHidden,
+        BrowserPreferenceChange::Sort(_) => FileViewKey::Sort,
+        BrowserPreferenceChange::SortDirection(_) => FileViewKey::SortDirection,
+        BrowserPreferenceChange::Zoom(_) => FileViewKey::Zoom,
+    }
+}
+
+/// The TOML value for one browsing preference change.
+fn preference_value(change: crate::browser::BrowserPreferenceChange) -> Value {
+    use crate::browser::BrowserPreferenceChange;
+    match change {
+        BrowserPreferenceChange::View(view) => Value::String(view.as_str().to_owned()),
+        BrowserPreferenceChange::ShowHidden(show) => Value::Boolean(show),
+        BrowserPreferenceChange::Sort(sort) => Value::String(sort.as_str().to_owned()),
+        BrowserPreferenceChange::SortDirection(direction) => Value::String(direction.as_str().to_owned()),
+        BrowserPreferenceChange::Zoom(zoom) => Value::Integer(i64::from(zoom)),
     }
 }
 

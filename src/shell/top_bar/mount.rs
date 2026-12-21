@@ -1,6 +1,6 @@
 //! Widget construction and icon presentation for the top bar.
 
-use super::sort::{sort_label, sort_mode_role};
+use super::sort::sort_mode_role;
 use super::{
     Align, App, AppProxy, BAR_ICON_SLOT, BorderStyle, CRUMB_ICON_GAP, Color, Container, Crumb, CrumbEmphasis,
     CrumbIcon, CrumbWidgets, Edge, IconMounted, IconSemanticRequest, IconView, Justify, MousePointer, NavButton,
@@ -191,7 +191,7 @@ pub(super) fn build_popup_rows(
         let icon_role = sort_mode_role(mode);
         let icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
         let indicator = Text::new(app, " ").width(1).fg(theme.muted).selectable(false);
-        let label = Text::new(app, sort_label(mode)).fg(theme.foreground).selectable(false);
+        let label = Text::new(app, mode.label()).fg(theme.foreground).selectable(false);
         // The icon leads, the label follows, and the indicator sits at the
         // right edge of the row, so every mode label starts in the same column.
         let root = View::new(app)

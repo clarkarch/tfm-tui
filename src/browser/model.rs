@@ -174,6 +174,17 @@ impl SortMode {
             Self::Type => "type",
         }
     }
+
+    /// The human-readable label shown beside this mode.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Size => "Size",
+            Self::Modified => "Modified",
+            Self::Type => "Type",
+        }
+    }
 }
 
 /// A sort direction.
@@ -205,10 +216,19 @@ impl SortDirection {
             Self::Descending => "descending",
         }
     }
+
+    /// The human-readable label shown beside this direction.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ascending => "Ascending",
+            Self::Descending => "Descending",
+        }
+    }
 }
 
 /// Plain browsing preferences.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Preferences {
     /// Whether dotfiles are visible.
     pub show_hidden: bool,
@@ -220,6 +240,37 @@ pub struct Preferences {
     pub zoom: i8,
     /// The active file view.
     pub view: ViewMode,
+}
+
+/// One browsing preference changed from a Settings row.
+///
+/// The row edits the global config default, so the runtime applies the change
+/// to every tab while each tab keeps its other preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserPreferenceChange {
+    /// Adopt one file view.
+    View(ViewMode),
+    /// Show or hide dotfiles.
+    ShowHidden(bool),
+    /// Choose one sort mode.
+    Sort(SortMode),
+    /// Choose one sort direction.
+    SortDirection(SortDirection),
+    /// Set the grid zoom level.
+    Zoom(i8),
+}
+
+impl BrowserPreferenceChange {
+    /// Apply this one change, leaving every other preference untouched.
+    pub const fn apply(self, preferences: &mut Preferences) {
+        match self {
+            Self::View(view) => preferences.view = view,
+            Self::ShowHidden(show) => preferences.show_hidden = show,
+            Self::Sort(sort) => preferences.sort = sort,
+            Self::SortDirection(direction) => preferences.direction = direction,
+            Self::Zoom(zoom) => preferences.zoom = zoom,
+        }
+    }
 }
 
 /// The search state. One owner holds the query and everything derived from it.

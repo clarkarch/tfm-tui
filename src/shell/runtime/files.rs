@@ -308,8 +308,9 @@ impl ShellRuntime {
     /// Scroll-only callers use this so a wheel or glide frame does not rebuild
     /// the breadcrumb, status summary, or sidebar.
     pub(super) fn sync_file_view(&mut self, app: &App) {
-        let mode = self.active_pane_mut().tabs.browser().preferences().view;
-        self.state.set_file_view(mode);
+        let preferences = *self.active_pane_mut().tabs.browser().preferences();
+        let mode = preferences.view;
+        self.state.set_preferences(preferences);
         // The inactive view must not keep a ticker from before the switch.
         match mode {
             ViewMode::Grid => self.active_pane_mut().list.stop_scroll_glide(),

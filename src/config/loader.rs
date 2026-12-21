@@ -7,7 +7,7 @@ use super::schema::{ConfigKey, PerformanceKey, SettingValue, key, validate};
 use super::scrim::{SCRIM_STRENGTH_DEFAULT, ScrimSettings, ScrimStyle};
 use super::ui::{TransparentBg, UiSettings, UiStyle};
 use super::warning::ConfigWarning;
-use crate::icons::{IconMode, IconSettings, IconStyle, IconTransparency};
+use crate::icons::{IconMode, IconSettings, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::sys;
@@ -298,7 +298,6 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         | ConfigKey::ScrimStyle
         | ConfigKey::ScrimStrength
         | ConfigKey::IconStyle
-        | ConfigKey::IconTransparency
         | ConfigKey::IconMode => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
@@ -517,7 +516,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             ),
             icons: IconSettings::new(
                 ui.icon_style.unwrap_or_default(),
-                ui.icon_transparency.unwrap_or_default(),
+                crate::icons::IconTransparency::default(),
                 ui.icon_mode.unwrap_or_default(),
             ),
             browser: super::browser::BrowserSettings::new(
@@ -823,7 +822,6 @@ struct UiLoading {
     scrim_style: Option<ScrimStyle>,
     scrim_strength: Option<u8>,
     icon_style: Option<IconStyle>,
-    icon_transparency: Option<IconTransparency>,
     icon_mode: Option<IconMode>,
 }
 
@@ -840,7 +838,6 @@ fn apply_ui(entries: &[(ConfigKey, String, Value)], ui: &mut UiLoading, warnings
                 }
             }
             Ok(SettingValue::IconStyle(parsed)) => ui.icon_style = Some(parsed),
-            Ok(SettingValue::IconTransparency(parsed)) => ui.icon_transparency = Some(parsed),
             Ok(SettingValue::IconMode(parsed)) => ui.icon_mode = Some(parsed),
             Ok(_) => {}
             Err(error) => {
@@ -856,7 +853,6 @@ fn apply_ui(entries: &[(ConfigKey, String, Value)], ui: &mut UiLoading, warnings
                     ConfigKey::ScrimStyle => ui.scrim_style = Some(ScrimStyle::default()),
                     ConfigKey::ScrimStrength => ui.scrim_strength = Some(SCRIM_STRENGTH_DEFAULT),
                     ConfigKey::IconStyle => ui.icon_style = Some(IconStyle::default()),
-                    ConfigKey::IconTransparency => ui.icon_transparency = Some(IconTransparency::default()),
                     ConfigKey::IconMode => ui.icon_mode = Some(IconMode::default()),
                     _ => {}
                 }
@@ -1297,7 +1293,7 @@ mod tests {
     use crate::config::path::ConfigEnvironment;
     use crate::config::ui::UiStyle;
     use crate::config::warning::ConfigWarning;
-    use crate::icons::{IconMode, IconStyle, IconTransparency};
+    use crate::icons::{IconMode, IconStyle};
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
     use std::fs;
     use std::io;
@@ -1566,14 +1562,11 @@ mod tests {
     #[test]
     fn icon_settings_load_independently() {
         let path = TestPath::new("icon-settings");
-        let loaded = load_text(
-            &path,
-            "[appearance]\nicon-style = \"outline\"\nicon-transparency = \"alpha-except-floating\"\nicon-mode = \"glyph\"\n",
-        )
-        .expect("the icon settings should load");
+        let loaded = load_text(&path, "[appearance]\nicon-style = \"outline\"\nicon-mode = \"glyph\"\n")
+            .expect("the icon settings should load");
 
         assert_eq!(loaded.config.icons.style(), IconStyle::Outline);
-        assert_eq!(loaded.config.icons.transparency(), IconTransparency::AlphaExceptFloating);
+        assert_eq!(loaded.config.icons.transparency(), crate::icons::IconTransparency::Flatten);
         assert_eq!(loaded.config.icons.mode(), IconMode::Glyph);
         assert_eq!(loaded.warnings, Vec::new());
     }
@@ -1683,16 +1676,13 @@ mod tests {
     #[test]
     fn invalid_icon_settings_use_their_documented_fallbacks() {
         let path = TestPath::new("invalid-icon-settings");
-        let loaded = load_text(
-            &path,
-            "[appearance]\nicon-style = \"thin\"\nicon-transparency = \"glass\"\nicon-mode = \"neon\"\n",
-        )
-        .expect("the icon settings should fall back");
+        let loaded = load_text(&path, "[appearance]\nicon-style = \"thin\"\nicon-mode = \"neon\"\n")
+            .expect("the icon settings should fall back");
 
         assert_eq!(loaded.config.icons.style(), IconStyle::Filled);
-        assert_eq!(loaded.config.icons.transparency(), IconTransparency::Flatten);
+        assert_eq!(loaded.config.icons.transparency(), crate::icons::IconTransparency::Flatten);
         assert_eq!(loaded.config.icons.mode(), IconMode::Raster);
-        assert_eq!(loaded.warnings.len(), 3);
+        assert_eq!(loaded.warnings.len(), 2);
     }
 
     #[test]

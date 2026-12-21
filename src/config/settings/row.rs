@@ -20,6 +20,8 @@ pub(crate) struct SettingsRow {
     pub(crate) tradeoff: Option<&'static str>,
     /// The current human-readable value.
     pub(crate) value: String,
+    /// Whether the row is an On/Off toggle rather than a value or action.
+    pub(crate) toggle: bool,
 }
 
 /// One validated Settings adjustment.

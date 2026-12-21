@@ -55,7 +55,7 @@ impl ShellState {
         self.preview_tree_connector_color = defaults.preview.tree_connector_color();
         self.preview_folder_icons = defaults.preview.folder_icons();
         self.terminal = defaults.terminal.clone();
-        self.file_view = preferences.view;
+        self.preferences = preferences;
         self.type_to_search = defaults.browser.type_to_search();
         self.search_arrow_navigation = defaults.browser.search_arrow_navigation();
         self.recursive_search = defaults.browser.recursive_search();
@@ -92,7 +92,6 @@ impl ShellState {
             ConfigChange::ScrimStrength(ui.scrim().strength()),
             ConfigChange::ThumbnailFit(defaults.browser.thumbnail_fit()),
             ConfigChange::IconStyle(icons.style()),
-            ConfigChange::IconTransparency(icons.transparency()),
             ConfigChange::IconMode(icons.mode()),
             ConfigChange::BrowserLayout(LayoutChange::TileWidth(layout.tile_width())),
             ConfigChange::BrowserLayout(LayoutChange::TileHeight(layout.tile_height())),
@@ -192,7 +191,7 @@ impl ShellState {
 mod tests {
     use super::ShellState;
     use crate::config::writer::ConfigChange;
-    use crate::icons::{IconSettings, IconTransparency};
+    use crate::icons::IconSettings;
     use crate::shell::layout::ShellViewport;
 
     fn constructed() -> ShellState {
@@ -218,7 +217,7 @@ mod tests {
     fn reset_restores_the_snapshot_construction_uses() {
         let mut state = constructed();
         let _ = state.apply_config_change(ConfigChange::WheelStep(9));
-        let _ = state.apply_config_change(ConfigChange::IconTransparency(IconTransparency::Alpha));
+        let _ = state.apply_config_change(ConfigChange::IconStyle(crate::icons::IconStyle::Outline));
         let _ = state.apply_config_change(ConfigChange::TerminalHeight(4));
 
         let changes = state.reset_to_defaults();
@@ -233,6 +232,6 @@ mod tests {
         assert_eq!(state.thumbnails(), fresh.thumbnails());
         assert_eq!(state.thumbnail_file_cap(), fresh.thumbnail_file_cap());
         assert!(changes.contains(&ConfigChange::WheelStep(fresh.wheel_step())));
-        assert!(changes.contains(&ConfigChange::IconTransparency(fresh.icons().transparency())));
+        assert!(changes.contains(&ConfigChange::IconStyle(fresh.icons().style())));
     }
 }

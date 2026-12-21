@@ -337,8 +337,10 @@ impl TileMetrics {
     }
 }
 
-const MIN_ZOOM: i8 = -2;
-const MAX_ZOOM: i8 = 4;
+/// The smallest grid zoom level.
+pub const ZOOM_MIN: i8 = -2;
+/// The largest grid zoom level.
+pub const ZOOM_MAX: i8 = 4;
 
 /// Derive tile and icon sizes from the configured layout and one zoom level.
 ///
@@ -348,7 +350,7 @@ const MAX_ZOOM: i8 = 4;
 /// is square at nominal cell geometry.
 #[must_use]
 pub fn tile_metrics(layout: BrowserLayout, zoom: i8) -> TileMetrics {
-    let level = i32::from(zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+    let level = i32::from(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
     let width = bounded(i32::from(layout.tile_width()) + level * 2, 8, 40);
     let height = bounded(i32::from(layout.tile_height()) + level, 3, 20);
     let fit = i32::from(height).saturating_sub(2).max(1);
