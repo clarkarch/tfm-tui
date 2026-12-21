@@ -14,7 +14,6 @@ use crate::fs::virtual_places::trash_files_dir;
 use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
 use crate::panes::layout::PaneSide;
 use crate::shell::grid::GridPaint;
-use crate::shell::layout::ShellLayout;
 use crate::shell::status::{StatusEvent, StatusSummary};
 use crate::shell::view::{FileMessage, FileMessagePaint};
 use opentui::prelude::App;
@@ -140,13 +139,7 @@ impl ShellRuntime {
     /// The file content size in cells for one pane and the current chrome.
     pub(super) fn file_content_size_for(&self, side: PaneSide) -> (u16, u16) {
         let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let shell_layout = self.state.layout();
         // An inside-file-view drawer takes rows from the pane that hosts it.
         let terminal_open = self.state.terminal_open() && self.view.terminal_side() == side;
         shell_layout.pane_content_size(
@@ -387,13 +380,7 @@ impl ShellRuntime {
         self.sync_tab_strip(app);
         let mode = self.active_pane_mut().tabs.browser().preferences().view;
         let viewport = self.state.viewport();
-        let shell_layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let shell_layout = self.state.layout();
         self.sync_file_view(app);
 
         self.sync_top_bar(app);

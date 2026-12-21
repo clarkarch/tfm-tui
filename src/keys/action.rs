@@ -32,6 +32,7 @@ macro_rules! define_actions {
                         | Self::Palette
                         | Self::ToggleTerminal
                         | Self::TogglePreview
+                        | Self::ToggleSidebar
                         | Self::DebugOverlay
                         | Self::Console
                 )
@@ -114,6 +115,7 @@ define_actions! {
     (ToggleHidden, "Show or hide dotfiles.", "view.hidden", "Hidden files", "Show or hide dotfiles.", &["ctrl+h"]),
     (ReloadPlaces, "Reload sidebar places.", "view.reload-places", "Refresh places", "Refresh the places sidebar.", &["ctrl+r"]),
     (TogglePreview, "Show or hide the preview.", "view.preview", "Preview", "Show or hide the preview.", &["f3"]),
+    (ToggleSidebar, "Show or hide the sidebar.", "view.sidebar", "Sidebar", "Show or hide the sidebar.", &["ctrl+b"]),
     (SwitchView, "Switch grid and list view.", "view.switch", "Switch view", "Switch between grid and list.", &["ctrl+g"]),
     (ZoomIn, "Zoom the grid in.", "view.zoom-in", "Zoom in", "Make tiles bigger.", &["ctrl+="]),
     (ZoomOut, "Zoom the grid out.", "view.zoom-out", "Zoom out", "Make tiles smaller.", &["ctrl+-"]),
@@ -152,7 +154,7 @@ mod tests {
     #[test]
     fn every_action_has_a_stable_unique_name() {
         let names: Vec<_> = Action::all().map(Action::command_name).collect();
-        assert_eq!(names.len(), 72);
+        assert_eq!(names.len(), 73);
         for name in &names {
             assert_eq!(names.iter().filter(|candidate| **candidate == *name).count(), 1);
             assert_eq!(Action::from_name(name).map(Action::command_name), Some(*name));
@@ -169,6 +171,19 @@ mod tests {
         assert!(action.is_app_level());
         for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
             assert_eq!(preset.bindings().get(action), ["f9"], "{preset:?} keeps the default");
+        }
+    }
+
+    #[test]
+    fn the_sidebar_action_takes_ctrl_b_and_is_app_level() {
+        let action = Action::ToggleSidebar;
+        assert_eq!(action.command_name(), "view.sidebar");
+        assert_eq!(action.label(), "Sidebar");
+        assert_eq!(action.help(), "Show or hide the sidebar.");
+        assert_eq!(action.default_bindings(), ["ctrl+b"]);
+        assert!(action.is_app_level());
+        for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
+            assert_eq!(preset.bindings().get(action), ["ctrl+b"], "{preset:?} binds the sidebar");
         }
     }
 

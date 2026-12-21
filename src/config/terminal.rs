@@ -13,6 +13,7 @@ pub const TERMINAL_SCROLLBACK_MB_RANGE: (u16, u16) = (1, 64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each flag is an independent terminal behavior")]
 pub struct TerminalSettings {
+    enabled: bool,
     height: u16,
     inside_file_view: bool,
     scrollback_mb: u16,
@@ -26,6 +27,7 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             height: TERMINAL_HEIGHT_DEFAULT,
             inside_file_view: true,
             scrollback_mb: TERMINAL_SCROLLBACK_MB_DEFAULT,
@@ -52,8 +54,10 @@ impl TerminalSettings {
         open_at_home: bool,
         shell: String,
         inside_file_view: bool,
+        enabled: bool,
     ) -> Self {
         Self {
+            enabled,
             height: height.clamp(TERMINAL_HEIGHT_RANGE.0, TERMINAL_HEIGHT_RANGE.1),
             inside_file_view,
             scrollback_mb: scrollback_mb.clamp(TERMINAL_SCROLLBACK_MB_RANGE.0, TERMINAL_SCROLLBACK_MB_RANGE.1),
@@ -63,6 +67,12 @@ impl TerminalSettings {
             open_at_home,
             shell,
         }
+    }
+
+    /// Whether the terminal drawer can open.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// The drawer height in rows.
@@ -125,6 +135,7 @@ impl TerminalSettings {
         use crate::config::writer::ConfigChange;
         let mut next = self.clone();
         match change {
+            ConfigChange::TerminalEnabled(enabled) => next.enabled = *enabled,
             ConfigChange::TerminalHeight(value) => {
                 next.height = (*value).clamp(TERMINAL_HEIGHT_RANGE.0, TERMINAL_HEIGHT_RANGE.1);
             }
@@ -150,6 +161,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let settings = TerminalSettings::default();
+        assert!(settings.enabled(), "the drawer starts enabled");
         assert_eq!(settings.height(), TERMINAL_HEIGHT_DEFAULT);
         assert_eq!(settings.height(), 12);
         assert!(settings.inside_file_view(), "the drawer starts inside the file view");
@@ -163,7 +175,7 @@ mod tests {
 
     #[test]
     fn the_numbers_clamp_into_range() {
-        let settings = TerminalSettings::new(1, 999, true, true, true, false, String::new(), false);
+        let settings = TerminalSettings::new(1, 999, true, true, true, false, String::new(), false, true);
         assert_eq!(settings.height(), TERMINAL_HEIGHT_RANGE.0);
         assert_eq!(settings.scrollback_mb(), TERMINAL_SCROLLBACK_MB_RANGE.1);
     }

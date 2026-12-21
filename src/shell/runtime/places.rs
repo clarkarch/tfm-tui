@@ -7,7 +7,6 @@
 
 use super::{RuntimeEvent, ShellRuntime};
 use crate::places::{self, DeviceProbe, PlacesEnvironment, PlacesState};
-use crate::shell::layout::ShellLayout;
 use crate::shell::sidebar::SidebarPaint;
 use crate::shell::state::{FocusTarget, ShellEvent, WorkspaceRegion};
 use crate::shell::surfaces;
@@ -56,13 +55,7 @@ impl ShellRuntime {
     /// One page of place rows, from the real sidebar viewport.
     pub(super) fn sidebar_page_size(&self) -> usize {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let layout = self.state.layout();
         let (_, height) = layout.sidebar_content_size(
             viewport,
             self.state.terminal_space(),
@@ -174,13 +167,7 @@ impl ShellRuntime {
     /// Sync the sidebar rows, chrome, and cursor scroll with the places state.
     pub(super) fn sync_sidebar(&mut self, app: &App) {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let layout = self.state.layout();
         let area = layout.sidebar_content_size(
             viewport,
             self.state.terminal_space(),

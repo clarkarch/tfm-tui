@@ -55,7 +55,7 @@ pub(super) const ENABLED_SPEC: SettingSpec = SettingSpec {
     section: "preview",
     toml_key: "preview-enabled",
     kind: SettingKind::Boolean,
-    label: "Preview on by default",
+    label: "Preview",
     category: SettingsCategory::Preview,
     default_text: "false",
     help: "Start with the preview pane open. F3 toggles it any time.",

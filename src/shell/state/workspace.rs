@@ -64,6 +64,19 @@ pub(super) enum Layer {
 }
 
 impl ShellState {
+    /// The one running shell layout, built from live region state.
+    #[must_use]
+    pub(crate) fn layout(&self) -> ShellLayout {
+        ShellLayout::calculate(
+            self.viewport,
+            self.sidebar.enabled(),
+            self.sidebar.width(),
+            self.preview_open,
+            self.preview_width,
+            self.terminal.height(),
+        )
+    }
+
     /// Whether the terminal drawer is visible.
     #[must_use]
     pub(crate) fn terminal_open(&self) -> bool {
@@ -146,13 +159,7 @@ impl ShellState {
         let ShellMode::Workspace { focus, terminal } = self.mode else {
             return Vec::new();
         };
-        let layout = ShellLayout::calculate(
-            self.viewport,
-            self.sidebar_width(),
-            self.preview_open,
-            self.preview_width,
-            self.terminal.height(),
-        );
+        let layout = self.layout();
         let order = focus_order(layout, stops);
         let current = order.iter().position(|stop| stop.is_at(focus, stops.active()));
         let next = match current {
@@ -194,13 +201,7 @@ impl ShellState {
     }
 
     pub(super) fn focus_region(&mut self, region: WorkspaceRegion) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(
-            self.viewport,
-            self.sidebar_width(),
-            self.preview_open,
-            self.preview_width,
-            self.terminal.height(),
-        );
+        let layout = self.layout();
         if !region_is_visible(region, layout) {
             return Vec::new();
         }
@@ -271,6 +272,17 @@ impl ShellState {
         effects
     }
 
+    /// Flip the master sidebar toggle from a key action, without saving.
+    pub(super) fn toggle_sidebar(&mut self) -> Vec<ShellEffect> {
+        let enabled = !self.sidebar.enabled();
+        self.apply_sidebar_change(&crate::config::writer::ConfigChange::SidebarEnabled(enabled));
+        let mut effects = vec![ShellEffect::Layout];
+        if !enabled {
+            effects.extend(self.repair_hidden_regions());
+        }
+        effects
+    }
+
     pub(super) fn toggle_preview(&mut self) -> Vec<ShellEffect> {
         self.preview_open = !self.preview_open;
         let mut effects = self.close_toolbar();
@@ -287,6 +299,10 @@ impl ShellState {
 
     pub(super) fn toggle_terminal(&mut self) -> Vec<ShellEffect> {
         let mut effects = self.close_toolbar();
+        if !self.terminal.enabled() {
+            effects.extend(self.close_terminal());
+            return effects;
+        }
         match self.mode {
             ShellMode::Workspace { focus, terminal: TerminalDrawer::Closed } => {
                 self.mode = ShellMode::Terminal { return_to: focus };
@@ -410,13 +426,7 @@ impl ShellState {
         }
         self.viewport = viewport;
 
-        let layout = ShellLayout::calculate(
-            viewport,
-            self.sidebar_width(),
-            self.preview_open,
-            self.preview_width,
-            self.terminal.height(),
-        );
+        let layout = self.layout();
         let mut effects = vec![ShellEffect::Layout];
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {
@@ -468,14 +478,8 @@ impl ShellState {
 
     /// Move a focused hidden workspace back to Files and repair every suspended
     /// restore target. Returns the focus effect for a reset visible focus.
-    fn repair_hidden_regions(&mut self) -> Vec<ShellEffect> {
-        let layout = ShellLayout::calculate(
-            self.viewport,
-            self.sidebar_width(),
-            self.preview_open,
-            self.preview_width,
-            self.terminal.height(),
-        );
+    pub(super) fn repair_hidden_regions(&mut self) -> Vec<ShellEffect> {
+        let layout = self.layout();
         let mut effects = Vec::new();
         match &mut self.mode {
             ShellMode::Workspace { focus, terminal } => {

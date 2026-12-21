@@ -6058,6 +6058,38 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_master_toggle_closes_the_drawer_and_reuses_the_shell() {
+        use crate::config::writer::ConfigChange;
+
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        app.press("f4");
+        assert!(runtime.borrow().state.terminal_open());
+        assert!(runtime.borrow().terminal.is_running(), "f4 starts a shell");
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalEnabled(false));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        assert!(!runtime.borrow().state.terminal_open(), "disabling closes the drawer");
+        assert!(runtime.borrow().terminal.is_running(), "the shell survives the disable");
+
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::ToggleTerminal));
+        app.advance(Duration::ZERO);
+        assert!(!runtime.borrow().state.terminal_open(), "the open action is a no-op while off");
+
+        let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalEnabled(true));
+        for effect in effects {
+            runtime.borrow_mut().apply_effect(&app, effect);
+        }
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::ToggleTerminal));
+        app.advance(Duration::ZERO);
+        assert!(runtime.borrow().state.terminal_open(), "re-enabling lets it open");
+        assert!(runtime.borrow().terminal.is_running(), "the live shell is reused");
+    }
+
+    #[test]
     fn the_terminal_cues_only_while_open_and_a_running_shell_takes_the_drop() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();

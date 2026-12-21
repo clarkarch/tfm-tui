@@ -810,6 +810,7 @@ mod tests {
         view.apply_layout(
             crate::shell::layout::ShellLayout::calculate(
                 viewport,
+                true,
                 24,
                 true,
                 preview_width,

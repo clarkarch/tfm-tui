@@ -13,6 +13,7 @@ impl SettingsModel {
     ) -> Option<SettingsAdjustment> {
         let visibility = context.sidebar().visibility();
         let (current, change): (bool, fn(bool) -> ConfigChange) = match id {
+            SettingsRowId::SidebarEnabled => (context.sidebar().enabled(), ConfigChange::SidebarEnabled),
             SettingsRowId::SidebarTitle => {
                 let choices = [
                     crate::config::sidebar::SidebarTitle::Tfm,

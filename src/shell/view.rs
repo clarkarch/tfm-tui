@@ -809,6 +809,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -859,6 +860,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -883,6 +885,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -914,6 +917,7 @@ mod tests {
     fn layout_for(height: u16) -> ShellLayout {
         ShellLayout::calculate(
             ShellViewport { width: 80, height },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -932,6 +936,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1103,6 +1108,7 @@ mod tests {
         view.apply_layout(
             ShellLayout::calculate(
                 ShellViewport { width: 80, height: 24 },
+                true,
                 12,
                 false,
                 crate::config::PREVIEW_WIDTH_DEFAULT,

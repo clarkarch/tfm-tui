@@ -46,6 +46,8 @@ pub enum ConfigChange {
     BrowserLayout(crate::browser::geometry::LayoutChange),
     /// Change one live browsing preference.
     BrowserPreference(crate::browser::BrowserPreferenceChange),
+    /// Change whether the places sidebar is shown.
+    SidebarEnabled(bool),
     /// Change the places sidebar width.
     SidebarWidth(u16),
     /// Change whether sidebar groups are named instead of divided.
@@ -102,6 +104,8 @@ pub enum ConfigChange {
     PreviewTreeConnectorColor(bool),
     /// Change whether folder preview entries show their icon.
     PreviewFolderIcons(bool),
+    /// Change whether the terminal drawer can open.
+    TerminalEnabled(bool),
     /// Change the terminal drawer height.
     TerminalHeight(u16),
     /// Change whether the drawer sits inside the file view.
@@ -229,6 +233,7 @@ impl ConfigChange {
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
             Self::BrowserLayout(change) => ConfigKey::FileView(layout_key(*change)),
             Self::BrowserPreference(change) => ConfigKey::FileView(preference_key(*change)),
+            Self::SidebarEnabled(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::Enabled),
             Self::SidebarWidth(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::Width),
             Self::SidebarSectionTitles(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::SectionTitles),
             Self::SidebarFolderIcons(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::FolderIcons),
@@ -260,6 +265,7 @@ impl ConfigChange {
                 ConfigKey::Preview(crate::config::schema::PreviewKey::TreeConnectorColor)
             }
             Self::PreviewFolderIcons(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::FolderIcons),
+            Self::TerminalEnabled(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::Enabled),
             Self::TerminalHeight(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::Height),
             Self::TerminalInsideFileView(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::InsideFileView),
             Self::TerminalScrollbackMb(_) => ConfigKey::Terminal(crate::config::schema::TerminalKey::ScrollbackMb),
@@ -366,6 +372,7 @@ impl ConfigChange {
             | Self::Binding { .. }
             | Self::BrowserLayout(_)
             | Self::BrowserPreference(_)
+            | Self::SidebarEnabled(_)
             | Self::SidebarWidth(_)
             | Self::SidebarSectionTitles(_)
             | Self::SidebarFolderIcons(_)
@@ -423,6 +430,7 @@ impl ConfigChange {
             | Self::NotificationDurationMs(_)
             | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
+            | Self::TerminalEnabled(_)
             | Self::TerminalHeight(_)
             | Self::TerminalInsideFileView(_)
             | Self::TerminalScrollbackMb(_)
@@ -434,6 +442,7 @@ impl ConfigChange {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive value map keeps every config change in one place")]
     pub(super) fn toml_value(&self) -> Value {
         if let Some(text) = self.status_string() {
             return Value::String(text.to_owned());
@@ -458,6 +467,7 @@ impl ConfigChange {
             | Self::PreviewFolderSummary(enabled)
             | Self::PreviewTreeConnectorColor(enabled)
             | Self::PreviewFolderIcons(enabled)
+            | Self::SidebarEnabled(enabled)
             | Self::SidebarSectionTitles(enabled)
             | Self::SidebarFolderIcons(enabled)
             | Self::SidebarShowRecent(enabled)
@@ -491,6 +501,7 @@ impl ConfigChange {
             | Self::Thumbnails(enabled)
             | Self::NotificationShowIcons(enabled)
             | Self::NotificationAnimation(enabled)
+            | Self::TerminalEnabled(enabled)
             | Self::TerminalInsideFileView(enabled)
             | Self::TerminalThemeSync(enabled)
             | Self::TerminalKeepOpenOnExit(enabled)

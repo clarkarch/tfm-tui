@@ -175,7 +175,8 @@ impl ShellRuntime {
             }
             ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarTitlePosition(_)
-            | ConfigChange::SidebarFolderIcons(_) => {
+            | ConfigChange::SidebarFolderIcons(_)
+            | ConfigChange::SidebarEnabled(_) => {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
@@ -214,7 +215,8 @@ impl ShellRuntime {
                 self.terminal.sync_theme(&resolved, self.state.transparent_bg());
                 self.sync_menu();
             }
-            ConfigChange::TerminalScrollbackMb(_)
+            ConfigChange::TerminalEnabled(_)
+            | ConfigChange::TerminalScrollbackMb(_)
             | ConfigChange::TerminalKeepOpenOnExit(_)
             | ConfigChange::TerminalPasteOnDrop(_)
             | ConfigChange::TerminalOpenAtHome(_)

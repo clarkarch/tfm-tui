@@ -488,6 +488,7 @@ mod tests {
             false,
             String::new(),
             true,
+            true,
         ));
         assert!(!terminal.theme_sync);
         assert!(!terminal.paste_paths(&[PathBuf::from("/t/a")]), "paste on drop is off");
@@ -501,6 +502,7 @@ mod tests {
             true,
             false,
             "/bin/fish".to_owned(),
+            true,
             true,
         ));
         assert_eq!(recorded.borrow().program.as_deref(), Some("/bin/fish"));
@@ -528,6 +530,7 @@ mod tests {
             true,
             false,
             String::new(),
+            true,
             true,
         ));
         terminal.sync_theme(&theme, TransparentBg::Off);

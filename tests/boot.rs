@@ -25,6 +25,7 @@ fn shell_with_broken_terminal(app: &TestApp, tree: &TempTree) -> tfm::shell::She
             false,
             "/nonexistent/tfm-test-shell".to_owned(),
             true,
+            true,
         ),
         ..Config::default()
     };

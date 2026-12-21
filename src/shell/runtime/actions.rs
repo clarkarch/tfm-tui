@@ -208,6 +208,7 @@ impl ShellRuntime {
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
             Action::RunInTerminal => self.run_in_terminal(cx),
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
+            Action::ToggleSidebar => self.apply_state_event(cx, ShellEvent::ToggleSidebar),
             Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
             Action::Console => {
                 // The opentui console owns its visibility and focus; a copy in
@@ -378,6 +379,9 @@ impl ShellRuntime {
     /// The path is absolute, so a reused shell does not need to start in the
     /// item's parent. Only a drawer with no live shell is closed and reopened.
     pub(super) fn open_terminal(&mut self, cx: &mut Cx<'_>, intent: TerminalIntent<'_>) {
+        if !self.state.terminal().enabled() {
+            return;
+        }
         if self.state.terminal_open() && self.terminal.is_open() {
             self.apply_state_event(cx, ShellEvent::FocusTerminal);
         } else {

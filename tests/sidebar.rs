@@ -506,7 +506,7 @@ fn the_settings_bookmarks_toggle_applies_live_and_saves() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.press("down");
     }
     app.press("right");
@@ -706,7 +706,7 @@ fn the_title_position_changes_live_from_settings() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press("down");
     }
     app.press("right");

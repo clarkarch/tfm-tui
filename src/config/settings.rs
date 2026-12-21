@@ -513,6 +513,7 @@ impl SettingsModel {
             | SettingsRowId::Gap
             | SettingsRowId::IconSize
             | SettingsRowId::ListRowHeight
+            | SettingsRowId::SidebarEnabled
             | SettingsRowId::SidebarWidth
             | SettingsRowId::SidebarTitle
             | SettingsRowId::SectionTitles
@@ -917,7 +918,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 181);
+        assert_eq!(rows.len(), 184);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -972,7 +973,7 @@ mod tests {
         assert_eq!(rows[rows.len() - 1].id, SettingsRowId::ResetDefaults);
 
         let keys = model().rows("", &context(UiStyle::Solid), Some(SettingsCategory::Keys));
-        assert_eq!(keys.len(), 73);
+        assert_eq!(keys.len(), 74);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 
@@ -1465,6 +1466,7 @@ mod tests {
                 crate::config::TitlePosition::Left,
                 crate::places::SectionVisibility::default(),
                 true,
+                true,
             ),
             ..inputs()
         });
@@ -1541,7 +1543,14 @@ mod tests {
             .expect("the folder icons flag should adjust");
         assert_eq!(adjustment.change, ConfigChange::SidebarFolderIcons(false));
 
+        let adjustment = model
+            .adjust(SettingsRowId::SidebarEnabled, SettingDirection::Next, &context)
+            .expect("the sidebar master toggle should adjust");
+        assert_eq!(adjustment.change, ConfigChange::SidebarEnabled(false));
+
         let rows = model.rows("", &context, Some(super::SettingsCategory::Sidebar));
+        let enabled = rows.iter().find(|row| row.id == SettingsRowId::SidebarEnabled).expect("the row exists");
+        assert_eq!(enabled.value, "On");
         let titles = rows.iter().find(|row| row.id == SettingsRowId::SectionTitles).expect("the row exists");
         assert_eq!(titles.value, "Off");
         let devices = rows.iter().find(|row| row.id == SettingsRowId::ShowDevices).expect("the row exists");
@@ -1569,7 +1578,12 @@ mod tests {
         let model = model();
         let context = context(UiStyle::Solid);
         let rows = model.rows("", &context, Some(super::SettingsCategory::Terminal));
-        assert_eq!(rows.len(), 7, "the shell row is TOML-only");
+        assert_eq!(rows.len(), 8, "the shell row is TOML-only");
+
+        let enabled = model
+            .adjust(SettingsRowId::Terminal(TerminalKey::Enabled), SettingDirection::Next, &context)
+            .expect("the enabled row adjusts");
+        assert_eq!(enabled.change, ConfigChange::TerminalEnabled(false));
 
         let height = model
             .adjust(SettingsRowId::Terminal(TerminalKey::Height), SettingDirection::Next, &context)
@@ -1609,7 +1623,7 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 6);
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 7);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);

@@ -85,6 +85,7 @@ dual-pane = false                          # Show two file panes side by side.
 
 [sidebar]
 # Places sidebar settings.
+enabled = true                             # Show the places sidebar.
 sidebar-width = 24                         # Places sidebar width in cells, from 12 to 48.
 section-titles = false                     # Name each sidebar group instead of using dividers.
 title = "tfm"                              # Show the tfm wordmark, the Files wordmark, or nothing above the sidebar.
@@ -115,6 +116,7 @@ folder-icons = true                        # Show an icon beside each folder pre
 
 [terminal]
 # Embedded terminal settings.
+enabled = true                             # Allow the terminal drawer to open.
 height = 12                                # Drawer height in rows, from 4 to 30.
 inside-file-view = true                    # Place the drawer inside the file area instead of below the workspace.
 scrollback-mb = 10                         # Scrollback size in MiB, from 1 to 64.
@@ -212,6 +214,7 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "view.hidden" = ["ctrl+h"]               # Show or hide dotfiles.
 # "view.reload-places" = ["ctrl+r"]        # Refresh the places sidebar.
 # "view.preview" = ["f3"]                  # Show or hide the preview.
+# "view.sidebar" = ["ctrl+b"]              # Show or hide the sidebar.
 # "view.switch" = ["ctrl+g"]               # Switch between grid and list.
 # "view.zoom-in" = ["ctrl+="]              # Make tiles bigger.
 # "view.zoom-out" = ["ctrl+-"]             # Make tiles smaller.

@@ -21,6 +21,7 @@ use toml::Value;
 
 mod behavior;
 mod browser;
+mod sidebar;
 
 use behavior::BehaviorLoading;
 
@@ -428,7 +429,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
     let mut ui = UiLoading::default();
-    let mut sidebar = SidebarLoading::default();
+    let mut sidebar = sidebar::SidebarLoading::default();
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
     let mut preview = PreviewLoading::default();
@@ -459,7 +460,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
     apply_ui(&buckets.ui, &mut ui, &mut warnings);
-    apply_sidebar(&buckets.sidebar, &mut sidebar, &mut warnings);
+    sidebar::apply(&buckets.sidebar, &mut sidebar, &mut warnings);
     browser::apply(&buckets.file_view, &mut browser, &mut warnings);
     behavior::apply(&buckets.behavior, &mut behavior, &mut warnings);
     apply_preview(&buckets.preview, &mut preview, &mut warnings);
@@ -513,6 +514,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                     crate::places::GroupVisibility::from_bool(sidebar.show_devices.unwrap_or(true)),
                 ),
                 sidebar.folder_icons.unwrap_or(true),
+                sidebar.enabled.unwrap_or(true),
             ),
             icons: IconSettings::new(
                 ui.icon_style.unwrap_or_default(),
@@ -569,6 +571,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 terminal.open_at_home.unwrap_or(false),
                 terminal.shell.unwrap_or_default(),
                 terminal.inside_file_view.unwrap_or(true),
+                terminal.enabled.unwrap_or(true),
             ),
             status_bar: super::status_bar::StatusBarSettings::new(
                 status_bar.enabled.unwrap_or(true),
@@ -680,6 +683,7 @@ struct PreviewLoading {
 /// The embedded-terminal settings still being loaded from `[terminal]`.
 #[derive(Default)]
 struct TerminalLoading {
+    enabled: Option<bool>,
     height: Option<u16>,
     inside_file_view: Option<bool>,
     scrollback_mb: Option<u16>,
@@ -861,59 +865,6 @@ fn apply_ui(entries: &[(ConfigKey, String, Value)], ui: &mut UiLoading, warnings
     }
 }
 
-/// The sidebar settings still being loaded from `[sidebar]`.
-#[derive(Default)]
-struct SidebarLoading {
-    width: Option<u16>,
-    title: Option<super::sidebar::SidebarTitle>,
-    section_titles: Option<bool>,
-    title_position: Option<super::sidebar::TitlePosition>,
-    show_recent: Option<bool>,
-    show_starred: Option<bool>,
-    show_trash: Option<bool>,
-    show_user_dirs: Option<bool>,
-    show_bookmarks: Option<bool>,
-    show_devices: Option<bool>,
-    folder_icons: Option<bool>,
-}
-
-fn apply_sidebar(
-    entries: &[(ConfigKey, String, Value)],
-    sidebar: &mut SidebarLoading,
-    warnings: &mut Vec<ConfigWarning>,
-) {
-    for (config_key, setting, value) in entries {
-        let setting = setting.clone();
-        match validate(*config_key, value) {
-            Ok(SettingValue::Integer(number)) => {
-                if let Ok(size) = u16::try_from(number) {
-                    sidebar.width = Some(size);
-                }
-            }
-            Ok(SettingValue::TitlePosition(parsed)) => sidebar.title_position = Some(parsed),
-            Ok(SettingValue::SidebarTitle(parsed)) => sidebar.title = Some(parsed),
-            Ok(SettingValue::FolderIcons(enabled)) => sidebar.folder_icons = Some(enabled),
-            Ok(SettingValue::Boolean(enabled)) => match config_key {
-                ConfigKey::Sidebar(super::schema::SidebarKey::SectionTitles) => sidebar.section_titles = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowRecent) => sidebar.show_recent = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowStarred) => sidebar.show_starred = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowTrash) => sidebar.show_trash = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowUserDirs) => sidebar.show_user_dirs = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowBookmarks) => sidebar.show_bookmarks = Some(enabled),
-                ConfigKey::Sidebar(super::schema::SidebarKey::ShowDevices) => sidebar.show_devices = Some(enabled),
-                _ => {}
-            },
-            Ok(_) => {}
-            Err(error) => warnings.push(ConfigWarning::InvalidValue {
-                setting,
-                value: display_value(value),
-                expected: error.expected.to_owned(),
-                fallback: fallback_for(*config_key, &error),
-            }),
-        }
-    }
-}
-
 fn apply_preview(
     entries: &[(ConfigKey, String, Value)],
     preview: &mut PreviewLoading,
@@ -975,6 +926,7 @@ fn apply_terminal(
                 }
             }
             Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Terminal(super::schema::TerminalKey::Enabled) => terminal.enabled = Some(enabled),
                 ConfigKey::Terminal(super::schema::TerminalKey::InsideFileView) => {
                     terminal.inside_file_view = Some(enabled);
                 }

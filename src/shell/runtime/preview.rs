@@ -526,13 +526,7 @@ impl ShellRuntime {
     /// The preview body size in cells.
     fn preview_body_size(&self) -> (u16, u16) {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let layout = self.state.layout();
         layout.preview_content_size(
             viewport,
             self.state.terminal_space(),

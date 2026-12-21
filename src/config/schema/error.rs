@@ -54,6 +54,10 @@ impl ValidationError {
         Self { expected: "an integer from 4 to 30", fallback: "12" }
     }
 
+    pub(super) fn terminal_enabled() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     pub(super) fn terminal_inside_file_view() -> Self {
         Self { expected: "true or false", fallback: "true" }
     }
@@ -168,6 +172,10 @@ impl ValidationError {
 
     pub(super) fn dual_pane() -> Self {
         Self { expected: "true or false", fallback: "false" }
+    }
+
+    pub(super) fn sidebar_enabled() -> Self {
+        Self { expected: "true or false", fallback: "true" }
     }
 
     pub(super) fn sidebar_width() -> Self {

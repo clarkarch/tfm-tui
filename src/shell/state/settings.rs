@@ -79,12 +79,6 @@ impl ShellState {
         &self.terminal
     }
 
-    /// The places sidebar width in cells.
-    #[must_use]
-    pub(crate) const fn sidebar_width(&self) -> u16 {
-        self.sidebar.width()
-    }
-
     /// The double-click window in milliseconds.
     #[must_use]
     pub(crate) const fn double_click_ms(&self) -> u16 {
@@ -211,6 +205,7 @@ impl ShellState {
             ConfigChange::DebugOverlay(_) | ConfigChange::DebugOverlayCorner(_) => self.overlay.apply(&change),
             _ => None,
         };
+        let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
         match &change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
             ConfigChange::TransparentBg(mode) => self.transparent_bg = *mode,
@@ -220,7 +215,8 @@ impl ShellState {
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
             ConfigChange::IconMode(mode) => self.icons = self.icons.with_mode(*mode),
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
-            ConfigChange::SidebarWidth(_)
+            ConfigChange::SidebarEnabled(_)
+            | ConfigChange::SidebarWidth(_)
             | ConfigChange::SidebarTitle(_)
             | ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarFolderIcons(_)
@@ -247,6 +243,12 @@ impl ShellState {
             ConfigChange::PreviewTreeStyle(style) => self.preview_tree_style = *style,
             ConfigChange::PreviewTreeConnectorColor(enabled) => self.preview_tree_connector_color = *enabled,
             ConfigChange::PreviewFolderIcons(enabled) => self.preview_folder_icons = *enabled,
+            ConfigChange::TerminalEnabled(enabled) => {
+                self.terminal = self.terminal.apply(&change);
+                if !*enabled {
+                    effects.extend(self.close_terminal());
+                }
+            }
             ConfigChange::TerminalHeight(_)
             | ConfigChange::TerminalInsideFileView(_)
             | ConfigChange::TerminalScrollbackMb(_)
@@ -382,16 +384,21 @@ impl ShellState {
             | ConfigChange::DebugOverlayCorner(_)
             | ConfigChange::BrowserPreference(_) => {}
         }
-        let mut effects: Vec<ShellEffect> = overlay.into_iter().collect();
-        // A preview width or visibility change moves geometry just like the
+        // A preview, sidebar, or terminal change moves geometry just like its
         // keyboard toggle. A disable also repairs any focus the hide strands.
         // The terminal and sidebar changes are laid out by the runtime, which
         // applies their widgets (and reparents the drawer) in one place.
-        if matches!(&change, ConfigChange::PreviewWidth(_) | ConfigChange::PreviewEnabled(_)) {
+        if matches!(
+            &change,
+            ConfigChange::PreviewWidth(_)
+                | ConfigChange::PreviewEnabled(_)
+                | ConfigChange::SidebarEnabled(_)
+                | ConfigChange::TerminalEnabled(_)
+        ) {
             effects.push(ShellEffect::Layout);
         }
-        if matches!(&change, ConfigChange::PreviewEnabled(false)) {
-            effects.extend(self.repair_hidden_preview_focus());
+        if matches!(&change, ConfigChange::PreviewEnabled(false) | ConfigChange::SidebarEnabled(false)) {
+            effects.extend(self.repair_hidden_regions());
         }
         let ShellMode::Menu { settings, .. } = &self.mode else {
             effects.push(ShellEffect::ConfigChanged(change));
@@ -403,133 +410,8 @@ impl ShellState {
     }
 
     /// Apply one validated `[sidebar]` change to the running snapshot.
-    #[allow(clippy::too_many_lines, reason = "one constructor call per sidebar field")]
     pub(super) fn apply_sidebar_change(&mut self, change: &ConfigChange) {
-        match change {
-            ConfigChange::SidebarWidth(width) => {
-                self.sidebar = crate::config::SidebarSettings::new(
-                    *width,
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    self.sidebar.visibility(),
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarTitle(title) => {
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    *title,
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    self.sidebar.visibility(),
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarSectionTitles(enabled) => {
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    *enabled,
-                    self.sidebar.title_position(),
-                    self.sidebar.visibility(),
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarFolderIcons(enabled) => {
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    self.sidebar.visibility(),
-                    *enabled,
-                );
-            }
-            ConfigChange::SidebarTitlePosition(position) => {
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    *position,
-                    self.sidebar.visibility(),
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowRecent(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_recent(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowStarred(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_starred(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowTrash(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_trash(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowUserDirs(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_user_dirs(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowBookmarks(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_bookmarks(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            ConfigChange::SidebarShowDevices(enabled) => {
-                let visibility =
-                    self.sidebar.visibility().with_devices(crate::places::GroupVisibility::from_bool(*enabled));
-                self.sidebar = crate::config::SidebarSettings::new(
-                    self.sidebar.width(),
-                    self.sidebar.title(),
-                    self.sidebar.section_titles(),
-                    self.sidebar.title_position(),
-                    visibility,
-                    self.sidebar.folder_icons(),
-                );
-            }
-            _ => {}
-        }
+        self.sidebar = self.sidebar.apply(change);
         if matches!(&change, ConfigChange::SidebarWidth(_)) {
             self.repair_hidden_restore_targets();
         }

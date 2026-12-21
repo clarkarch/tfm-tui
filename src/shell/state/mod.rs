@@ -264,6 +264,8 @@ pub(crate) enum ShellEvent {
     CloseTerminal,
     /// Show or hide the preview pane.
     TogglePreview,
+    /// Show or hide the places sidebar.
+    ToggleSidebar,
     /// Show or hide the native debug overlay.
     ToggleDebugOverlay,
     /// Apply a new terminal size.
@@ -611,6 +613,7 @@ impl ShellState {
             ShellEvent::ToggleTerminal => self.toggle_terminal(),
             ShellEvent::CloseTerminal => self.close_terminal(),
             ShellEvent::TogglePreview => self.toggle_preview(),
+            ShellEvent::ToggleSidebar => self.toggle_sidebar(),
             ShellEvent::ToggleDebugOverlay => self.toggle_debug_overlay(),
             ShellEvent::ViewportResized { width, height } => self.resize(width, height),
             ShellEvent::NoticeChanged(notice) => {
@@ -1116,6 +1119,55 @@ mod tests {
         assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
         assert!(effects.contains(&ShellEffect::Layout));
         assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files))));
+    }
+
+    #[test]
+    fn a_live_reload_that_disables_a_focused_sidebar_moves_focus_to_files() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Sidebar));
+        let effects = state.apply_config_change(ConfigChange::SidebarEnabled(false));
+        assert!(!state.sidebar().enabled());
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(effects.contains(&ShellEffect::Focus(FocusTarget::Workspace(WorkspaceRegion::Files))));
+    }
+
+    #[test]
+    fn the_sidebar_key_toggles_live_without_a_config_write() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar));
+        let effects = state.transition(ShellEvent::ToggleSidebar);
+        assert!(!state.sidebar().enabled(), "the key flips the same flag the Settings row edits");
+        assert_eq!(state.focus_target(), FocusTarget::Workspace(WorkspaceRegion::Files));
+        assert!(effects.contains(&ShellEffect::Layout));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::ConfigChanged(_) | ShellEffect::SettingChanged { .. })),
+            "a key action applies live only: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn the_terminal_master_toggle_closes_an_open_drawer_and_blocks_reopening() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::ToggleTerminal);
+        assert!(state.terminal_open());
+
+        let effects = state.apply_config_change(ConfigChange::TerminalEnabled(false));
+        assert!(!state.terminal().enabled());
+        assert!(!state.terminal_open(), "disabling closes the drawer");
+        assert!(effects.contains(&ShellEffect::TerminalVisibility(false)));
+
+        let effects = state.transition(ShellEvent::ToggleTerminal);
+        assert!(!state.terminal_open(), "the open action is a no-op while disabled");
+        assert!(!effects.contains(&ShellEffect::TerminalVisibility(true)));
+
+        let effects = state.apply_config_change(ConfigChange::TerminalEnabled(true));
+        assert!(effects.contains(&ShellEffect::Layout));
+        state.transition(ShellEvent::ToggleTerminal);
+        assert!(state.terminal_open(), "re-enabling lets the drawer open again");
     }
 
     #[test]

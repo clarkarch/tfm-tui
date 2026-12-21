@@ -17,7 +17,6 @@
 use super::ShellRuntime;
 use crate::browser::{Event as BrowserEvent, SortMode};
 use crate::fs::location::Location;
-use crate::shell::layout::ShellLayout;
 use crate::shell::state::{ShellEvent, ToolbarMode, WorkspaceRegion};
 use crate::shell::top_bar::{NavButton, TopBarClick, TopBarHover, TopBarModel, TopBarPaint};
 use crate::sys;
@@ -106,13 +105,7 @@ impl ShellRuntime {
     /// Sync the top bar from the live browser, history, and shell state.
     pub(super) fn sync_top_bar(&mut self, app: &App) {
         let viewport = self.state.viewport();
-        let layout = ShellLayout::calculate(
-            viewport,
-            self.state.sidebar_width(),
-            self.state.preview_open(),
-            self.state.preview_width(),
-            self.state.terminal().height(),
-        );
+        let layout = self.state.layout();
         let resolved = self.published_theme;
         let resting_base = self.resting_icon_base(resolved.surface_base.bumped());
         let home = self.places_environment.as_ref().map(|env| env.home().to_path_buf());

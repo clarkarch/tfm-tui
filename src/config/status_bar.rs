@@ -466,6 +466,7 @@ impl StatusBarSettings {
             | ConfigChange::Binding { .. }
             | ConfigChange::BrowserLayout(_)
             | ConfigChange::BrowserPreference(_)
+            | ConfigChange::SidebarEnabled(_)
             | ConfigChange::SidebarWidth(_)
             | ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarFolderIcons(_)
@@ -520,6 +521,7 @@ impl StatusBarSettings {
             | ConfigChange::NotificationBarStyle(_)
             | ConfigChange::NotificationShowIcons(_)
             | ConfigChange::NotificationAnimation(_)
+            | ConfigChange::TerminalEnabled(_)
             | ConfigChange::TerminalHeight(_)
             | ConfigChange::TerminalInsideFileView(_)
             | ConfigChange::TerminalScrollbackMb(_)

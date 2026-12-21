@@ -36,6 +36,7 @@ pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationErro
         ConfigKey::Terminal(key) => {
             let terminal = super::terminal::TerminalSettings::default();
             match key {
+                TerminalKey::Enabled => terminal.enabled().to_string(),
                 TerminalKey::Height => terminal.height().to_string(),
                 TerminalKey::InsideFileView => terminal.inside_file_view().to_string(),
                 TerminalKey::ScrollbackMb => terminal.scrollback_mb().to_string(),

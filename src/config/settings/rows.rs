@@ -28,6 +28,7 @@ impl SettingsModel {
             }
             ConfigKey::IconMode => SettingsRowId::IconMode,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
+                SidebarKey::Enabled => SettingsRowId::SidebarEnabled,
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
                 SidebarKey::Title => SettingsRowId::SidebarTitle,
                 SidebarKey::SectionTitles => SettingsRowId::SectionTitles,
@@ -167,6 +168,7 @@ impl SettingsModel {
             SettingsRowId::ListRowHeight => format!("{} cells", context.layout().list_row_height()),
             SettingsRowId::Wrap => context.layout().wrap().label().to_owned(),
             SettingsRowId::TruncatePosition => context.layout().truncate().label().to_owned(),
+            SettingsRowId::SidebarEnabled => on_off(context.sidebar().enabled()),
             SettingsRowId::SidebarWidth => format!("{} cells", context.sidebar_width()),
             SettingsRowId::SidebarTitle => context.sidebar().title().label().to_owned(),
             SettingsRowId::SectionTitles => on_off(context.sidebar().section_titles()),
@@ -186,6 +188,7 @@ impl SettingsModel {
                 crate::config::BrowserView::List => format!("{} rows", context.wheel_step()),
             },
             SettingsRowId::Terminal(key) => match key {
+                TerminalKey::Enabled => on_off(context.terminal().enabled()),
                 TerminalKey::Height => format!("{} rows", context.terminal().height()),
                 TerminalKey::InsideFileView => on_off(context.terminal().inside_file_view()),
                 TerminalKey::ScrollbackMb => format!("{} MiB", context.terminal().scrollback_mb()),
@@ -328,6 +331,8 @@ pub(crate) enum SettingsRowId {
     Wrap,
     /// The ellipsis position row.
     TruncatePosition,
+    /// Whether the places sidebar is shown.
+    SidebarEnabled,
     /// The places sidebar width row.
     SidebarWidth,
     /// The sidebar title row.

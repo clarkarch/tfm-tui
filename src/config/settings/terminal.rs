@@ -13,6 +13,7 @@ impl SettingsModel {
     ) -> Option<SettingsAdjustment> {
         let current = context.terminal();
         let change = match key {
+            TerminalKey::Enabled => ConfigChange::TerminalEnabled(!current.enabled()),
             TerminalKey::Height => ConfigChange::TerminalHeight(step_size(
                 current.height(),
                 crate::config::TERMINAL_HEIGHT_RANGE,

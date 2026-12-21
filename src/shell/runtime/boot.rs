@@ -5,10 +5,9 @@
 
 use super::{
     App, AppProxy, Arc, Browser, CaptureGate, ConfigWriter, Engine, GraphicsSupport, GridView, KeyBindings, ListView,
-    Location, MenuView, NotificationApi, OpEventSink, ResolveState, RuntimeEvent, SaveState, ShellEvent, ShellLayout,
-    ShellNotice, ShellNoticeKind, ShellRuntime, ShellStartup, ShellState, ShellView, SidebarView, Target,
-    ThemeController, ThumbnailState, ToastGate, ToastView, TopBarView, effects, icons, input, navigation, places,
-    theme_adapter, topbar,
+    Location, MenuView, NotificationApi, OpEventSink, ResolveState, RuntimeEvent, SaveState, ShellEvent, ShellNotice,
+    ShellNoticeKind, ShellRuntime, ShellStartup, ShellState, ShellView, SidebarView, Target, ThemeController,
+    ThumbnailState, ToastGate, ToastView, TopBarView, effects, icons, input, navigation, places, theme_adapter, topbar,
 };
 use crate::panes::layout::PaneSide;
 
@@ -76,17 +75,7 @@ impl ShellRuntime {
         );
         view.apply_theme(open_theme);
         view.show_sidebar_title(state.sidebar().title());
-        view.apply_layout(
-            ShellLayout::calculate(
-                state.viewport(),
-                state.sidebar_width(),
-                state.preview_open(),
-                state.preview_width(),
-                state.terminal().height(),
-            ),
-            state.viewport(),
-            false,
-        );
+        view.apply_layout(state.layout(), state.viewport(), false);
         let terminal_open = state.terminal_open();
         view.set_terminal_visible(terminal_open);
         let embedded_terminal =

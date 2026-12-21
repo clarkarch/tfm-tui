@@ -108,6 +108,9 @@ impl ShellRuntime {
         }
 
         let sidebar = self.state.sidebar();
+        if sidebar.enabled() != config.sidebar.enabled() {
+            changes.push(ConfigChange::SidebarEnabled(config.sidebar.enabled()));
+        }
         if sidebar.width() != config.sidebar.width() {
             changes.push(ConfigChange::SidebarWidth(config.sidebar.width()));
         }
@@ -167,6 +170,9 @@ impl ShellRuntime {
         }
 
         let terminal = self.state.terminal().clone();
+        if terminal.enabled() != config.terminal.enabled() {
+            changes.push(ConfigChange::TerminalEnabled(config.terminal.enabled()));
+        }
         if terminal.height() != config.terminal.height() {
             changes.push(ConfigChange::TerminalHeight(config.terminal.height()));
         }
@@ -425,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn an_external_terminal_change_reloads_live() {
+    fn an_external_panel_change_reloads_live() {
         let app = TestApp::new(120, 24);
         let tree = super::super::tests::TempTree::new();
         let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
@@ -437,14 +443,18 @@ mod tests {
                 Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
             runtime.start_config_watch(&app);
         }
-        std::fs::write(&path, "[terminal]\nheight = 8\n").expect("the edit writes");
+        std::fs::write(&path, "[terminal]\nheight = 8\nenabled = false\n[sidebar]\nenabled = false\n")
+            .expect("the edit writes");
 
         assert!(
             app.wait_until(Duration::from_secs(5), || {
                 app.advance(Duration::from_millis(200));
-                runtime.borrow().state.terminal().height() == 8
+                let runtime = runtime.borrow();
+                runtime.state.terminal().height() == 8
+                    && !runtime.state.terminal().enabled()
+                    && !runtime.state.sidebar().enabled()
             }),
-            "the external terminal change applies without a restart"
+            "the external panel changes apply without a restart"
         );
     }
 }

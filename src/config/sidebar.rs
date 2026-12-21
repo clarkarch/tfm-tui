@@ -146,6 +146,7 @@ impl fmt::Display for SidebarTitle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each bool is an independent sidebar setting")]
 pub struct SidebarSettings {
+    enabled: bool,
     width: u16,
     title: SidebarTitle,
     section_titles: bool,
@@ -157,6 +158,7 @@ pub struct SidebarSettings {
 impl Default for SidebarSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             width: SIDEBAR_WIDTH_DEFAULT,
             title: SidebarTitle::default(),
             section_titles: false,
@@ -178,8 +180,10 @@ impl SidebarSettings {
         title_position: TitlePosition,
         visibility: SectionVisibility,
         folder_icons: bool,
+        enabled: bool,
     ) -> Self {
         Self {
+            enabled,
             width: width.clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1),
             title,
             section_titles,
@@ -187,6 +191,49 @@ impl SidebarSettings {
             visibility,
             folder_icons,
         }
+    }
+
+    /// Whether the sidebar is shown.
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        self.enabled
+    }
+
+    /// Apply one writer change, keeping every other field.
+    #[must_use]
+    pub fn apply(self, change: &crate::config::writer::ConfigChange) -> Self {
+        use crate::config::writer::ConfigChange;
+        let mut next = self;
+        match change {
+            ConfigChange::SidebarEnabled(enabled) => next.enabled = *enabled,
+            ConfigChange::SidebarWidth(width) => {
+                next.width = (*width).clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1);
+            }
+            ConfigChange::SidebarTitle(title) => next.title = *title,
+            ConfigChange::SidebarSectionTitles(enabled) => next.section_titles = *enabled,
+            ConfigChange::SidebarFolderIcons(enabled) => next.folder_icons = *enabled,
+            ConfigChange::SidebarTitlePosition(position) => next.title_position = *position,
+            ConfigChange::SidebarShowRecent(enabled) => {
+                next.visibility = next.visibility.with_recent(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            ConfigChange::SidebarShowStarred(enabled) => {
+                next.visibility = next.visibility.with_starred(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            ConfigChange::SidebarShowTrash(enabled) => {
+                next.visibility = next.visibility.with_trash(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            ConfigChange::SidebarShowUserDirs(enabled) => {
+                next.visibility = next.visibility.with_user_dirs(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            ConfigChange::SidebarShowBookmarks(enabled) => {
+                next.visibility = next.visibility.with_bookmarks(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            ConfigChange::SidebarShowDevices(enabled) => {
+                next.visibility = next.visibility.with_devices(crate::places::GroupVisibility::from_bool(*enabled));
+            }
+            _ => {}
+        }
+        next
     }
 
     /// The places sidebar width in cells.
@@ -234,6 +281,7 @@ mod tests {
     #[test]
     fn defaults_match_the_feature_spec() {
         let settings = SidebarSettings::default();
+        assert!(settings.enabled(), "the sidebar starts enabled");
         assert_eq!(settings.width(), SIDEBAR_WIDTH_DEFAULT);
         assert_eq!(settings.width(), 24);
         assert_eq!(settings.title(), SidebarTitle::Tfm, "the wordmark is the default title");
@@ -278,11 +326,11 @@ mod tests {
     fn the_width_clamps_into_range() {
         let visibility = SectionVisibility::default();
         assert_eq!(
-            SidebarSettings::new(99, SidebarTitle::Files, false, TitlePosition::Middle, visibility, true).width(),
+            SidebarSettings::new(99, SidebarTitle::Files, false, TitlePosition::Middle, visibility, true, true).width(),
             SIDEBAR_WIDTH_RANGE.1
         );
         assert_eq!(
-            SidebarSettings::new(1, SidebarTitle::None, false, TitlePosition::Middle, visibility, true).width(),
+            SidebarSettings::new(1, SidebarTitle::None, false, TitlePosition::Middle, visibility, true, true).width(),
             SIDEBAR_WIDTH_RANGE.0
         );
     }

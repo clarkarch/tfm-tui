@@ -67,7 +67,8 @@ impl SettingsModel {
                 direction,
                 ConfigChange::SidebarWidth,
             )),
-            SettingsRowId::SidebarTitle
+            SettingsRowId::SidebarEnabled
+            | SettingsRowId::SidebarTitle
             | SettingsRowId::SectionTitles
             | SettingsRowId::SidebarFolderIcons
             | SettingsRowId::TitlePosition

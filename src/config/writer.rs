@@ -957,6 +957,24 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_enable_flags_save_under_their_sections() {
+        let directory = TestDirectory::new("panel-enable");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[sidebar]\n\n[terminal]\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::SidebarEnabled(false)).expect("the sidebar flag should save");
+        writer.save(&ConfigChange::TerminalEnabled(false)).expect("the terminal flag should save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["sidebar"]["enabled"].as_bool(), Some(false));
+        assert_eq!(table["terminal"]["enabled"].as_bool(), Some(false));
+        assert!(contents.contains("# Show the places sidebar."));
+        assert!(contents.contains("# Allow the terminal drawer to open."));
+    }
+
+    #[test]
     fn sidebar_flags_save_under_the_sidebar_section() {
         let directory = TestDirectory::new("sidebar-flags");
         let path = directory.path().join("config.toml");

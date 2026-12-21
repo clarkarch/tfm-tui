@@ -118,10 +118,15 @@ pub(crate) struct ShellLayout {
 }
 
 impl ShellLayout {
-    /// Derive the shell layout for a terminal size and sidebar width.
+    /// Derive the shell layout for a terminal size and sidebar state.
     #[must_use]
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "sidebar_enabled and preview_open are independent region facts"
+    )]
     pub(crate) fn calculate(
         viewport: ShellViewport,
+        sidebar_enabled: bool,
         sidebar_width: u16,
         preview_open: bool,
         preview_width: u16,
@@ -130,7 +135,7 @@ impl ShellLayout {
         let terminal_height = drawer_height(viewport.height, terminal_height);
 
         Self {
-            sidebar: if viewport.width >= SIDEBAR_BREAKPOINT {
+            sidebar: if sidebar_enabled && viewport.width >= SIDEBAR_BREAKPOINT {
                 RegionVisibility::Visible
             } else {
                 RegionVisibility::Hidden
@@ -775,6 +780,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -788,6 +794,7 @@ mod tests {
     fn the_file_area_stays_visible_at_narrow_widths() {
         let layout = ShellLayout::calculate(
             ShellViewport { width: 20, height: 8 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -802,6 +809,7 @@ mod tests {
     fn the_sidebar_appears_at_its_breakpoint() {
         let narrow = ShellLayout::calculate(
             ShellViewport { width: 59, height: 24 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -809,6 +817,7 @@ mod tests {
         );
         let visible = ShellLayout::calculate(
             ShellViewport { width: 60, height: 24 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -820,9 +829,30 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_sidebar_hides_even_on_a_wide_viewport() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(
+            viewport,
+            false,
+            crate::config::SIDEBAR_WIDTH_DEFAULT,
+            false,
+            crate::config::PREVIEW_WIDTH_DEFAULT,
+            crate::config::TERMINAL_HEIGHT_DEFAULT,
+        );
+
+        assert!(!layout.shows_sidebar(), "the enabled flag gates the breakpoint");
+        assert_eq!(
+            layout.file_columns(viewport, false).width(PaneSide::First),
+            viewport.width,
+            "the file area takes the whole width"
+        );
+    }
+
+    #[test]
     fn a_closed_preview_stays_hidden_at_wide_widths() {
         let layout = ShellLayout::calculate(
             ShellViewport { width: 120, height: 24 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -835,6 +865,7 @@ mod tests {
     fn the_preview_appears_at_its_breakpoint() {
         let narrow = ShellLayout::calculate(
             ShellViewport { width: 99, height: 24 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -842,6 +873,7 @@ mod tests {
         );
         let visible = ShellLayout::calculate(
             ShellViewport { width: 100, height: 24 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -855,6 +887,7 @@ mod tests {
     fn drawer_height_at(height: u16) -> u16 {
         ShellLayout::calculate(
             ShellViewport { width: 80, height },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -876,6 +909,7 @@ mod tests {
         assert_eq!(drawer_height_at(1), 1);
         let tall = ShellLayout::calculate(
             ShellViewport { width: 80, height: 40 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -884,6 +918,7 @@ mod tests {
         assert_eq!(tall.terminal_height(), 30, "a configured height under the clamp is kept");
         let short = ShellLayout::calculate(
             ShellViewport { width: 80, height: 10 },
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -897,6 +932,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -957,6 +993,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -980,6 +1017,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1009,7 +1047,7 @@ mod tests {
     #[test]
     fn the_tab_strip_takes_one_row_from_the_file_body_and_pushes_the_bar_down() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         let without = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 0);
         let with = layout.file_content_size(viewport, false, UiStyle::Solid, 0, 1);
         assert_eq!(with.1.saturating_add(1), without.1, "one strip row comes out of the body");
@@ -1024,6 +1062,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1041,6 +1080,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             false,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1059,6 +1099,7 @@ mod tests {
         let viewport = ShellViewport { width: 120, height: 24 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1075,6 +1116,7 @@ mod tests {
         let viewport = ShellViewport { width: 10, height: 3 };
         let layout = ShellLayout::calculate(
             viewport,
+            true,
             crate::config::SIDEBAR_WIDTH_DEFAULT,
             true,
             crate::config::PREVIEW_WIDTH_DEFAULT,
@@ -1172,7 +1214,7 @@ mod tests {
     #[test]
     fn the_sort_popup_anchors_below_and_clamps_to_the_viewport() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         let (left, top) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert_eq!(top, 1, "the popup sits below the one-row bar");
         assert!(left + 14 <= 120);
@@ -1187,7 +1229,7 @@ mod tests {
         assert!(top_clamped + 4 <= 4, "the popup clamps into a tiny viewport");
 
         let narrow = ShellViewport { width: 30, height: 24 };
-        let narrow_layout = ShellLayout::calculate(narrow, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let narrow_layout = ShellLayout::calculate(narrow, true, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         let (left_narrow, _) = sort_popup_position(narrow, narrow_layout, UiStyle::Solid, false, 0, 2, 0, 14, 4);
         assert!(left_narrow + 14 <= 30, "the popup shifts left to stay inside");
     }
@@ -1195,7 +1237,7 @@ mod tests {
     #[test]
     fn a_top_status_bar_pushes_the_bar_and_popup_down() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
 
         let (_, bar_y, _) = file_bar_geometry(viewport, layout, UiStyle::Solid, false, 1);
         assert_eq!(bar_y, 1, "the top status bar sits above the directory bar");
@@ -1207,7 +1249,7 @@ mod tests {
     #[test]
     fn the_sort_popup_follows_its_control_left_of_an_open_search_box() {
         let viewport = ShellViewport { width: 120, height: 24 };
-        let layout = ShellLayout::calculate(viewport, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, crate::config::TERMINAL_HEIGHT_DEFAULT);
         // A narrow popup keeps the viewport clamp out of the way so the
         // anchor itself is measured.
         let (closed, _) = sort_popup_position(viewport, layout, UiStyle::Solid, false, 0, 2, 0, 4, 4);

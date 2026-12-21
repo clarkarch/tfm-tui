@@ -3,20 +3,14 @@
 use super::super::ShellRuntime;
 use crate::config::UiStyle;
 use crate::panes::layout::{LayoutEffect, LayoutEvent, PaneSide};
-use crate::shell::layout::{PaneColumns, ShellLayout};
+use crate::shell::layout::PaneColumns;
 use crate::shell::menu_view::MenuPanelKind;
 use crate::shell::state::{FocusTarget, MenuView as MenuState, WorkspaceRegion};
 use opentui::prelude::App;
 
 pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     let viewport = runtime.state.viewport();
-    let layout = ShellLayout::calculate(
-        viewport,
-        runtime.state.sidebar_width(),
-        runtime.state.preview_open(),
-        runtime.state.preview_width(),
-        runtime.state.terminal().height(),
-    );
+    let layout = runtime.state.layout();
     // The viewport fact is part of the layout state: below the minimum pane
     // width the split collapses visually but is not destroyed.
     let wide_enough = matches!(layout.file_columns(viewport, true), PaneColumns::Split { .. });
