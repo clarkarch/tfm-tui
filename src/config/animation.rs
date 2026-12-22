@@ -14,15 +14,18 @@
 //!
 //! ## Defaults
 //!
-//! Content surfaces start disabled. Toast starts enabled with exit on, because
-//! its motion already ships. Every other surface starts with exit off. The
-//! terminal surface starts disabled and stays that way.
+//! Content surfaces start disabled. Toast starts enabled because its motion
+//! already ships. The terminal surface starts disabled and stays that way.
+//!
+//! `exit` is not a setting: a surface always runs the exit half when it
+//! replaces a document and its adapter can paint one. The exit retraces the
+//! entrance curve, so it needs no duration of its own.
 //!
 //! ## Clamps
 //!
 //! - `fade` and `stagger` land in `0..=100` percent.
-//! - `slide`, `ms`, and `exit-ms` keep the whole `u16` range; their field type
-//!   is the only bound.
+//! - `slide` and `ms` keep the whole `u16` range; their field type is the only
+//!   bound.
 //! - The item-count ceiling is not a surface field: one
 //!   `[performance] animation-max-items` applies to every adapter.
 //! - The terminal is forced off: `enabled` never reads true, and an adapter
@@ -41,7 +44,7 @@
 /// The number of animation surfaces.
 pub const SURFACE_COUNT: usize = 12;
 /// The number of animation fields per surface.
-pub const FIELD_COUNT: usize = 10;
+pub const FIELD_COUNT: usize = 8;
 
 /// The default fade strength in percent.
 pub const FADE_DEFAULT: u8 = 100;
@@ -51,8 +54,6 @@ pub const SLIDE_DEFAULT: u16 = 2;
 pub const STAGGER_DEFAULT: u8 = 60;
 /// The default entrance duration in milliseconds.
 pub const MS_DEFAULT: u16 = 160;
-/// The default exit duration in milliseconds.
-pub const EXIT_MS_DEFAULT: u16 = 100;
 /// The inclusive fade range in percent.
 pub const FADE_RANGE: (u8, u8) = (0, 100);
 /// The inclusive stagger range in percent.
@@ -61,7 +62,6 @@ pub const STAGGER_RANGE: (u8, u8) = (0, 100);
 // The static text forms of the numeric defaults above. `default_text` must
 // return `&'static str`, and the defaults test pins each text to its constant.
 const ENABLED_TEXT: &str = "false";
-const EXIT_TEXT: &str = "false";
 const ENABLED_ON_TEXT: &str = "true";
 const FADE_TEXT: &str = "100";
 const SLIDE_TEXT: &str = "2";
@@ -69,7 +69,6 @@ const SLIDE_DIR_TEXT: &str = "auto";
 const STAGGER_TEXT: &str = "60";
 const EASE_TEXT: &str = "out-quad";
 const MS_TEXT: &str = "160";
-const EXIT_MS_TEXT: &str = "100";
 const CONTAINER_TEXT: &str = "false";
 
 /// One UI surface that can animate its items.
@@ -174,28 +173,14 @@ pub enum AnimationField {
     Ease,
     /// The entrance duration.
     Ms,
-    /// Whether the leaving half runs.
-    Exit,
-    /// The exit duration.
-    ExitMs,
     /// Whether the surface container animates too.
     Container,
 }
 
 impl AnimationField {
     /// Every field in schema order.
-    pub const ALL: [Self; FIELD_COUNT] = [
-        Self::Enabled,
-        Self::Fade,
-        Self::Slide,
-        Self::SlideDir,
-        Self::Stagger,
-        Self::Ease,
-        Self::Ms,
-        Self::Exit,
-        Self::ExitMs,
-        Self::Container,
-    ];
+    pub const ALL: [Self; FIELD_COUNT] =
+        [Self::Enabled, Self::Fade, Self::Slide, Self::SlideDir, Self::Stagger, Self::Ease, Self::Ms, Self::Container];
 
     /// The field's TOML key.
     #[must_use]
@@ -208,8 +193,6 @@ impl AnimationField {
             Self::Stagger => "stagger",
             Self::Ease => "ease",
             Self::Ms => "ms",
-            Self::Exit => "exit",
-            Self::ExitMs => "exit-ms",
             Self::Container => "container",
         }
     }
@@ -224,9 +207,7 @@ impl AnimationField {
             Self::SlideDir => "Slide direction",
             Self::Stagger => "Stagger",
             Self::Ease => "Easing",
-            Self::Ms => "Entrance length",
-            Self::Exit => "Exit",
-            Self::ExitMs => "Exit length",
+            Self::Ms => "Length per half",
             Self::Container => "Container",
         }
     }
@@ -236,16 +217,14 @@ impl AnimationField {
     pub const fn help(self) -> &'static str {
         match self {
             Self::Enabled => "Animate this surface's items.",
-            Self::Fade => "Starting opacity percent: 0 is no fade, 100 starts invisible.",
+            Self::Fade => "Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.",
             Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 8.",
             Self::SlideDir => "Choose auto, left, right, up, or down.",
             Self::Stagger => "Spread the item starts over this percent of the duration.",
             Self::Ease => "Pick the easing curve.",
             Self::Ms => {
-                "Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20."
+                "Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20."
             }
-            Self::Exit => "Run the leaving half; off drops the old items at once.",
-            Self::ExitMs => "Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.",
             Self::Container => "Also animate the surface container: an overlay's panel and its fill scrim.",
         }
     }
@@ -254,9 +233,9 @@ impl AnimationField {
     #[must_use]
     pub const fn expected(self) -> &'static str {
         match self {
-            Self::Enabled | Self::Exit | Self::Container => "true or false",
+            Self::Enabled | Self::Container => "true or false",
             Self::Fade | Self::Stagger => "an integer from 0 to 100",
-            Self::Slide | Self::Ms | Self::ExitMs => "an integer from 0 to 65535",
+            Self::Slide | Self::Ms => "an integer from 0 to 65535",
             Self::SlideDir => "one of auto, left, right, up, down",
             Self::Ease => "a named easing",
         }
@@ -406,26 +385,18 @@ pub const fn default_text(surface: AnimationSurface, field: AnimationField) -> &
                 ENABLED_TEXT
             }
         }
-        AnimationField::Exit => {
-            if matches!(surface, AnimationSurface::Toast) {
-                ENABLED_ON_TEXT
-            } else {
-                EXIT_TEXT
-            }
-        }
         AnimationField::Fade => FADE_TEXT,
         AnimationField::Slide => SLIDE_TEXT,
         AnimationField::SlideDir => SLIDE_DIR_TEXT,
         AnimationField::Stagger => STAGGER_TEXT,
         AnimationField::Ease => EASE_TEXT,
         AnimationField::Ms => MS_TEXT,
-        AnimationField::ExitMs => EXIT_MS_TEXT,
         AnimationField::Container => CONTAINER_TEXT,
     }
 }
 
 /// One surface's validated animation settings.
-#[allow(clippy::struct_excessive_bools, reason = "enabled and exit are independent switches")]
+#[allow(clippy::struct_excessive_bools, reason = "enabled and container are independent switches")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnimationSpec {
     enabled: bool,
@@ -435,8 +406,6 @@ pub struct AnimationSpec {
     stagger: u8,
     ease: Ease,
     ms: u16,
-    exit: bool,
-    exit_ms: u16,
     container: bool,
 }
 
@@ -453,8 +422,6 @@ impl AnimationSpec {
             stagger: STAGGER_DEFAULT,
             ease: Ease::OutQuad,
             ms: MS_DEFAULT,
-            exit: toast,
-            exit_ms: EXIT_MS_DEFAULT,
             container: false,
         }
     }
@@ -501,18 +468,6 @@ impl AnimationSpec {
         self.ms
     }
 
-    /// Whether the leaving half runs.
-    #[must_use]
-    pub const fn exit(self) -> bool {
-        self.exit
-    }
-
-    /// The exit duration.
-    #[must_use]
-    pub const fn exit_ms(self) -> u16 {
-        self.exit_ms
-    }
-
     /// Whether the surface container also animates.
     #[must_use]
     pub const fn container(self) -> bool {
@@ -549,8 +504,6 @@ impl AnimationSpec {
             AnimationField::Stagger => AnimationValue::Stagger(self.stagger),
             AnimationField::Ease => AnimationValue::Ease(self.ease),
             AnimationField::Ms => AnimationValue::Ms(self.ms),
-            AnimationField::Exit => AnimationValue::Exit(self.exit),
-            AnimationField::ExitMs => AnimationValue::ExitMs(self.exit_ms),
             AnimationField::Container => AnimationValue::Container(self.container),
         }
     }
@@ -573,10 +526,6 @@ pub enum AnimationValue {
     Ease(Ease),
     /// The entrance duration.
     Ms(u16),
-    /// Whether the leaving half runs.
-    Exit(bool),
-    /// The exit duration.
-    ExitMs(u16),
     /// Whether the surface container also animates.
     Container(bool),
 }
@@ -593,8 +542,6 @@ impl AnimationValue {
             Self::Stagger(_) => AnimationField::Stagger,
             Self::Ease(_) => AnimationField::Ease,
             Self::Ms(_) => AnimationField::Ms,
-            Self::Exit(_) => AnimationField::Exit,
-            Self::ExitMs(_) => AnimationField::ExitMs,
             Self::Container(_) => AnimationField::Container,
         }
     }
@@ -691,8 +638,6 @@ impl AnimationSettings {
             AnimationValue::Stagger(stagger) => spec.stagger = stagger.min(STAGGER_RANGE.1),
             AnimationValue::Ease(ease) => spec.ease = ease,
             AnimationValue::Ms(ms) => spec.ms = ms,
-            AnimationValue::Exit(exit) => spec.exit = exit,
-            AnimationValue::ExitMs(exit_ms) => spec.exit_ms = exit_ms,
             AnimationValue::Container(container) => spec.container = container,
         }
         if matches!(surface, AnimationSurface::Terminal) {
@@ -738,10 +683,8 @@ mod tests {
             let spec = settings.spec(surface);
             if surface == AnimationSurface::Toast {
                 assert!(spec.enabled(), "toast keeps its shipped motion");
-                assert!(spec.exit(), "toast keeps its shipped fade out");
             } else {
                 assert!(!spec.enabled(), "{surface:?} starts off");
-                assert!(!spec.exit(), "{surface:?} starts with exit off");
             }
         }
     }
@@ -763,11 +706,9 @@ mod tests {
                 let value = spec.value(field);
                 #[allow(clippy::match_same_arms, reason = "different payload types render the same way")]
                 let rendered = match value {
-                    AnimationValue::Enabled(value) | AnimationValue::Exit(value) => value.to_string(),
+                    AnimationValue::Enabled(value) => value.to_string(),
                     AnimationValue::Fade(value) | AnimationValue::Stagger(value) => value.to_string(),
-                    AnimationValue::Slide(value) | AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => {
-                        value.to_string()
-                    }
+                    AnimationValue::Slide(value) | AnimationValue::Ms(value) => value.to_string(),
                     AnimationValue::Container(value) => value.to_string(),
                     AnimationValue::SlideDir(value) => value.as_str().to_owned(),
                     AnimationValue::Ease(value) => value.as_str().to_owned(),
@@ -788,13 +729,11 @@ mod tests {
         settings.set(files, AnimationValue::Stagger(250));
         settings.set(files, AnimationValue::Slide(u16::MAX));
         settings.set(files, AnimationValue::Ms(u16::MAX));
-        settings.set(files, AnimationValue::ExitMs(u16::MAX));
         let spec = settings.spec(files);
         assert_eq!(spec.fade(), 100);
         assert_eq!(spec.stagger(), 100);
         assert_eq!(spec.slide(), u16::MAX);
         assert_eq!(spec.ms(), u16::MAX);
-        assert_eq!(spec.exit_ms(), u16::MAX);
     }
 
     #[test]

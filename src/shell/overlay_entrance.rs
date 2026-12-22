@@ -29,7 +29,7 @@
 
 use crate::config::animation::{AnimationSpec, SlideDir};
 use crate::shell::ease;
-use crate::shell::entrance::{Entrance, Frame, Overlap};
+use crate::shell::entrance::{Entrance, Frame};
 use crate::shell::state::ShellEvent;
 use opentui::app::AnimationTick;
 use opentui::prelude::{App, AppProxy, View, Widget};
@@ -117,7 +117,7 @@ impl OverlayEntrance {
         self.exit_token = None;
         let ids: Vec<usize> = (0..self.rows.len()).collect();
         let rows_run = if self.spec.runs_for(ids.len(), self.max_items) {
-            self.entrance.replace(ids, Vec::new(), &self.spec, Overlap::AfterExit).is_some()
+            self.entrance.replace(ids, Vec::new(), &self.spec).is_some()
         } else {
             self.entrance.cancel();
             false
@@ -144,7 +144,7 @@ impl OverlayEntrance {
         self.exit_token = Some(token);
         let ids: Vec<usize> = (0..self.rows.len()).collect();
         let rows_run = if self.spec.runs_for(ids.len(), self.max_items) {
-            self.entrance.replace(Vec::new(), ids, &self.spec, Overlap::AfterExit).is_some()
+            self.entrance.replace(Vec::new(), ids, &self.spec).is_some()
         } else {
             self.entrance.cancel();
             false
@@ -171,9 +171,9 @@ impl OverlayEntrance {
         let spec = self.spec.with_stagger(0);
         let ids = vec![0usize];
         let token = if entering {
-            self.container.replace(ids, Vec::new(), &spec, Overlap::AfterExit)
+            self.container.replace(ids, Vec::new(), &spec)
         } else {
-            self.container.replace(Vec::new(), ids, &spec, Overlap::AfterExit)
+            self.container.replace(Vec::new(), ids, &spec)
         };
         self.container_token = token;
         token.is_some()
@@ -346,9 +346,7 @@ mod tests {
         let surface = AnimationSurface::Menu;
         let mut settings = AnimationSettings::default();
         settings.set(surface, AnimationValue::Enabled(true));
-        settings.set(surface, AnimationValue::Exit(true));
         settings.set(surface, AnimationValue::Ms(100));
-        settings.set(surface, AnimationValue::ExitMs(100));
         settings.spec(surface)
     }
 

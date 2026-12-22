@@ -316,12 +316,10 @@ impl SettingsModel {
 /// One animation field's display text.
 fn animation_text(value: AnimationValue) -> String {
     match value {
-        AnimationValue::Enabled(value) | AnimationValue::Exit(value) | AnimationValue::Container(value) => {
-            on_off(value)
-        }
+        AnimationValue::Enabled(value) | AnimationValue::Container(value) => on_off(value),
         AnimationValue::Fade(value) | AnimationValue::Stagger(value) => format!("{value}%"),
         AnimationValue::Slide(value) => format!("{value} cells"),
-        AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => format!("{value} ms"),
+        AnimationValue::Ms(value) => format!("{value} ms"),
         AnimationValue::SlideDir(value) => value.as_str().to_owned(),
         AnimationValue::Ease(value) => value.as_str().to_owned(),
     }
@@ -356,7 +354,6 @@ fn adjust_animation(
     let spec = context.animations.spec(surface);
     match field {
         AnimationField::Enabled => AnimationValue::Enabled(!spec.enabled()),
-        AnimationField::Exit => AnimationValue::Exit(!spec.exit()),
         AnimationField::Fade => {
             AnimationValue::Fade(u8::try_from(step_size(u16::from(spec.fade()), (0, 100), 10, direction)).unwrap_or(0))
         }
@@ -365,7 +362,6 @@ fn adjust_animation(
         ),
         AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 8), 1, direction)),
         AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 1000), 20, direction)),
-        AnimationField::ExitMs => AnimationValue::ExitMs(step_size(spec.exit_ms(), (0, 1000), 20, direction)),
         AnimationField::Container => AnimationValue::Container(!spec.container()),
         AnimationField::SlideDir => {
             let choices = [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];

@@ -173,6 +173,15 @@ impl ShellRuntime {
         page.max(1)
     }
 
+    /// Whether one pane's file rows are mid entrance or exit.
+    ///
+    /// Input waits while this is true: a navigation or press during the exit
+    /// would target a document that is already being replaced.
+    pub(super) fn file_transition_running(&self, side: PaneSide) -> bool {
+        let pane = self.pane(side);
+        pane.grid.is_transitioning() || pane.list.is_transitioning()
+    }
+
     /// The file content width in cells.
     fn file_content_width(&self) -> u16 {
         self.file_content_size().0

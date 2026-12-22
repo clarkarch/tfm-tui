@@ -25,7 +25,7 @@
 
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::shell::ease;
-use crate::shell::entrance::{Entrance, Frame, Overlap, Paint};
+use crate::shell::entrance::{Entrance, Frame, Paint};
 use opentui::app::AnimationTick;
 use opentui::prelude::{App, View, Widget};
 use std::cell::RefCell;
@@ -96,7 +96,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         }
         let entering_ids = entering.iter().map(|(id, _)| id.clone()).collect();
         let leaving_ids = leaving.iter().map(|(id, _)| id.clone()).collect();
-        let Some(token) = self.entrance.replace(entering_ids, leaving_ids, &self.spec, Overlap::Together) else {
+        let Some(token) = self.entrance.replace(entering_ids, leaving_ids, &self.spec) else {
             self.entering.clear();
             self.leaving.clear();
             self.started = None;
@@ -104,10 +104,10 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         };
         self.started = Some(Instant::now());
         self.entering = entering;
-        // A leaving root is kept only when the exit actually runs. With exit
-        // off it would otherwise stay mounted below the new rows, visible
-        // until settle.
-        if self.spec.exit() && self.spec.exit_ms() > 0 {
+        // A leaving root is kept only when the exit can paint. A zero
+        // duration, or an adapter that passed no leaving roots, drops them now
+        // instead of leaving them mounted below the new rows.
+        if self.spec.ms() > 0 && !leaving.is_empty() {
             self.leaving = leaving;
         } else {
             for (_, root) in leaving {
@@ -149,6 +149,11 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
             return self.entrance.is_running();
         };
         self.paint(&frame);
+        if frame.phase() == crate::shell::entrance::Phase::Entering {
+            // The exit is complete: drop the old roots before the entrance
+            // paints, so a soft exit never shows under the new document.
+            self.hide_leaving();
+        }
         if !frame.running() {
             self.ticker = None;
             self.hide_leaving();

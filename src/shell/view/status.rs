@@ -27,7 +27,7 @@ use super::{
 };
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::shell::ease;
-use crate::shell::entrance::{Entrance, Overlap};
+use crate::shell::entrance::Entrance;
 use opentui::app::AnimationTick;
 use opentui::prelude::Text;
 use std::cell::RefCell;
@@ -144,7 +144,7 @@ impl StatusEntrance {
                     self.settle();
                     return false;
                 }
-                let Some(token) = self.entrance.replace(vec![0], Vec::new(), &spec, Overlap::Together) else {
+                let Some(token) = self.entrance.replace(vec![0], Vec::new(), &spec) else {
                     return false;
                 };
                 self.started = Some(Instant::now());

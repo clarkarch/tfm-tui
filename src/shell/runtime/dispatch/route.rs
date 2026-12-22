@@ -27,29 +27,47 @@ impl ShellRuntime {
                 self.in_pane(cx.app(), side, true, |this| super::files::view_scrolled(this, cx, view));
             }
             RuntimeEvent::FileEmptyClick { side } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let side = *side;
                 self.in_pane(cx.app(), side, false, |this| super::files::empty_click(this, cx));
             }
             RuntimeEvent::FilePress { side, index, modifiers, column, row } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let (side, index, modifiers, column, row) = (*side, *index, *modifiers, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| {
                     super::gesture::press(this, cx, index, modifiers, column, row);
                 });
             }
             RuntimeEvent::FileDrag { side, column, row } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let (side, column, row) = (*side, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| super::gesture::drag(this, cx, column, row));
             }
             RuntimeEvent::FileRelease { side, column, row } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let (side, column, row) = (*side, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| super::gesture::release(this, cx, column, row));
             }
             RuntimeEvent::BackgroundPress { side, column, row } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let (side, column, row) = (*side, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| super::gesture::background_press(this, cx, column, row));
             }
             RuntimeEvent::RegionPress { column, row } => super::gesture::region_press(self, cx, *column, *row),
             RuntimeEvent::BackgroundDrag { side, column, row } => {
+                if self.file_transition_running(*side) {
+                    return;
+                }
                 let (side, column, row) = (*side, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| super::gesture::background_drag(this, cx, column, row));
             }

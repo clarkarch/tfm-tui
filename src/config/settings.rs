@@ -901,7 +901,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 295);
+        assert_eq!(rows.len(), 273);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -980,7 +980,7 @@ mod tests {
             }
         }
         let animation_specs = specs().filter(|spec| matches!(spec.key, ConfigKey::Animation(_))).count();
-        assert_eq!(animation_specs, 120, "every surface field has a spec");
+        assert_eq!(animation_specs, 96, "every surface field has a spec");
         let hidden = specs()
             .filter(|spec| {
                 matches!(
@@ -990,7 +990,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(hidden, 10, "the directory bar's ten fields are hidden aliases");
+        assert_eq!(hidden, 8, "the directory bar's eight fields are hidden aliases");
     }
 
     #[test]
@@ -1656,8 +1656,8 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        // The terminal settings plus the ten surface-prefixed terminal animation rows.
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 18);
+        // The terminal settings plus the eight surface-prefixed terminal animation rows.
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 16);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);

@@ -49,7 +49,7 @@ animation_source = open('src/config/animation.rs').read()
 
 
 def animation_names(constant):
-    block = re.search(r'pub const ALL: \[Self; %s\] = \[(.*?)\];' % constant, animation_source, re.S)
+    block = re.search(r'pub const ALL: \[Self; %s\]\s*=\s*\[(.*?)\];' % constant, animation_source, re.S)
     return re.findall(r'Self::(\w+)', block.group(1))
 
 
@@ -68,12 +68,12 @@ animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', '
                    'SlideDir': 'AnimationSlideDir', 'Ease': 'AnimationEase'}
 animation_help = {
     'Enabled': 'Animate this surface\'s items.',
-    'Fade': 'Starting opacity percent: 0 is no fade, 100 starts invisible.',
+    'Fade': 'Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.',
     'Slide': 'Travel in cells: 0 is no translate. The Settings row steps 0 to 8.',
     'SlideDir': 'Choose auto, left, right, up, or down.',
     'Stagger': 'Spread the item starts over this percent of the duration.',
     'Ease': 'Pick the easing curve.',
-    'Ms': 'Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.',
+    'Ms': 'Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.',
     'Exit': 'Run the leaving half; off drops the old items at once.',
     'ExitMs': 'Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.',
     'Container': 'Also animate the surface container: an overlay\'s panel and its fill scrim.',

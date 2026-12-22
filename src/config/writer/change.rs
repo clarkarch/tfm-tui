@@ -572,13 +572,9 @@ impl ConfigChange {
 fn animation_value(value: crate::config::AnimationValue) -> Value {
     use crate::config::AnimationValue;
     match value {
-        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) | AnimationValue::Container(enabled) => {
-            Value::Boolean(enabled)
-        }
+        AnimationValue::Enabled(enabled) | AnimationValue::Container(enabled) => Value::Boolean(enabled),
         AnimationValue::Fade(spread) | AnimationValue::Stagger(spread) => Value::Integer(i64::from(spread)),
-        AnimationValue::Slide(travel) | AnimationValue::Ms(travel) | AnimationValue::ExitMs(travel) => {
-            Value::Integer(i64::from(travel))
-        }
+        AnimationValue::Slide(travel) | AnimationValue::Ms(travel) => Value::Integer(i64::from(travel)),
         AnimationValue::SlideDir(direction) => Value::String(direction.as_str().to_owned()),
         AnimationValue::Ease(ease) => Value::String(ease.as_str().to_owned()),
     }

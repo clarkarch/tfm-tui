@@ -77,6 +77,12 @@ impl ShellRuntime {
             }
         }
         let focus = self.state.focus_target();
+        // Input waits while the active file area runs its exit or entrance.
+        // Global keys still pass, and a sidebar or preview focus keeps its own
+        // movement.
+        if file_input_waits(focus, self.file_transition_running(self.active_side()), action) {
+            return;
+        }
         if self.dispatch_contextual(cx, action, focus) {
             return;
         }
@@ -465,4 +471,35 @@ fn builtin_for_action(action: Action) -> Option<crate::config::BuiltinCommand> {
         Action::SelectAll => BuiltinCommand::SelectAll,
         _ => return None,
     })
+}
+
+/// Whether one action must wait for the active file transition.
+///
+/// Only the file area and its toolbar wait. Global keys and another region's
+/// movement keep working, and nothing waits once the transition settles.
+fn file_input_waits(focus: FocusTarget, running: bool, action: Action) -> bool {
+    running
+        && !action.is_app_level()
+        && matches!(focus, FocusTarget::Workspace(WorkspaceRegion::Files) | FocusTarget::Toolbar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_input_waits;
+    use crate::keys::action::Action;
+    use crate::shell::state::{FocusTarget, WorkspaceRegion};
+
+    #[test]
+    fn file_input_waits_for_the_transition_but_global_keys_do_not() {
+        let files = FocusTarget::Workspace(WorkspaceRegion::Files);
+        assert!(file_input_waits(files, true, Action::MoveDown), "navigation waits");
+        assert!(file_input_waits(files, true, Action::NextTab), "a tab switch waits");
+        assert!(!file_input_waits(files, true, Action::Quit), "a global key still runs");
+        assert!(!file_input_waits(files, true, Action::Menu), "the menu still opens");
+        assert!(!file_input_waits(files, false, Action::MoveDown), "the same key works after settle");
+        assert!(
+            !file_input_waits(FocusTarget::Workspace(WorkspaceRegion::Sidebar), true, Action::MoveDown),
+            "the sidebar keeps its own movement"
+        );
+    }
 }

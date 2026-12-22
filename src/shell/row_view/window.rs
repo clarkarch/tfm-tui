@@ -82,7 +82,14 @@ impl Rows {
     }
 
     /// Handle one wheel notch.
+    ///
+    /// The wheel waits while a document transition runs, like every other file
+    /// input: scrolling under leaving rows would move the window the exit is
+    /// painting against.
     pub(super) fn push_wheel(&mut self, delta: i32) {
+        if self.entrance_running() {
+            return;
+        }
         let current = self.current_cells();
         if !self.smooth_scrolling || self.smooth_scroll_ms == 0 {
             let _ = self.glide.stop();
@@ -98,6 +105,9 @@ impl Rows {
 
     /// Aim at a keyboard reveal target.
     pub(super) fn aim_scroll(&mut self, target: u32) {
+        if self.entrance_running() {
+            return;
+        }
         let current = self.current_cells();
         let budget = Duration::from_millis(u64::from(self.smooth_scroll_ms));
         let step = self.glide.aim(current, target, self.app.now(), budget);

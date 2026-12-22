@@ -664,9 +664,7 @@ mod tests {
         let mut settings = AnimationSettings::default();
         let surface = AnimationSurface::TopBar;
         settings.set(surface, AnimationValue::Enabled(true));
-        settings.set(surface, AnimationValue::Exit(true));
         settings.set(surface, AnimationValue::Ms(50));
-        settings.set(surface, AnimationValue::ExitMs(30));
         settings.spec(surface)
     }
 

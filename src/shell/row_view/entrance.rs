@@ -37,7 +37,7 @@
 //!   slot by its old entry index under the current transition stamp.
 
 use super::super::ease;
-use super::super::entrance::{Entrance, Frame, Overlap, Paint};
+use super::super::entrance::{Entrance, Frame, Paint};
 use super::{Rows, Slot};
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::fs::listing::Entry;
@@ -186,6 +186,11 @@ impl super::RowView {
     pub(crate) fn stop_entrance(&mut self) {
         self.rows.borrow_mut().settle_entrance();
     }
+
+    /// Whether an entrance or exit transition is in flight.
+    pub(crate) fn is_transitioning(&self) -> bool {
+        self.rows.borrow().entrance_running()
+    }
 }
 
 impl Rows {
@@ -260,8 +265,7 @@ impl Rows {
         let old_generation = self.entrance.generation.unwrap_or(generation);
         let leaving_ids: Vec<PathBuf> = leaving.iter().map(|item| item.path.clone()).collect();
         let entering = paths.to_vec();
-        let token =
-            self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec, Overlap::Together);
+        let token = self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec);
         let max = self.entrance.max_items;
         self.entrance.generation = Some(generation);
         self.entrance.previous_generation = old_generation;
@@ -271,7 +275,7 @@ impl Rows {
         if token.is_some() {
             self.entrance.started = Some(self.app.now());
             self.entrance.leaving = leaving;
-            if self.entrance.spec.exit() {
+            if !self.entrance.leaving.is_empty() {
                 self.begin_leaving();
             }
             self.resize_pool();
@@ -327,6 +331,11 @@ impl Rows {
             Some(frame) => {
                 let running = frame.running();
                 self.apply_entrance_frame(&frame);
+                if frame.phase() == crate::shell::entrance::Phase::Entering {
+                    // The exit is complete: release the old rows before the
+                    // entrance paints, so a soft exit never shows under them.
+                    self.finish_leaving();
+                }
                 if !running {
                     self.settle_entrance();
                 }
@@ -358,6 +367,19 @@ impl Rows {
                     }
                 }
                 SlotState::Vacant => {}
+            }
+        }
+    }
+
+    /// Drop the leaving rows once the exit phase ends.
+    ///
+    /// The pool is not shrunk here: entering rows may sit above a vacant slot,
+    /// so the final settle owns the resize.
+    fn finish_leaving(&mut self) {
+        self.entrance.leaving.clear();
+        for at in 0..self.pool.len() {
+            if matches!(self.pool.get(at).map(|slot| slot.state), Some(SlotState::Leaving { .. })) {
+                self.unmount(at);
             }
         }
     }
@@ -456,8 +478,6 @@ mod tests {
 
     fn exiting() -> AnimationSpec {
         spec(|settings| {
-            settings.set(AnimationSurface::Files, AnimationValue::Exit(true));
-            settings.set(AnimationSurface::Files, AnimationValue::ExitMs(100));
             settings.set(AnimationSurface::Files, AnimationValue::Ms(100));
         })
     }
@@ -578,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recycled_slot_reads_the_new_paths_paint() {
+    fn a_replacement_reads_the_new_paths_paint() {
         let (app, view) = harness(2, true);
         {
             let mut rows = view.rows.borrow_mut();
@@ -588,11 +608,18 @@ mod tests {
         app.advance(Duration::from_millis(200));
         {
             let mut rows = view.rows.borrow_mut();
+            // The replacement exits first; the new rows mount after it.
             rows.drive_entrance_paths(&paths(&["c", "d"]), 2);
+            assert!(rows.pool.iter().any(|slot| slot.state.is_leaving()), "the old rows leave first");
+        }
+        app.advance(Duration::from_secs(2));
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.settle_entrance();
+            rows.drive_entrance_paths(&paths(&["e", "f"]), 3);
             let paints = frame_paints(&rows);
-            assert!(paints.contains_key(&PathBuf::from("c")), "index 0 now paints c");
-            assert!(!paints.contains_key(&PathBuf::from("a")), "the old path is gone");
-            assert_eq!(rows.pool.first().and_then(|slot| slot.state.mounted_index()), Some(0));
+            assert!(paints.contains_key(&PathBuf::from("e")), "index 0 now paints e");
+            assert!(!paints.contains_key(&PathBuf::from("c")), "the old path is gone");
         }
     }
 
@@ -678,6 +705,36 @@ mod tests {
         assert!(!rows.entrance_running(), "both spans settle");
         assert!(rows.pool.iter().all(|slot| !slot.state.is_leaving()), "the leaving rows are dropped");
         assert!(rows.ticker.is_none());
+    }
+
+    #[test]
+    fn the_wheel_waits_for_a_running_transition() {
+        let (_app, view) = harness(4, true);
+        let mut rows = view.rows.borrow_mut();
+        rows.set_animation(enabled(), 500);
+        rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
+        let before = rows.current_cells();
+        rows.push_wheel(1);
+        assert_eq!(rows.current_cells(), before, "the wheel is dropped during the transition");
+        rows.settle_entrance();
+        rows.push_wheel(1);
+        assert_ne!(rows.current_cells(), before, "the wheel works after settle");
+    }
+
+    #[test]
+    fn the_view_reports_a_transition_until_it_settles() {
+        let (_app, view) = harness(4, true);
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.set_animation(enabled(), 500);
+            rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
+        }
+        assert!(view.is_transitioning(), "input waits while the document enters");
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.settle_entrance();
+        }
+        assert!(!view.is_transitioning(), "the same input works after settle");
     }
 
     #[test]

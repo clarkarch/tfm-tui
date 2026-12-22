@@ -801,11 +801,9 @@ mod tests {
         let mut settings = AnimationSettings::default();
         let surface = AnimationSurface::TabStrip;
         settings.set(surface, AnimationValue::Enabled(true));
-        settings.set(surface, AnimationValue::Exit(true));
         // Long enough that a real render in a test never settles a run; the
         // manual settle tick jumps past it.
         settings.set(surface, AnimationValue::Ms(5_000));
-        settings.set(surface, AnimationValue::ExitMs(5_000));
         settings.spec(surface)
     }
 
