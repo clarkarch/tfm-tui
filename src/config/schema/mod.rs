@@ -1941,7 +1941,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 319);
+        assert_eq!(rows.len(), 331);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1981,7 +1981,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // ten aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 202);
+        assert_eq!(rows.len(), 213);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2106,7 +2106,7 @@ mod tests {
         assert!(rows[93..102].iter().all(|row| row.category == SettingsCategory::ContextMenu));
         assert!(rows[102..110].iter().all(|row| row.category == SettingsCategory::Performance));
         assert!(rows[110..114].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert_eq!(rows[114..].len(), 88, "the directory-bar aliases are hidden");
+        assert_eq!(rows[114..].len(), 99, "the directory-bar aliases are hidden");
         assert!(rows[114..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),

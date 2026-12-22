@@ -66,7 +66,7 @@ const fn section(surface: AnimationSurface) -> &'static str {
 /// The accepted value kind for one field.
 const fn kind(field: AnimationField) -> SettingKind {
     match field {
-        AnimationField::Enabled | AnimationField::Container => SettingKind::Boolean,
+        AnimationField::Enabled | AnimationField::Exit | AnimationField::Container => SettingKind::Boolean,
         AnimationField::Fade | AnimationField::Slide | AnimationField::Stagger | AnimationField::Ms => {
             SettingKind::Integer
         }
@@ -80,6 +80,7 @@ pub(super) fn validate(key: AnimationKey, value: &Value) -> Result<SettingValue,
     let invalid = || ValidationError::animation(key);
     let parsed = match key.field() {
         AnimationField::Enabled => AnimationValue::Enabled(value.as_bool().ok_or_else(invalid)?),
+        AnimationField::Exit => AnimationValue::Exit(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Container => AnimationValue::Container(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Fade => {
             let number = u8::try_from(value.as_integer().ok_or_else(invalid)?).map_err(|_| invalid())?;
@@ -123,11 +124,11 @@ mod tests {
     #[test]
     fn every_surface_field_has_one_row_and_the_directory_bar_is_hidden() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 96);
+        assert_eq!(rows.len(), 108);
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Animations));
         let visible: Vec<_> =
             rows.iter().filter(|row| row.presentation == crate::config::schema::SettingsPresentation::Choice).collect();
-        assert_eq!(visible.len(), 88, "the eight directory-bar rows stay hidden aliases");
+        assert_eq!(visible.len(), 99, "the nine directory-bar rows stay hidden aliases");
         assert!(
             rows.iter()
                 .filter(|row| row.section == "animations.directory-bar")

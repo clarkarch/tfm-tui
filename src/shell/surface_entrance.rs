@@ -107,7 +107,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         // A leaving root is kept only when the exit can paint. A zero
         // duration, or an adapter that passed no leaving roots, drops them now
         // instead of leaving them mounted below the new rows.
-        if self.spec.ms() > 0 && !leaving.is_empty() {
+        if self.spec.ms() > 0 && self.spec.exit() && !leaving.is_empty() {
             self.leaving = leaving;
         } else {
             for (_, root) in leaving {

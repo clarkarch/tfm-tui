@@ -275,7 +275,7 @@ impl Rows {
         if token.is_some() {
             self.entrance.started = Some(self.app.now());
             self.entrance.leaving = leaving;
-            if !self.entrance.leaving.is_empty() {
+            if self.entrance.spec.exit() && !self.entrance.leaving.is_empty() {
                 self.begin_leaving();
             }
             self.resize_pool();

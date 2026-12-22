@@ -316,7 +316,9 @@ impl SettingsModel {
 /// One animation field's display text.
 fn animation_text(value: AnimationValue) -> String {
     match value {
-        AnimationValue::Enabled(value) | AnimationValue::Container(value) => on_off(value),
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) | AnimationValue::Container(value) => {
+            on_off(value)
+        }
         AnimationValue::Fade(value) | AnimationValue::Stagger(value) => format!("{value}%"),
         AnimationValue::Slide(value) => format!("{value} cells"),
         AnimationValue::Ms(value) => format!("{value} ms"),
@@ -362,6 +364,7 @@ fn adjust_animation(
         ),
         AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 8), 1, direction)),
         AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 1000), 20, direction)),
+        AnimationField::Exit => AnimationValue::Exit(!spec.exit()),
         AnimationField::Container => AnimationValue::Container(!spec.container()),
         AnimationField::SlideDir => {
             let choices = [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];

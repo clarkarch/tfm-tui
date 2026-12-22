@@ -95,22 +95,32 @@ impl<I> SpanItem<I> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span<I> {
     items: Vec<SpanItem<I>>,
+    /// The time one item takes once it starts.
     duration_ms: u32,
+    /// The stagger spread, kept so the span ends exactly at its budget.
+    spread_ms: u32,
     stagger: u8,
 }
 
 impl<I> Span<I> {
-    /// Build one span, spreading item starts over the stagger percent.
-    fn new(ids: Vec<I>, duration_ms: u16, stagger: u8) -> Self {
-        let mut span = Self { items: Vec::new(), duration_ms: u32::from(duration_ms), stagger };
+    /// Build one span that ends exactly at `budget_ms`.
+    ///
+    /// With `n > 1` items and stagger `s`, the spread is
+    /// `budget * s / (100 + s)` and one item lasts the rest, so
+    /// `duration + spread == budget`. One item or `s = 0` keeps the whole
+    /// budget for the item.
+    fn new(ids: Vec<I>, budget_ms: u32, stagger: u8) -> Self {
+        let mut span = Self { items: Vec::new(), duration_ms: budget_ms, spread_ms: 0, stagger };
         span.resync(ids);
         span
     }
 
     /// Replace the identities and recompute every stagger offset.
     fn resync(&mut self, ids: Vec<I>) {
-        let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let spread = self.spread();
+        let count = ids.len();
+        (self.duration_ms, self.spread_ms) = span_metrics(self.duration_ms, self.stagger, count);
+        let spread = self.spread_ms;
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
         let divisor = count.saturating_sub(1).max(1);
         self.items.clear();
         for (position, id) in ids.into_iter().enumerate() {
@@ -158,7 +168,7 @@ impl<I> Span<I> {
 
     /// The full stagger spread in milliseconds.
     fn spread(&self) -> u32 {
-        self.duration_ms.saturating_mul(u32::from(self.stagger)) / 100
+        self.spread_ms
     }
 
     /// The span items.
@@ -339,17 +349,31 @@ impl<I> Entrance<I> {
             self.state = EntranceState::Stable;
             return None;
         }
-        let entering = if spec.ms() == 0 { Vec::new() } else { entering };
-        let leaving = if spec.ms() == 0 { Vec::new() } else { leaving };
+        let total = u32::from(spec.ms());
+        let entering = if total == 0 { Vec::new() } else { entering };
+        let leaving = if spec.exit() { leaving } else { Vec::new() };
         if entering.is_empty() && leaving.is_empty() {
             self.state = EntranceState::Stable;
             return None;
         }
+        // `ms` is the whole wait. When both halves paint they split it, with
+        // the remainder on the entrance so the total is exact; a closing
+        // overlay with no entering items gives the exit the whole budget.
+        let leaving_runs = !leaving.is_empty();
+        let split = leaving_runs && !entering.is_empty();
+        let leaving_budget = if leaving_runs { if split { total / 2 } else { total } } else { 0 };
+        let entering_budget = if split {
+            total - total / 2
+        } else if leaving_runs {
+            0
+        } else {
+            total
+        };
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
-        let mut leaving = Span::new(leaving, spec.ms(), spec.stagger());
+        let mut leaving = Span::new(leaving, leaving_budget, spec.stagger());
         leaving.reverse();
-        let entering = Span::new(entering, spec.ms(), spec.stagger());
+        let entering = Span::new(entering, entering_budget, spec.stagger());
         self.state =
             EntranceState::Transition(Transition { entering, leaving, token, fade: spec.fade(), slide: spec.slide() });
         Some(token)
@@ -426,6 +450,15 @@ impl<I> Entrance<I> {
         }
         Some(frame)
     }
+}
+
+/// The item duration and stagger spread for one span budget.
+fn span_metrics(budget_ms: u32, stagger: u8, count: usize) -> (u32, u32) {
+    if count <= 1 || stagger == 0 {
+        return (budget_ms, 0);
+    }
+    let spread = budget_ms.saturating_mul(u32::from(stagger)) / (100 + u32::from(stagger));
+    (budget_ms.saturating_sub(spread), spread)
 }
 
 /// Build one paint value from integer thousandths and percents.
@@ -507,6 +540,8 @@ mod tests {
         let mut entrance = Entrance::new();
         let token = entrance.replace(items(&["new"]), items(&["old"]), &files).expect("runs");
         let ms = u32::from(files.ms());
+        let half = ms / 2;
+        let enter = ms - half;
 
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.phase(), Phase::Leaving);
@@ -514,19 +549,19 @@ mod tests {
         assert_eq!(frame.entering().first().map(|p| p.translate()), Some(files.slide()));
         assert_eq!(frame.leaving().first().map(|p| p.opacity()), Some(100));
 
-        let frame = entrance.frame(token, ms - 1, linear).expect("a frame");
+        let frame = entrance.frame(token, half - 1, linear).expect("a frame");
         assert_eq!(frame.phase(), Phase::Leaving, "the entering half has not started");
         assert_eq!(frame.entering().first().map(|p| p.opacity()), Some(0));
 
-        let frame = entrance.frame(token, ms, linear).expect("a frame");
+        let frame = entrance.frame(token, half, linear).expect("a frame");
         assert_eq!(frame.phase(), Phase::Entering, "the exit is complete");
         assert!(frame.leaving().is_empty(), "the old document is gone");
         assert_eq!(frame.entering().first().map(|p| p.progress()), Some(0));
 
-        let frame = entrance.frame(token, ms + ms / 2, linear).expect("a frame");
+        let frame = entrance.frame(token, half + enter / 2, linear).expect("a frame");
         assert_eq!(frame.entering().first().map(|p| p.progress()), Some(50));
 
-        let frame = entrance.frame(token, ms * 2, linear).expect("the final frame");
+        let frame = entrance.frame(token, ms, linear).expect("the final frame");
         assert_eq!(frame.phase(), Phase::Settled);
         assert!(!frame.running());
         assert_eq!(frame.entering().first().map(|p| p.opacity()), Some(100));
@@ -542,7 +577,8 @@ mod tests {
         settings.set(files, AnimationValue::Fade(40));
         let mut entrance = Entrance::new();
         let token = entrance.replace(items(&["new"]), items(&["old"]), &settings.spec(files)).expect("runs");
-        let frame = entrance.frame(token, u32::from(settings.spec(files).ms()) - 1, linear).expect("a frame");
+        let half = u32::from(settings.spec(files).ms()) / 2;
+        let frame = entrance.frame(token, half - 1, linear).expect("a frame");
         assert_eq!(frame.phase(), Phase::Leaving);
         assert_eq!(
             frame.entering().first().map(|p| p.opacity()),
@@ -593,7 +629,7 @@ mod tests {
         for item in transition.leaving.items() {
             starts.push(item.start_ms());
         }
-        assert_eq!(starts, vec![100, 50, 0], "the last item starts first");
+        assert_eq!(starts, vec![50, 25, 0], "the last item starts first");
     }
 
     #[test]
@@ -630,7 +666,8 @@ mod tests {
         let token = entrance.replace(items(&["a", "b", "c"]), Vec::new(), &settings.spec(files)).expect("stagger runs");
         let frame = entrance.frame(token, 50, linear).expect("a frame");
         let progresses: Vec<u8> = frame.entering().iter().map(|paint| paint.progress()).collect();
-        assert_eq!(progresses, vec![50, 25, 0], "starts spread over half the duration");
+        // spread 33, duration 67: item starts 0, 16, 33.
+        assert_eq!(progresses, vec![74, 50, 25], "starts spread over the half budget");
 
         // Fade plus slide plus stagger.
         settings.set(files, AnimationValue::Fade(100));
@@ -639,9 +676,9 @@ mod tests {
         let token = entrance.replace(items(&["a", "b"]), Vec::new(), &settings.spec(files)).expect("all axes run");
         let frame = entrance.frame(token, 50, linear).expect("a frame");
         let second = frame.entering().get(1).expect("the second item");
-        assert_eq!(second.progress(), 0);
-        assert_eq!(second.opacity(), 0);
-        assert_eq!(second.translate(), 2);
+        assert_eq!(second.progress(), 25);
+        assert_eq!(second.opacity(), 25);
+        assert_eq!(second.translate(), 1);
     }
 
     #[test]
@@ -655,10 +692,11 @@ mod tests {
         let token = entrance.replace(items(&["a", "b", "c", "d"]), Vec::new(), &settings.spec(files)).expect("runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.entering().len(), 4);
-        // At 100 ms the first item is done, the last has just started.
-        let frame = entrance.frame(token, 100, linear).expect("a frame");
+        // spread 50, duration 50: at 50 ms the first item is done and the
+        // last has just started.
+        let frame = entrance.frame(token, 50, linear).expect("a frame");
         let progresses: Vec<u8> = frame.entering().iter().map(|paint| paint.progress()).collect();
-        assert_eq!(progresses, vec![100, 67, 34, 0]);
+        assert_eq!(progresses, vec![100, 68, 34, 0]);
     }
 
     #[test]
@@ -689,7 +727,7 @@ mod tests {
             .iter()
             .map(|paint| paint.progress())
             .collect();
-        assert_eq!(before, vec![50, 0]);
+        assert_eq!(before, vec![100, 0]);
         entrance.sync(items(&["a", "b", "c", "d", "e"]));
         assert_eq!(entrance.token(), Some(token), "the token stays");
         let after: Vec<u8> = entrance
@@ -699,7 +737,7 @@ mod tests {
             .iter()
             .map(|paint| paint.progress())
             .collect();
-        assert_eq!(after, vec![50, 0, 0, 0, 0], "the mounted rows keep their offsets");
+        assert_eq!(after, vec![100, 0, 50, 26, 0], "the mounted rows keep their offsets");
         assert_eq!(&after[..2], &before[..], "the first two never jump");
     }
 
@@ -746,5 +784,37 @@ mod tests {
         entrance.cancel();
         assert!(!entrance.is_running());
         assert_eq!(entrance.frame(token, 0, linear), None);
+    }
+    #[test]
+    fn the_total_wait_is_ms_with_and_without_the_exit() {
+        for exit in [true, false] {
+            let mut settings = AnimationSettings::default();
+            let files = AnimationSurface::Files;
+            settings.set(files, AnimationValue::Enabled(true));
+            settings.set(files, AnimationValue::Exit(exit));
+            settings.set(files, AnimationValue::Stagger(100));
+            settings.set(files, AnimationValue::Fade(100));
+            settings.set(files, AnimationValue::Slide(2));
+            settings.set(files, AnimationValue::Ms(100));
+            let spec = settings.spec(files);
+
+            let mut entrance = Entrance::new();
+            let token = entrance.replace(items(&["a", "b"]), items(&["c", "d"]), &spec).expect("runs");
+            let frame = entrance.frame(token, 100, linear).expect("the final frame");
+            assert_eq!(frame.phase(), Phase::Settled, "exit {exit}: the wait ends exactly at ms");
+            assert!(!entrance.is_running());
+
+            let mut entrance = Entrance::new();
+            let token = entrance.replace(items(&["a", "b"]), items(&["c", "d"]), &spec).expect("runs");
+            if exit {
+                let frame = entrance.frame(token, 49, linear).expect("a frame");
+                assert_eq!(frame.phase(), Phase::Leaving, "just before the leaving end");
+                let frame = entrance.frame(token, 50, linear).expect("a frame");
+                assert_eq!(frame.phase(), Phase::Entering, "the exit half used its half");
+            } else {
+                let frame = entrance.frame(token, 0, linear).expect("a frame");
+                assert_eq!(frame.phase(), Phase::Entering, "no exit runs");
+            }
+        }
     }
 }

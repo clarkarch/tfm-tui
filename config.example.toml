@@ -289,7 +289,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.sidebar]
@@ -300,7 +301,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.top-bar]
@@ -311,7 +313,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.directory-bar]
@@ -322,7 +325,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.tab-strip]
@@ -333,7 +337,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.status-bar]
@@ -344,7 +349,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.menu]
@@ -355,7 +361,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.context-menu]
@@ -366,7 +373,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.dialog]
@@ -377,7 +385,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.toast]
@@ -388,7 +397,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.preview]
@@ -399,7 +409,8 @@ slide = 2                                  # Travel in cells: 0 is no translate.
 slide-dir = "auto"                         # Choose auto, left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.terminal]
@@ -411,5 +422,6 @@ slide-dir = "auto"                         # Terminal output is not animated; th
 stagger = 60                               # Terminal output is not animated; this setting is ignored.
 ease = "out-quad"                          # Terminal output is not animated; this setting is ignored.
 ms = 160                                   # Terminal output is not animated; this setting is ignored.
+exit = true                                # Terminal output is not animated; this setting is ignored.
 container = false                          # Terminal output is not animated; this setting is ignored.
 

@@ -142,6 +142,16 @@ impl OverlayEntrance {
             return false;
         }
         self.exit_token = Some(token);
+        if !self.spec.exit() {
+            // Exit off: the overlay closes at once instead of running the
+            // reversed half.
+            self.entrance.cancel();
+            self.container.cancel();
+            self.container_token = None;
+            let _ = self.proxy.send(crate::shell::runtime::RuntimeEvent::State((self.settle_event)(token)));
+            self.exit_token = None;
+            return false;
+        }
         let ids: Vec<usize> = (0..self.rows.len()).collect();
         let rows_run = if self.spec.runs_for(ids.len(), self.max_items) {
             self.entrance.replace(Vec::new(), ids, &self.spec).is_some()

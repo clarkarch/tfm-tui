@@ -66,7 +66,9 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
 fn animation_to_toml(value: crate::config::animation::AnimationValue) -> Value {
     use crate::config::animation::AnimationValue;
     match value {
-        AnimationValue::Enabled(value) | AnimationValue::Container(value) => Value::Boolean(value),
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) | AnimationValue::Container(value) => {
+            Value::Boolean(value)
+        }
         AnimationValue::Fade(value) | AnimationValue::Stagger(value) => Value::Integer(i64::from(value)),
         AnimationValue::Slide(value) | AnimationValue::Ms(value) => Value::Integer(i64::from(value)),
         AnimationValue::SlideDir(value) => Value::String(value.as_str().to_owned()),

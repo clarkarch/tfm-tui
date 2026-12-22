@@ -135,7 +135,7 @@ impl ShellState {
     /// Ask one overlay to close: start its exit, skip a running one, or finish.
     pub(super) fn close_step(&mut self, kind: OverlayKind) -> CloseStep {
         let spec = self.animations.spec(kind.surface());
-        let runs_exit = spec.enabled() && spec.ms() > 0;
+        let runs_exit = spec.enabled() && spec.exit() && spec.ms() > 0;
         let token = self.next_overlay_token();
         match self.phase_mut(kind) {
             Some(phase @ OverlayPhase::Open) if runs_exit => {

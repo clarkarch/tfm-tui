@@ -60,11 +60,11 @@ def kebab(name):
 surfaces = animation_names('SURFACE_COUNT')
 fields = animation_names('FIELD_COUNT')
 # Mirrors `default_text`; the schema drift test fails if it drifts.
-animation_defaults = {'Enabled': 'false', 'Exit': 'false', 'Fade': '100', 'Slide': '2',
+animation_defaults = {'Enabled': 'false', 'Exit': 'true', 'Fade': '100', 'Slide': '2',
                       'SlideDir': 'auto', 'Stagger': '60', 'Ease': 'out-quad',
-                      'Ms': '160', 'ExitMs': '100', 'Container': 'false'}
+                      'Ms': '160', 'Container': 'false'}
 animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', 'Slide': 'Integer',
-                   'Stagger': 'Integer', 'Ms': 'Integer', 'ExitMs': 'Integer', 'Container': 'Boolean',
+                   'Stagger': 'Integer', 'Ms': 'Integer', 'Container': 'Boolean',
                    'SlideDir': 'AnimationSlideDir', 'Ease': 'AnimationEase'}
 animation_help = {
     'Enabled': 'Animate this surface\'s items.',
@@ -73,9 +73,8 @@ animation_help = {
     'SlideDir': 'Choose auto, left, right, up, or down.',
     'Stagger': 'Spread the item starts over this percent of the duration.',
     'Ease': 'Pick the easing curve.',
-    'Ms': 'Milliseconds per half; 0 shows the final frame at once. A replacement runs exit then entrance, about twice this. The Settings row steps 0 to 1000 by 20.',
-    'Exit': 'Run the leaving half; off drops the old items at once.',
-    'ExitMs': 'Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.',
+    'Ms': 'Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.',
+    'Exit': 'Reverse the entrance settings for the old document; off shows the new one at once.',
     'Container': 'Also animate the surface container: an overlay\'s panel and its fill scrim.',
 }
 for surface in surfaces:
