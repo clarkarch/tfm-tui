@@ -31,6 +31,7 @@ impl super::RowView {
         let (_, content_height) = area;
         let app = paint.app;
         let entries = browser.visible_entries();
+        let listing_generation = browser.listing_generation();
         let geometry = self.geometry(layout, area, browser.preferences().zoom, entries.len(), paint.thumbs.active());
         let stride = geometry.stride();
         let viewport_rows = geometry.viewport_rows(content_height);
@@ -67,6 +68,7 @@ impl super::RowView {
         rows.wrap = layout.wrap();
         rows.smooth_scrolling = paint.smooth_scrolling;
         rows.smooth_scroll_ms = paint.smooth_scroll_ms;
+        rows.set_animation(paint.animation);
         rows.set_folder_icons(paint.folder_icons);
 
         let viewport_rows = rows.viewport_rows;
@@ -130,6 +132,7 @@ impl super::RowView {
         if shape_changed {
             rows.reshape();
         }
+        rows.drive_entrance_entries(&entries, listing_generation);
 
         rows.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted, paint.icons);
 
@@ -158,6 +161,8 @@ impl super::RowView {
         };
         rows.apply(&effect);
         rows.present_window(browser, &entries, &mut context);
+        let tick_now = rows.app.now();
+        rows.advance_entrance(tick_now);
 
         let canvas_height = rows.geometry.content_height(total_rows, content_height);
         // The canvas is absolute, so it does not size the scroll content by

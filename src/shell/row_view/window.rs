@@ -24,29 +24,29 @@ impl Rows {
         cell_at(self.scroll.scroll_position().1)
     }
 
-    /// Write one cell, read the clamped landing back, and keep or settle.
-    fn write_cell(&mut self, cell: u32) -> bool {
+    /// Write one cell and read the clamped landing back.
+    fn write_cell(&mut self, cell: u32) {
         self.scroll.scroll_to(0.0, f64::from(cell));
         let landed = self.current_cells();
-        self.glide.written(cell, landed).gliding
+        let _ = self.glide.written(cell, landed);
     }
 
     /// Apply one glide transition, reconcile the ticker, and follow a write
     /// now rather than waiting for the frame's queued scroll report.
     fn apply_step(&mut self, step: GlideStep) {
-        let gliding = match step.write {
-            Some(cell) => self.write_cell(cell),
-            None => step.gliding,
-        };
-        self.sync_ticker(gliding);
+        if let Some(cell) = step.write {
+            self.write_cell(cell);
+        }
+        self.sync_ticker();
         if step.write.is_some() {
             self.follow(self.style.view_mode());
         }
     }
 
-    /// Keep exactly one ticker while the glide is armed.
-    fn sync_ticker(&mut self, gliding: bool) {
-        if !gliding {
+    /// Keep exactly one ticker while the glide or the entrance is armed.
+    pub(super) fn sync_ticker(&mut self) {
+        let running = self.glide.is_gliding() || self.entrance_running();
+        if !running {
             self.ticker = None;
             match self.style {
                 RowStyle::Grid => probe::set_grid_ticker(false),
@@ -72,11 +72,13 @@ impl Rows {
         }
     }
 
-    /// One 60 Hz tick against the live position.
+    /// One 60 Hz tick against the live position and the running spans.
     fn tick(&mut self) {
+        let now = self.app.now();
         let current = self.current_cells();
-        let step = self.glide.advance(current, self.app.now());
+        let step = self.glide.advance(current, now);
         self.apply_step(step);
+        self.advance_entrance(now);
     }
 
     /// Handle one wheel notch.
@@ -84,7 +86,7 @@ impl Rows {
         let current = self.current_cells();
         if !self.smooth_scrolling || self.smooth_scroll_ms == 0 {
             let _ = self.glide.stop();
-            self.sync_ticker(false);
+            self.sync_ticker();
             let target = (f64::from(current) + f64::from(delta)).max(0.0);
             self.scroll.scroll_to(0.0, target);
             return;
@@ -107,14 +109,14 @@ impl Rows {
     /// The caller's target wins over a running glide's older target.
     pub(super) fn snap_scroll(&mut self, target: u32) {
         let _ = self.glide.snap();
-        self.sync_ticker(false);
+        self.sync_ticker();
         self.scroll.scroll_to(0.0, f64::from(target));
     }
 
     /// Stop any glide and drop its ticker.
     pub(super) fn stop_glide(&mut self) {
         let _ = self.glide.stop();
-        self.sync_ticker(false);
+        self.sync_ticker();
     }
 
     /// Follow one scroll move synchronously.
@@ -122,7 +124,7 @@ impl Rows {
         let top = current_top(&self.scroll, self.stride);
         let observed = self.current_cells();
         let _ = self.glide.observe(observed);
-        self.sync_ticker(self.glide.is_gliding());
+        self.sync_ticker();
         let previous = self.hovered;
         let effect = self.window.follow(top, self.viewport_rows, self.total_rows);
         match &effect {
@@ -154,7 +156,12 @@ impl Rows {
         match effect {
             WindowEffect::Unchanged => {}
             WindowEffect::Rebuild => {
-                self.unmount_all();
+                if self.entrance_running() {
+                    // Leaving rows keep their widgets for the exit span.
+                    self.unmount_all_mounted();
+                } else {
+                    self.unmount_all();
+                }
                 self.resize_pool();
                 self.mount_rows();
             }

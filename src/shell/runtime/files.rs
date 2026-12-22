@@ -256,6 +256,7 @@ impl ShellRuntime {
             windowed_rendering: self.state.windowed_rendering(),
             smooth_scrolling: self.state.smooth_scrolling(),
             smooth_scroll_ms: self.state.smooth_scroll_ms(),
+            animation: crate::config::AnimationSpec::for_surface(crate::config::AnimationSurface::Files),
             thumbs: &mut self.thumbs,
             side,
         };
@@ -306,8 +307,14 @@ impl ShellRuntime {
         self.state.set_preferences(preferences);
         // The inactive view must not keep a ticker from before the switch.
         match mode {
-            ViewMode::Grid => self.active_pane_mut().list.stop_scroll_glide(),
-            ViewMode::List => self.active_pane_mut().grid.stop_scroll_glide(),
+            ViewMode::Grid => {
+                self.active_pane_mut().list.stop_scroll_glide();
+                self.active_pane_mut().list.stop_entrance();
+            }
+            ViewMode::List => {
+                self.active_pane_mut().grid.stop_scroll_glide();
+                self.active_pane_mut().grid.stop_entrance();
+            }
         }
         let state = self.file_state();
         let resolved = self.published_theme;

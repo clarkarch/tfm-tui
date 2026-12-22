@@ -29,9 +29,9 @@
 //! ## Invariants
 //!
 //! - Only window rows are mounted, each by one slot at most.
-//! - A slot's index cell and `mounted_index` are written together, and the
-//!   click and hover closures read the cell, so a reused row never reports the
-//!   entry it held before.
+//! - A slot's pointer target and its state are written together, and the click
+//!   and hover closures read the target, so a reused row never reports the
+//!   entry it held before and a leaving row reports nothing.
 //! - The label cache covers the window plus one viewport of overscan, so a
 //!   slide can label every entered row in the same frame. A missing label
 //!   mounts blank and the same sync repaints it.
@@ -90,6 +90,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::SystemTime;
 
+mod entrance;
 mod geometry;
 mod labels;
 mod pool;
@@ -97,6 +98,7 @@ mod present;
 mod sync;
 mod window;
 
+use entrance::{RowEntrance, RowTarget, SlotState};
 use geometry::{grid_geometry, list_geometry};
 pub(crate) use window::{attach_wheel, attach_wheel_instant};
 use window::{current_top, merge_effect, visible_rows};
@@ -180,6 +182,8 @@ pub(crate) struct RowPaint<'a> {
     pub(crate) smooth_scrolling: bool,
     /// The drain budget for one scroll burst in milliseconds.
     pub(crate) smooth_scroll_ms: u16,
+    /// The file view's entrance and exit spec.
+    pub(crate) animation: crate::config::AnimationSpec,
     /// The pane whose rows this pass paints.
     pub(crate) side: crate::panes::layout::PaneSide,
     /// One owner per visible thumbnail slot.
@@ -241,9 +245,18 @@ struct Slot {
     editor: Input,
     editor_session: Option<u64>,
     cells: Vec<Text>,
-    index: Rc<Cell<u32>>,
-    mounted_index: Option<u32>,
+    /// What the pointer handlers may report.
+    target: Rc<Cell<RowTarget>>,
+    /// What the row holds.
+    state: SlotState,
     mounted: Option<Mounted>,
+}
+
+impl Slot {
+    /// The entry index, for mounted slots only.
+    const fn mounted_index(&self) -> Option<u32> {
+        self.state.mounted_index()
+    }
 }
 
 /// The framework-boundary interior mutability for one mounted-row adapter.
@@ -292,6 +305,8 @@ struct Rows {
     ticker: Option<AnimationTick>,
     smooth_scrolling: bool,
     smooth_scroll_ms: u16,
+    /// The entrance and exit spans.
+    entrance: RowEntrance,
     /// Whether a live gesture holds the current window.
     frozen: bool,
 }
@@ -327,7 +342,7 @@ impl RowView {
         }
         let rows = self.rows.borrow();
         rows.pool.iter().find_map(|slot| {
-            let index = slot.mounted_index?;
+            let index = slot.mounted_index()?;
             if !super::layout::point_inside(slot.root.rect(), column, row) {
                 return None;
             }
@@ -347,7 +362,7 @@ impl RowView {
         rows.pool
             .iter()
             .filter_map(|slot| {
-                let index = slot.mounted_index?;
+                let index = slot.mounted_index()?;
                 let row = slot.root.rect();
                 let overlaps = row.screen_x < right
                     && row.screen_x + f64::from(row.width) > left
@@ -473,6 +488,7 @@ impl RowView {
                 ticker: None,
                 smooth_scrolling: crate::config::SMOOTH_SCROLLING_DEFAULT,
                 smooth_scroll_ms: crate::config::SMOOTH_SCROLL_MS_DEFAULT,
+                entrance: RowEntrance::new(),
                 frozen: false,
             })
         });
@@ -537,7 +553,7 @@ impl RowView {
         generation: u64,
     ) -> bool {
         let mut rows = self.rows.borrow_mut();
-        let Some(at) = rows.pool.iter().position(|slot| slot.mounted_index == Some(index)) else {
+        let Some(at) = rows.pool.iter().position(|slot| slot.mounted_index() == Some(index)) else {
             return false;
         };
         let Some(slot) = rows.pool.get_mut(at) else {
@@ -578,11 +594,10 @@ impl RowView {
         let Ok(rows) = self.rows.try_borrow() else {
             return false;
         };
-        let Some(slot) = rows
-            .pool
-            .iter()
-            .find(|slot| slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path))
-        else {
+        let Some(slot) = rows.pool.iter().find(|slot| {
+            slot.mounted_index().is_some()
+                && slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path)
+        }) else {
             return false;
         };
         slot.editor.focus();
@@ -592,10 +607,10 @@ impl RowView {
     /// The selected text of the mounted editor for `path`.
     pub(crate) fn inline_selection(&self, path: Option<&std::path::Path>) -> Option<String> {
         let rows = self.rows.try_borrow().ok()?;
-        let slot = rows
-            .pool
-            .iter()
-            .find(|slot| slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path))?;
+        let slot = rows.pool.iter().find(|slot| {
+            slot.mounted_index().is_some()
+                && slot.mounted.as_ref().is_some_and(|mounted| Some(mounted.path.as_path()) == path)
+        })?;
         Some(slot.editor.selected_text()).filter(|text| !text.is_empty())
     }
 
@@ -619,7 +634,7 @@ impl RowView {
         let Ok(rows) = self.rows.try_borrow() else {
             return Vec::new();
         };
-        rows.pool.iter().filter_map(|slot| slot.mounted_index).collect()
+        rows.pool.iter().filter_map(Slot::mounted_index).collect()
     }
 
     /// The centre cell of one mounted row, for tests.
@@ -632,7 +647,7 @@ impl RowView {
     )]
     pub(crate) fn cell_for_index(&self, index: u32) -> Option<(u16, u16)> {
         let rows = self.rows.try_borrow().ok()?;
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         let rect = slot.root.rect();
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return None;
@@ -646,7 +661,7 @@ impl RowView {
     #[cfg(test)]
     pub(crate) fn role_for_index(&self, index: u32) -> Option<String> {
         let rows = self.rows.borrow();
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         Some(slot.mounted.as_ref()?.recipe.role_id().to_owned())
     }
 
@@ -657,7 +672,7 @@ impl RowView {
         index: u32,
     ) -> Option<(Option<ThumbnailPlan>, Option<ThumbnailKey>, ThumbnailFit, u64)> {
         let rows = self.rows.borrow();
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         let mounted = slot.mounted.as_ref()?;
         Some((mounted.thumb.clone(), mounted.thumb_key.clone(), mounted.thumb_fit, mounted.generation))
     }
@@ -666,7 +681,7 @@ impl RowView {
     #[cfg(test)]
     pub(crate) fn icon_presentation(&self, index: u32) -> Option<crate::icons::view::IconSlotPresentation> {
         let rows = self.rows.borrow();
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         Some(slot.icon.presentation())
     }
 
@@ -674,7 +689,7 @@ impl RowView {
     #[cfg(test)]
     pub(crate) fn icon_dim_exempt(&self, index: u32) -> Option<bool> {
         let rows = self.rows.borrow();
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         Some(slot.icon.is_dim_exempt())
     }
 
@@ -682,7 +697,7 @@ impl RowView {
     #[cfg(test)]
     pub(crate) fn icon_raster_cells(&self, index: u32) -> Option<(u16, u16)> {
         let rows = self.rows.borrow();
-        let slot = rows.pool.iter().find(|slot| slot.mounted_index == Some(index))?;
+        let slot = rows.pool.iter().find(|slot| slot.mounted_index() == Some(index))?;
         Some(slot.icon.raster_cells())
     }
 
@@ -701,7 +716,12 @@ impl RowView {
     /// A frozen sync keeps every mounted row and only re-presents it, so the
     /// pointer cannot be left over a row that a scroll rebuilt underneath it.
     pub(crate) fn freeze_window(&mut self, frozen: bool) {
-        self.rows.borrow_mut().frozen = frozen;
+        let mut rows = self.rows.borrow_mut();
+        rows.frozen = frozen;
+        if frozen {
+            // A gesture holds the window, so both spans settle at once.
+            rows.settle_entrance();
+        }
     }
 
     /// Return the scroll position to the top after a navigation.
@@ -1119,7 +1139,7 @@ mod tests {
         rows.mount_rows();
         let window = rows.window.rows().expect("a window");
         let expected = rows.row_entries(window).len();
-        assert_eq!(rows.pool.iter().filter(|slot| slot.mounted_index.is_some()).count(), expected);
+        assert_eq!(rows.pool.iter().filter(|slot| slot.mounted_index().is_some()).count(), expected);
     }
 
     #[test]
@@ -1130,7 +1150,7 @@ mod tests {
         let index = rows.window.rows().expect("a window").start.saturating_mul(columns);
         rows.pool.truncate(1);
         rows.mount_at(0, index);
-        assert_eq!(rows.pool[0].mounted_index, Some(index));
+        assert_eq!(rows.pool[0].mounted_index(), Some(index));
         assert_eq!(rows.slot_for(index), Some(0), "the mounted slot owns its entry");
         assert_eq!(rows.slot_for(index + 1), None, "a full pool reports no room instead of reusing slot 0");
         rows.unmount(0);

@@ -1,10 +1,11 @@
 //! Pool sizing, mounting, and unmounting for the mounted-row adapter.
 //!
 //! The pool holds at most the current bound: the viewport plus the pool
-//! overscan while windowing is on, one slot per entry otherwise. Every mount
-//! writes the index cell and `mounted_index` together. A shrink clears the
-//! canvas and re-adds the retained roots because the framework has no
-//! per-child removal.
+//! overscan while windowing is on, one slot per entry otherwise. During an
+//! entrance the bound grows by the leaving rows, capped at twice the base, and
+//! returns after settle. Every mount writes the pointer target and the slot
+//! state together. A shrink clears the canvas and re-adds the retained roots
+//! because the framework has no per-child removal.
 
 use super::super::probe;
 use super::super::runtime::RuntimeEvent;
@@ -23,32 +24,45 @@ use opentui::prelude::{
 const POOL_OVERSCAN_ROWS: u32 = OVERSCAN_ROWS * 2;
 
 impl Rows {
-    /// The pool bound for the current geometry and toggle.
-    fn bound(&self) -> usize {
+    /// The base pool bound for the current geometry and toggle.
+    pub(super) fn bound(&self) -> usize {
         let rows = if self.windowed { self.viewport_rows.saturating_add(POOL_OVERSCAN_ROWS) } else { self.total_rows };
         let bound = rows.saturating_mul(self.geometry.columns());
         usize::try_from(bound).unwrap_or(usize::MAX)
     }
 
+    /// The bound while an entrance runs: the base plus the leaving rows, at
+    /// most twice the base.
+    pub(super) fn pool_bound(&self) -> usize {
+        let base = self.bound();
+        if !self.entrance_running() {
+            return base;
+        }
+        let leaving = self.pool.iter().filter(|slot| slot.state.is_leaving()).count();
+        base.saturating_add(leaving).min(base.saturating_mul(2))
+    }
+
     /// Record the current counts for the tests.
     pub(super) fn write_probe(&self) {
-        let mounted = self.pool.iter().filter(|slot| slot.mounted_index.is_some()).count();
+        let mounted = self.pool.iter().filter(|slot| slot.mounted_index().is_some()).count();
+        let bound = self.pool_bound();
         match self.style {
-            RowStyle::Grid => probe::write_grid(mounted, self.pool.len(), self.bound()),
-            RowStyle::List => probe::write_list(mounted, self.pool.len(), self.bound()),
+            RowStyle::Grid => probe::write_grid(mounted, self.pool.len(), bound),
+            RowStyle::List => probe::write_list(mounted, self.pool.len(), bound),
         }
     }
 
     /// The first free pool slot.
     pub(super) fn free_slot(&self) -> Option<usize> {
-        self.pool.iter().position(|slot| slot.mounted_index.is_none())
+        self.pool.iter().position(|slot| slot.state.is_vacant())
     }
 
     /// The slot that owns one entry: its mounted slot, else a free one.
     ///
-    /// `None` means the pool is full, so the caller must not mount.
+    /// `None` means the pool is full, so the caller must not mount. A leaving
+    /// slot is never returned.
     pub(super) fn slot_for(&self, index: u32) -> Option<usize> {
-        self.pool.iter().position(|slot| slot.mounted_index == Some(index)).or_else(|| self.free_slot())
+        self.pool.iter().position(|slot| slot.mounted_index() == Some(index)).or_else(|| self.free_slot())
     }
 
     /// Drop every slot and rebuild the pool for a new shape.
@@ -71,14 +85,24 @@ impl Rows {
         if slot.root.is_visible() {
             slot.root.visible(false);
         }
-        slot.mounted_index = None;
+        slot.target.set(super::RowTarget::Inert);
+        slot.state = super::SlotState::Vacant;
         slot.mounted = None;
     }
 
-    /// Hide every mounted slot.
+    /// Hide every slot, leaving rows included.
     pub(super) fn unmount_all(&mut self) {
         for at in 0..self.pool.len() {
             self.unmount(at);
+        }
+    }
+
+    /// Hide every mounted slot, keeping leaving rows for their exit.
+    pub(super) fn unmount_all_mounted(&mut self) {
+        for at in 0..self.pool.len() {
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index().is_some()) {
+                self.unmount(at);
+            }
         }
     }
 
@@ -94,7 +118,7 @@ impl Rows {
     pub(super) fn unmount_outside(&mut self, rows: &std::ops::Range<u32>) {
         for at in 0..self.pool.len() {
             let outside =
-                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| self.outside(index, rows));
+                self.pool.get(at).and_then(Slot::mounted_index).is_some_and(|index| self.outside(index, rows));
             if outside {
                 self.unmount(at);
             }
@@ -103,12 +127,16 @@ impl Rows {
 
     /// Mount one entry index into a free slot.
     ///
-    /// The index cell and `mounted_index` are written together, and the row is
-    /// positioned absolutely before it is shown. The descriptor stays `None` so
-    /// the next sync repaints the icon.
+    /// The pointer target and the slot state are written together, and the row
+    /// is positioned absolutely before it is shown. A leaving slot is never
+    /// overwritten. The descriptor stays `None` so the next sync repaints the
+    /// icon.
     pub(super) fn mount_at(&mut self, at: usize, index: u32) {
         let Some(rows) = self.window.rows() else { return };
         if !rows.contains(&self.geometry.row_of(index)) {
+            return;
+        }
+        if self.pool.get(at).is_some_and(|slot| slot.state.is_leaving()) {
             return;
         }
         let (left, top) = self.geometry.position(index);
@@ -123,11 +151,15 @@ impl Rows {
             ),
         };
         let Some(slot) = self.pool.get_mut(at) else { return };
-        slot.index.set(index);
-        slot.mounted_index = Some(index);
+        slot.target.set(super::RowTarget::Entry(index));
+        slot.state = super::SlotState::Mounted { index };
         slot.root.position(Edge::Left, left);
         slot.root.position(Edge::Top, top);
         slot.root.bg(background);
+        // A recycled row starts from the resting paint; the running entrance
+        // re-applies this path's frame after the mount.
+        slot.root.opacity(1.0);
+        slot.root.translate(0.0, 0.0);
         for (cell, text) in slot.cells.iter_mut().zip(&cells) {
             cell.set_text(text.clone());
         }
@@ -177,19 +209,25 @@ impl Rows {
     /// truncates the pool, then rebuilds the canvas from the retained roots in
     /// order, because there is no public per-child removal.
     pub(super) fn resize_pool(&mut self) {
-        let bound = self.bound();
+        let bound = self.pool_bound();
         while self.pool.len() < bound {
             let slot = self.build_slot();
             self.pool.push(slot);
         }
         if self.pool.len() > bound {
-            for at in bound..self.pool.len() {
-                self.unmount(at);
+            let mut excess = self.pool.len() - bound;
+            let mut removed = false;
+            while excess > 0 {
+                let Some(at) = self.pool.iter().rposition(|slot| slot.state.is_vacant()) else { break };
+                self.pool.remove(at);
+                excess -= 1;
+                removed = true;
             }
-            self.pool.truncate(bound);
-            self.canvas.clear();
-            for slot in &self.pool {
-                self.canvas.add(&slot.root);
+            if removed {
+                self.canvas.clear();
+                for slot in &self.pool {
+                    self.canvas.add(&slot.root);
+                }
             }
         }
     }
@@ -253,13 +291,25 @@ impl Rows {
         }
         root = root.visible(false);
 
-        let index = std::rc::Rc::new(std::cell::Cell::new(0));
+        let target = std::rc::Rc::new(std::cell::Cell::new(super::RowTarget::Inert));
         let proxy = self.proxy.clone();
-        let row_index = index.clone();
+        let row_target = target.clone();
         let row_side = self.side.clone();
         root.on_mouse(move |cx, event| {
-            let index = usize::try_from(row_index.get()).unwrap_or(usize::MAX);
             let side = row_side.get();
+            let super::RowTarget::Entry(index) = row_target.get() else {
+                // A leaving row is visible during its exit but reports no
+                // entry. Swallow the press so it cannot reach the background.
+                if matches!(
+                    event.kind,
+                    MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                        | MouseEventKind::Up(MouseButton::Left)
+                ) {
+                    cx.stop_propagation();
+                }
+                return;
+            };
+            let index = usize::try_from(index).unwrap_or(usize::MAX);
             match event.kind {
                 // The selection moves at the press so the payload is armed
                 // before the first drag cell, and the trailing click is gone.
@@ -307,6 +357,6 @@ impl Rows {
         if let Some(meta) = meta {
             cells.push(meta);
         }
-        Slot { root, icon, editor, editor_session: None, cells, index, mounted_index: None, mounted: None }
+        Slot { root, icon, editor, editor_session: None, cells, target, state: super::SlotState::Vacant, mounted: None }
     }
 }

@@ -23,12 +23,16 @@ impl Rows {
     /// Present exactly the window rows.
     pub(super) fn present_window(&mut self, browser: &Browser, entries: &[&Entry], context: &mut RowContext<'_>) {
         let Some(rows) = self.window.rows() else {
-            self.unmount_all();
+            if self.entrance_running() {
+                self.unmount_all_mounted();
+            } else {
+                self.unmount_all();
+            }
             return;
         };
         for at in 0..self.pool.len() {
             let outside =
-                self.pool.get(at).and_then(|slot| slot.mounted_index).is_some_and(|index| self.outside(index, &rows));
+                self.pool.get(at).and_then(super::Slot::mounted_index).is_some_and(|index| self.outside(index, &rows));
             if outside {
                 self.unmount(at);
             }
@@ -36,13 +40,13 @@ impl Rows {
         for index in self.row_entries(rows) {
             let Some(entry) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
             let Some(at) = self.slot_for(index) else { break };
-            if self.pool.get(at).is_some_and(|slot| slot.mounted_index != Some(index)) {
+            if self.pool.get(at).is_some_and(|slot| slot.mounted_index() != Some(index)) {
                 self.mount_at(at, index);
             }
             self.present_slot(at, index, entry, browser, context);
         }
         for at in 0..self.pool.len() {
-            if self.pool.get(at).is_some_and(|slot| slot.mounted_index.is_none()) {
+            if self.pool.get(at).is_some_and(|slot| slot.state.is_vacant()) {
                 self.unmount(at);
             }
         }
@@ -110,10 +114,10 @@ impl Rows {
         let scrim = context.icon_runtime.scrim_shade();
         let Some(slot) = self.pool.get_mut(at) else { return };
         slot.icon.set_scrim_shade(scrim);
-        if slot.mounted_index != Some(index) {
+        if slot.mounted_index() != Some(index) {
             // A slide can present a slot the hook could not mount.
-            slot.index.set(index);
-            slot.mounted_index = Some(index);
+            slot.target.set(super::RowTarget::Entry(index));
+            slot.state = super::SlotState::Mounted { index };
             slot.mounted = None;
         }
         if !slot.root.is_visible() {
