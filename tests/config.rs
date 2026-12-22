@@ -731,9 +731,17 @@ fn reset_restores_the_opaque_solid_workspace_live() -> Result<(), Box<dyn std::e
     app.press("enter");
     app.press("escape");
 
-    app.advance(Duration::from_millis(220));
+    // The reset save now carries every animation field, so wait for the
+    // success toast instead of assuming one fixed advance is enough.
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(50));
+            app.render().text().contains("Settings reset")
+        }),
+        "the reset is announced:\n{}",
+        app.render().text()
+    );
     let frame = app.render();
-    assert!(frame.text().contains("Settings reset"), "the reset is announced:\n{}", frame.text());
     // The success toast is a filled card, not the old notice row.
     assert_ne!(text_background(&frame, "Settings reset")?, OpenColor::TRANSPARENT, "the toast is filled");
     // Without a notice row the workspace starts at row 0.

@@ -248,6 +248,11 @@ impl SidebarView {
         &self.scroll
     }
 
+    /// Adopt the live sidebar animation spec.
+    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec) {
+        self.animation.borrow_mut().set_spec(spec);
+    }
+
     /// Recolor the scrollbar after a theme change. Row colors follow `sync`.
     pub(crate) fn apply_theme(&self, theme: &Theme) {
         self.scroll.scrollbar_colors(theme.thumb, theme.track);

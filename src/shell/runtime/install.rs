@@ -45,6 +45,8 @@ pub(crate) struct ShellInstall<'a> {
     pub(crate) context_menu: crate::config::ContextMenuSettings,
     /// The validated keybinding settings.
     pub(crate) keys: KeyConfig,
+    /// The validated per-surface animation settings.
+    pub(crate) animations: crate::config::AnimationSettings,
     /// The startup warnings.
     pub(crate) startup_warnings: Vec<String>,
     /// The config location for atomic saves.
@@ -78,6 +80,7 @@ impl Default for ShellInstall<'_> {
             notifications: crate::config::NotificationSettings::default(),
             context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
+            animations: crate::config::AnimationSettings::default(),
             startup_warnings: Vec::new(),
             config_location: None,
             places: None,
@@ -137,6 +140,7 @@ pub(super) fn install_with_icon_setup(
         notifications,
         context_menu,
         keys,
+        animations,
         mut startup_warnings,
         config_location,
         places,
@@ -180,6 +184,9 @@ pub(super) fn install_with_icon_setup(
                 .unwrap_or_else(|| Arc::new(SystemListingBackend::new(archive_index_cache_mode))),
         },
     );
+    // The loaded animation specs are the state's one snapshot; every surface
+    // reads them from there, so this event is the only boot write.
+    let _ = runtime.state.transition(ShellEvent::AnimationsChanged(animations));
     configure_icons(&mut runtime.icon_runtime);
     if let IconRuntimeDiagnostics::Unavailable(error) = runtime.icon_runtime.diagnostics() {
         let message = format!("Icons unavailable: {}", super::notify_ops::ended(&error.to_string()));

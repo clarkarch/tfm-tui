@@ -74,6 +74,7 @@ impl ShellRuntime {
         let icon_settings = self.state.settings_context().icons();
         let phase = self.state.dialog_phase().unwrap_or(crate::shell::state::OverlayPhase::Open);
         self.dialog_view.set_phase(phase);
+        self.dialog_view.set_animation_spec(self.state.animation_spec(crate::config::AnimationSurface::Dialog));
         self.dialog_view.sync(
             app,
             &dialog,

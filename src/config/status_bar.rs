@@ -522,6 +522,7 @@ impl StatusBarSettings {
             | ConfigChange::NotificationBarStyle(_)
             | ConfigChange::NotificationShowIcons(_)
             | ConfigChange::NotificationAnimation(_)
+            | ConfigChange::Animation(..)
             | ConfigChange::TerminalEnabled(_)
             | ConfigChange::TerminalHeight(_)
             | ConfigChange::TerminalInsideFileView(_)

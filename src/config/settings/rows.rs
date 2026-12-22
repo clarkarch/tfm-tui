@@ -1,10 +1,11 @@
 //! The schema-key to row-id map and every row's current value text.
 
 use super::{
-    SettingsContext, SettingsModel, SettingsRow,
-    labels::{mode_label, theme_label},
+    SettingDirection, SettingsAdjustment, SettingsContext, SettingsModel, SettingsRow,
+    labels::{mode_label, next_index, step_size, theme_label},
     on_off, performance,
 };
+use crate::config::animation::{AnimationField, AnimationSurface, AnimationValue, Ease, SlideDir};
 use crate::config::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec,
     SidebarKey, StatusBarKey, TerminalKey,
@@ -124,7 +125,14 @@ impl SettingsModel {
                 AdvancedKey::LogConsole => SettingsRowId::LogConsole,
             },
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
-            ConfigKey::Animation(_) => return None,
+            ConfigKey::Animation(animation) => {
+                // The directory bar is the top bar's container, so its keys
+                // alias that spec and get no second Settings row.
+                if animation.surface() == AnimationSurface::DirectoryBar {
+                    return None;
+                }
+                SettingsRowId::Animation(animation.surface(), animation.field())
+            }
             ConfigKey::ContextMenu(context_key) => match context_key {
                 ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
                 ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
@@ -138,10 +146,16 @@ impl SettingsModel {
             },
         };
         let value = self.row_value(id, context);
+        // No divider or header row kind exists in the Settings view, so an
+        // animation row names its surface in the label instead (TD-182).
+        let label = match id {
+            SettingsRowId::Animation(surface, field) => format!("{}: {}", surface.label(), field.label()),
+            _ => spec.label.to_owned(),
+        };
         Some(SettingsRow {
             id,
             category: spec.category,
-            label: spec.label,
+            label,
             help: spec.help,
             tradeoff: spec.tradeoff,
             value,
@@ -286,6 +300,7 @@ impl SettingsModel {
             SettingsRowId::ContextTypeAhead => on_off(context.context_menu().type_ahead()),
             SettingsRowId::ContextAnimateReorder => on_off(context.context_menu().animate_reorder()),
             SettingsRowId::ContextReorderMs => format!("{} ms", context.context_menu().reorder_ms()),
+            SettingsRowId::Animation(surface, field) => animation_text(context.animations.spec(surface).value(field)),
             // Reset, clear, and binding rows are built by their own modules;
             // this arm only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => String::new(),
@@ -293,6 +308,95 @@ impl SettingsModel {
                 KeymapPreset::Tfm => "Tfm".to_owned(),
                 KeymapPreset::Yazi => "Yazi".to_owned(),
             },
+        }
+    }
+}
+
+/// One animation field's display text.
+fn animation_text(value: AnimationValue) -> String {
+    match value {
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) => on_off(value),
+        AnimationValue::Fade(value) | AnimationValue::Stagger(value) => format!("{value}%"),
+        AnimationValue::Slide(value) => format!("{value} cells"),
+        AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => format!("{value} ms"),
+        AnimationValue::MaxItems(value) => value.to_string(),
+        AnimationValue::SlideDir(value) => value.as_str().to_owned(),
+        AnimationValue::Ease(value) => value.as_str().to_owned(),
+    }
+}
+
+/// Build the validated adjustment for one animation row.
+pub(super) fn animation_adjustment(
+    model: &SettingsModel,
+    surface: AnimationSurface,
+    field: AnimationField,
+    direction: SettingDirection,
+    context: &SettingsContext,
+) -> SettingsAdjustment {
+    let value = adjust_animation(surface, field, direction, context);
+    let key = crate::config::AnimationKey::new(surface, field);
+    SettingsAdjustment {
+        settings: model.settings.clone(),
+        change: crate::config::writer::ConfigChange::Animation(key, value),
+    }
+}
+
+/// Step one animation field and return its next value.
+///
+/// The cycle bounds are practical editing ranges, not validation limits: a
+/// typed config can still hold any value the schema accepts.
+fn adjust_animation(
+    surface: AnimationSurface,
+    field: AnimationField,
+    direction: SettingDirection,
+    context: &SettingsContext,
+) -> AnimationValue {
+    let spec = context.animations.spec(surface);
+    match field {
+        AnimationField::Enabled => AnimationValue::Enabled(!spec.enabled()),
+        AnimationField::Exit => AnimationValue::Exit(!spec.exit()),
+        AnimationField::Fade => {
+            AnimationValue::Fade(u8::try_from(step_size(u16::from(spec.fade()), (0, 100), 10, direction)).unwrap_or(0))
+        }
+        AnimationField::Stagger => AnimationValue::Stagger(
+            u8::try_from(step_size(u16::from(spec.stagger()), (0, 100), 10, direction)).unwrap_or(0),
+        ),
+        AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 8), 1, direction)),
+        AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 1000), 20, direction)),
+        AnimationField::ExitMs => AnimationValue::ExitMs(step_size(spec.exit_ms(), (0, 1000), 20, direction)),
+        AnimationField::MaxItems => {
+            // The row edits 0 to 2000, but a typed config may hold more. Step
+            // from the real value instead of silently clamping it first.
+            const TOP: u32 = 2000;
+            let current = spec.max_items();
+            let next = if current > TOP {
+                match direction {
+                    SettingDirection::Previous => current.saturating_sub(100).max(TOP),
+                    SettingDirection::Next => 0,
+                }
+            } else {
+                u32::from(step_size(u16::try_from(current).unwrap_or(0), (0, 2000), 100, direction))
+            };
+            AnimationValue::MaxItems(next)
+        }
+        AnimationField::SlideDir => {
+            let choices = [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];
+            let index = choices.iter().position(|choice| *choice == spec.slide_dir()).unwrap_or(0);
+            AnimationValue::SlideDir(
+                choices
+                    .get(next_index(index, choices.len(), direction).unwrap_or(0))
+                    .copied()
+                    .unwrap_or(SlideDir::Auto),
+            )
+        }
+        AnimationField::Ease => {
+            let index = Ease::ALL.iter().position(|choice| *choice == spec.ease()).unwrap_or(0);
+            AnimationValue::Ease(
+                Ease::ALL
+                    .get(next_index(index, Ease::ALL.len(), direction).unwrap_or(0))
+                    .copied()
+                    .unwrap_or(Ease::OutQuad),
+            )
         }
     }
 }
@@ -510,6 +614,8 @@ pub(crate) enum SettingsRowId {
     ContextAnimateReorder,
     /// The reorder animation length.
     ContextReorderMs,
+    /// One animation field of one surface.
+    Animation(AnimationSurface, AnimationField),
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The one-shot cache clear row.

@@ -69,6 +69,11 @@ impl OverlayEntrance {
         }
     }
 
+    /// Adopt the live spec for this surface.
+    pub(crate) fn set_spec(&mut self, spec: AnimationSpec) {
+        self.spec = spec;
+    }
+
     /// Start an entrance for a replaced document. Returns whether to arm.
     pub(crate) fn enter(&mut self, rows: Vec<View>, document: String) -> bool {
         self.rows = rows;
@@ -156,15 +161,14 @@ pub(crate) fn drive(
     slot: &mut Option<Rc<RefCell<OverlayEntrance>>>,
     app: &App,
     proxy: &AppProxy,
-    surface: crate::config::animation::AnimationSurface,
+    spec: AnimationSpec,
     settle: fn(u64) -> ShellEvent,
     phase: crate::shell::state::OverlayPhase,
     rows: Vec<View>,
     document: String,
 ) {
-    let shared = slot.get_or_insert_with(|| {
-        Rc::new(RefCell::new(OverlayEntrance::new(app, proxy, AnimationSpec::for_surface(surface), settle)))
-    });
+    let shared = slot.get_or_insert_with(|| Rc::new(RefCell::new(OverlayEntrance::new(app, proxy, spec, settle))));
+    shared.borrow_mut().set_spec(spec);
     let arm = {
         let mut animation = shared.borrow_mut();
         match phase {

@@ -333,6 +333,15 @@ impl ShellRuntime {
             crate::log::info("config", &format!("apply {label}"));
             self.apply_reloaded_change(cx, &change);
         }
+        // Animation specs are one document, so a reload replaces them once
+        // instead of replaying one sync per field.
+        if self.state.animations() != config.animations {
+            for effect in self.state.transition(ShellEvent::AnimationsChanged(config.animations)) {
+                self.apply_effect(cx.app(), effect);
+            }
+            self.sync_file_area(cx.app());
+            self.sync_menu();
+        }
     }
 
     /// Apply a change that came from a config reload, without saving it back.

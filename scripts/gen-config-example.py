@@ -69,21 +69,23 @@ animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', '
 animation_help = {
     'Enabled': 'Animate this surface\'s items.',
     'Fade': 'Starting opacity percent: 0 is no fade, 100 starts invisible.',
-    'Slide': 'Travel in cells: 0 is no translate.',
+    'Slide': 'Travel in cells: 0 is no translate. The Settings row steps 0 to 8.',
     'SlideDir': 'Choose auto, left, right, up, or down.',
     'Stagger': 'Spread the item starts over this percent of the duration.',
     'Ease': 'Pick the easing curve.',
-    'Ms': 'Entrance duration in milliseconds; 0 shows the final frame at once.',
+    'Ms': 'Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.',
     'Exit': 'Run the leaving half; off drops the old items at once.',
-    'ExitMs': 'Exit duration in milliseconds; 0 drops the old items at once.',
-    'MaxItems': 'Above this many items the surface skips the animation.',
+    'ExitMs': 'Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.',
+    'MaxItems': 'Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.',
 }
 for surface in surfaces:
     for name in fields:
         default = 'true' if surface == 'Toast' and name in ('Enabled', 'Exit') else animation_defaults[name]
         specs.append(dict(section='animations.' + kebab(surface), toml=kebab(name),
                           default=default,
-                          help=animation_help[name], kind=animation_kinds[name]))
+                          help=('Terminal output is not animated; this setting is ignored.'
+                                if surface == 'Terminal' else animation_help[name]),
+                          kind=animation_kinds[name]))
 
 actions = []
 for m in re.finditer(r'\((\w+), "([^"]*)", "([^"]*)", "([^"]*)", "([^"]*)", &\[([^\]]*)\]\),',
@@ -127,7 +129,8 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "performance": "Cache and rendering settings.",
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
-           "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
+           "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings.",
+           "animations.terminal": "The terminal keeps this spec for shape consistency but never animates its output."}
 for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "notifications", "keys", "context-menu", "performance", "advanced"] + ['animations.' + kebab(surface) for surface in surfaces]:
     lines.append((f"[{sec}]", None))
     lines.append((None, headers.get(sec, f"Entrance and exit settings for the {sec.split('.')[-1]} surface.")))

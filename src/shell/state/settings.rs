@@ -50,6 +50,12 @@ settings_getters! {
 }
 
 impl ShellState {
+    /// Adopt a whole animation document.
+    pub(super) fn animations_changed(&mut self, settings: crate::config::AnimationSettings) -> Vec<ShellEffect> {
+        self.animations = settings;
+        Vec::new()
+    }
+
     /// The authoritative running interface style.
     #[must_use]
     pub(crate) const fn ui_style(&self) -> UiStyle {
@@ -78,6 +84,21 @@ impl ShellState {
     #[must_use]
     pub(crate) const fn terminal(&self) -> &crate::config::TerminalSettings {
         &self.terminal
+    }
+
+    /// Every surface's running animation spec.
+    #[must_use]
+    pub(crate) const fn animations(&self) -> crate::config::AnimationSettings {
+        self.animations
+    }
+
+    /// One surface's running animation spec.
+    #[must_use]
+    pub(crate) const fn animation_spec(
+        &self,
+        surface: crate::config::AnimationSurface,
+    ) -> crate::config::AnimationSpec {
+        self.animations.spec(surface)
     }
 
     /// The double-click window in milliseconds.
@@ -185,6 +206,7 @@ impl ShellState {
             keys: self.key_config.clone(),
             context_menu: self.context_menu.clone(),
             icon_cache: self.icon_cache,
+            animations: self.animations,
         })
         .with_archive_index_cache(self.archive_index_cache)
         .with_scrim(self.scrim)
@@ -373,6 +395,7 @@ impl ShellState {
             ConfigChange::ContextMenuDocument(document) => {
                 self.context_menu = document.clone();
             }
+            ConfigChange::Animation(key, value) => self.animations.set(key.surface(), *value),
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }

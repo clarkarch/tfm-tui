@@ -53,6 +53,7 @@ impl ShellRuntime {
             context_document: &context_document,
             settings_focused: matches!(state.as_ref(), Some(MenuState::Settings { .. })),
             phase: self.state.menu_phase().unwrap_or(crate::shell::state::OverlayPhase::Open),
+            animation: self.state.animation_spec(crate::config::AnimationSurface::Menu),
         };
         self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 

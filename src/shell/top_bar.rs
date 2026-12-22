@@ -201,6 +201,11 @@ impl TopBarView {
         layout::point_inside(self.sort_control.rect(), column, row)
     }
 
+    /// Adopt the live top-bar animation spec.
+    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec) {
+        self.animation.borrow_mut().set_spec(spec);
+    }
+
     /// The top-bar control at one cell, if any. Covers every clickable
     /// control so a menu pass-through can replay the click itself.
     pub(crate) fn control_for_point(&self, column: u16, row: u16) -> Option<TopBarClick> {

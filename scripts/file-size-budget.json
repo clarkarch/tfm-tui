@@ -3,10 +3,11 @@
   "files": {
     "src/config/loader.rs": 1064,
     "src/config/schema/mod.rs": 1586,
-    "src/config/settings.rs": 633,
+    "src/config/settings.rs": 637,
     "src/notify/model.rs": 753,
     "src/ops/mod.rs": 711,
     "src/shell/context_settings_view.rs": 750,
+    "src/shell/state/mod.rs": 602,
     "src/theme/assets.rs": 3595
   }
 }

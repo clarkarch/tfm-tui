@@ -370,6 +370,8 @@ pub(crate) enum ShellEvent {
     SaveFailed(String),
     /// Synchronize the Settings model with a live theme change.
     ThemeSettingsChanged(ThemeSettings),
+    /// Replace the per-surface animation specs after a load, reload, or edit.
+    AnimationsChanged(crate::config::AnimationSettings),
     /// Open the search box from the file region.
     OpenSearch,
     /// Open the in-row path editor from the file region.
@@ -637,8 +639,8 @@ pub(crate) struct ShellState {
     context_page: Option<crate::shell::context_settings::ContextPage>,
     /// The last overlay closing token handed out.
     next_overlay_token: u64,
-    /// The per-surface animation specs the overlays read. Stage 3 feeds the
-    /// loaded config here; until then it holds the surface defaults.
+    /// The one live animation snapshot. `ShellState::transition` is its only
+    /// mutator (`AnimationsChanged`, or a Settings edit via `apply_config_change`).
     animations: crate::config::AnimationSettings,
 }
 
@@ -698,6 +700,7 @@ impl ShellState {
             ShellEvent::SaveSucceeded => self.save_succeeded(),
             ShellEvent::SaveFailed(message) => self.save_failed(message),
             ShellEvent::ThemeSettingsChanged(settings) => self.theme_settings_changed(settings),
+            ShellEvent::AnimationsChanged(settings) => self.animations_changed(settings),
             ShellEvent::OpenSearch => self.open_search(),
             ShellEvent::OpenPathEditor { draft } => self.open_path_editor(draft),
             ShellEvent::ChangePathDraft { draft } => self.change_path_draft(draft),

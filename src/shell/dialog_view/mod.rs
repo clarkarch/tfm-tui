@@ -80,6 +80,7 @@ pub(crate) struct DialogView {
     panel_rect: (u16, u16, u16, u16),
     body_rows: Vec<View>,
     animation: std::rc::Rc<std::cell::RefCell<OverlayEntrance>>,
+    animation_spec: AnimationSpec,
     phase: OverlayPhase,
 }
 
@@ -201,6 +202,7 @@ impl DialogView {
                 AnimationSpec::for_surface(AnimationSurface::Dialog),
                 |token| ShellEvent::DialogExitSettled { token },
             ))),
+            animation_spec: AnimationSpec::for_surface(AnimationSurface::Dialog),
             phase: OverlayPhase::Open,
         };
         view.apply_ui_style(UiStyle::Solid);
@@ -503,6 +505,11 @@ impl DialogView {
         self.sync_animation(dialog);
     }
 
+    /// Adopt the live dialog animation spec.
+    pub(crate) fn set_animation_spec(&mut self, spec: AnimationSpec) {
+        self.animation_spec = spec;
+    }
+
     /// Run the entrance or exit over the mounted body rows.
     fn sync_animation(&mut self, dialog: &Dialog) {
         let document = format!(
@@ -513,6 +520,7 @@ impl DialogView {
         let rows = self.body_rows.clone();
         let arm = {
             let mut animation = self.animation.borrow_mut();
+            animation.set_spec(self.animation_spec);
             match self.phase {
                 OverlayPhase::Closing { token } => animation.exit(token, rows),
                 OverlayPhase::Open => animation.enter(rows, document),

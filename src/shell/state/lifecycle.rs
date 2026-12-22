@@ -200,6 +200,7 @@ impl ShellEvent {
                 | Self::ResizeRegion { .. }
                 | Self::CollapseRegion { .. }
                 | Self::ThemeSettingsChanged(_)
+                | Self::AnimationsChanged(_)
                 | Self::SaveSucceeded
                 | Self::SaveFailed(_)
                 | Self::NavigatePath(_)
@@ -314,6 +315,22 @@ mod tests {
 
         assert!(state.menu_view().is_none(), "Escape settles the exit at once");
         assert!(effects.contains(&ShellEffect::MenuChanged));
+    }
+
+    #[test]
+    fn an_animation_reload_still_applies_while_an_overlay_closes() {
+        let mut state = state();
+        enable_exit(&mut state, AnimationSurface::Menu);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::CloseMenu);
+        assert!(state.overlay_is_closing());
+
+        let mut next = state.animations();
+        next.set(AnimationSurface::Menu, AnimationValue::Fade(40));
+        let effects = state.transition(ShellEvent::AnimationsChanged(next));
+
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.animation_spec(AnimationSurface::Menu).fade(), 40, "the reload is not dropped");
     }
 
     #[test]

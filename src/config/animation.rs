@@ -7,6 +7,11 @@
 //! preview, and terminal. The fields are shared even where a surface ignores
 //! one, so a surface never needs a second spec shape.
 //!
+//! The directory bar is not a separate widget: the top bar is mounted inside
+//! it, so `[animations.directory-bar]` is an alias of the top-bar spec. Reading
+//! or writing either surface reaches the same one spec, and the crumbs are
+//! never animated twice.
+//!
 //! ## Defaults
 //!
 //! Content surfaces start disabled. Toast starts enabled with exit on, because
@@ -233,14 +238,18 @@ impl AnimationField {
         match self {
             Self::Enabled => "Animate this surface's items.",
             Self::Fade => "Starting opacity percent: 0 is no fade, 100 starts invisible.",
-            Self::Slide => "Travel in cells: 0 is no translate.",
+            Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 8.",
             Self::SlideDir => "Choose auto, left, right, up, or down.",
             Self::Stagger => "Spread the item starts over this percent of the duration.",
             Self::Ease => "Pick the easing curve.",
-            Self::Ms => "Entrance duration in milliseconds; 0 shows the final frame at once.",
+            Self::Ms => {
+                "Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20."
+            }
             Self::Exit => "Run the leaving half; off drops the old items at once.",
-            Self::ExitMs => "Exit duration in milliseconds; 0 drops the old items at once.",
-            Self::MaxItems => "Above this many items the surface skips the animation.",
+            Self::ExitMs => "Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.",
+            Self::MaxItems => {
+                "Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept."
+            }
         }
     }
 
@@ -615,7 +624,6 @@ pub struct AnimationSettings {
     files: AnimationSpec,
     sidebar: AnimationSpec,
     top_bar: AnimationSpec,
-    directory_bar: AnimationSpec,
     tab_strip: AnimationSpec,
     status_bar: AnimationSpec,
     menu: AnimationSpec,
@@ -632,7 +640,6 @@ impl Default for AnimationSettings {
             files: AnimationSpec::for_surface(AnimationSurface::Files),
             sidebar: AnimationSpec::for_surface(AnimationSurface::Sidebar),
             top_bar: AnimationSpec::for_surface(AnimationSurface::TopBar),
-            directory_bar: AnimationSpec::for_surface(AnimationSurface::DirectoryBar),
             tab_strip: AnimationSpec::for_surface(AnimationSurface::TabStrip),
             status_bar: AnimationSpec::for_surface(AnimationSurface::StatusBar),
             menu: AnimationSpec::for_surface(AnimationSurface::Menu),
@@ -652,8 +659,7 @@ impl AnimationSettings {
         match surface {
             AnimationSurface::Files => self.files,
             AnimationSurface::Sidebar => self.sidebar,
-            AnimationSurface::TopBar => self.top_bar,
-            AnimationSurface::DirectoryBar => self.directory_bar,
+            AnimationSurface::TopBar | AnimationSurface::DirectoryBar => self.top_bar,
             AnimationSurface::TabStrip => self.tab_strip,
             AnimationSurface::StatusBar => self.status_bar,
             AnimationSurface::Menu => self.menu,
@@ -696,8 +702,7 @@ impl AnimationSettings {
         match surface {
             AnimationSurface::Files => &mut self.files,
             AnimationSurface::Sidebar => &mut self.sidebar,
-            AnimationSurface::TopBar => &mut self.top_bar,
-            AnimationSurface::DirectoryBar => &mut self.directory_bar,
+            AnimationSurface::TopBar | AnimationSurface::DirectoryBar => &mut self.top_bar,
             AnimationSurface::TabStrip => &mut self.tab_strip,
             AnimationSurface::StatusBar => &mut self.status_bar,
             AnimationSurface::Menu => &mut self.menu,

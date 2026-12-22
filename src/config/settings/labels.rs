@@ -13,7 +13,7 @@ pub(super) fn row_matches(row: &SettingsRow, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    !match_ranges(row.label, query).is_empty()
+    !match_ranges(&row.label, query).is_empty()
         || !match_ranges(row.help, query).is_empty()
         || !match_ranges(&row.value, query).is_empty()
 }
@@ -174,7 +174,7 @@ mod tests {
         let row = |id, category, toggle| SettingsRow {
             id,
             category,
-            label: "",
+            label: String::new(),
             help: "",
             tradeoff: None,
             value: String::new(),

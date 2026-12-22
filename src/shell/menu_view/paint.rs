@@ -5,7 +5,6 @@
 //! are the only painted widgets; the scrim and panel background never are.
 
 use super::{MenuPaint, MenuView};
-use crate::config::animation::AnimationSurface;
 use crate::shell::overlay_entrance::drive;
 use crate::shell::state::{MenuView as MenuState, ShellEvent};
 use opentui::prelude::View;
@@ -19,7 +18,7 @@ impl MenuView {
             &mut self.animation,
             &self.app,
             &self.proxy,
-            AnimationSurface::Menu,
+            paint.animation,
             |token| ShellEvent::MenuExitSettled { token },
             paint.phase,
             rows,

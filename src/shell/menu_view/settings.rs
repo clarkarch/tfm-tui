@@ -443,7 +443,7 @@ impl MenuView {
                 let is_selected = selected == Some(row.id);
                 let row_match_fg = if is_selected { selected_match_fg } else { match_fg };
                 let label_ranges =
-                    if highlight { crate::config::settings::match_ranges(row.label, query) } else { Vec::new() };
+                    if highlight { crate::config::settings::match_ranges(&row.label, query) } else { Vec::new() };
                 let value_ranges =
                     if highlight { crate::config::settings::match_ranges(&row.value, query) } else { Vec::new() };
                 let label_signature = signature(&label_ranges);
@@ -454,12 +454,12 @@ impl MenuView {
                     || widgets.label_match_fg != row_match_fg
                 {
                     let content = if label_ranges.is_empty() {
-                        row.label.into()
+                        row.label.clone().into()
                     } else {
-                        crate::shell::label::styled_content(row.label, &label_ranges, row_match_fg)
+                        crate::shell::label::styled_content(&row.label, &label_ranges, row_match_fg)
                     };
                     widgets.label.set_text(content);
-                    widgets.label_source = row.label.to_owned();
+                    widgets.label_source = row.label.clone();
                     widgets.label_ranges = label_signature;
                     widgets.label_match_fg = row_match_fg;
                 }

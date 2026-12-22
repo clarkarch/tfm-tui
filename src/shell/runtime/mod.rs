@@ -1972,6 +1972,7 @@ mod tests {
                 notifications: crate::config::NotificationSettings::default(),
                 context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
+                animations: crate::config::AnimationSettings::default(),
                 startup_warnings: vec!["existing warning".to_owned()],
                 config_location: None,
                 places: Some(tree.places()),

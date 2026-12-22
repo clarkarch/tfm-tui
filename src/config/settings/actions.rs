@@ -20,7 +20,7 @@ pub(super) fn rows(query: &str) -> Vec<SettingsRow> {
         SettingsRow {
             id: SettingsRowId::ClearCache,
             category: SettingsCategory::Advanced,
-            label: "Clear cache",
+            label: "Clear cache".to_owned(),
             help: "Delete saved thumbnails and icons.",
             tradeoff: Some("They rebuild the next time they're shown."),
             value: String::new(),
@@ -29,7 +29,7 @@ pub(super) fn rows(query: &str) -> Vec<SettingsRow> {
         SettingsRow {
             id: SettingsRowId::ResetDefaults,
             category: SettingsCategory::Advanced,
-            label: "Reset settings",
+            label: "Reset settings".to_owned(),
             help: "Restore every setting to its default and save.",
             tradeoff: Some("This replaces your current settings."),
             value: String::new(),

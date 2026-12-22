@@ -216,6 +216,8 @@ pub enum ConfigChange {
     NotificationAnimation(bool),
     /// Replace the complete right-click menu document.
     ContextMenuDocument(crate::config::context_menu::ContextMenuSettings),
+    /// Change one animation field of one surface.
+    Animation(crate::config::AnimationKey, crate::config::AnimationValue),
 }
 
 impl ConfigChange {
@@ -341,9 +343,11 @@ impl ConfigChange {
                 crate::config::AnimationField::Enabled,
             )),
             Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(crate::config::schema::ContextMenuKey::Enabled),
+            Self::Animation(key, _) => ConfigKey::Animation(*key),
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive string table keeps every config change in one place")]
     fn status_string(&self) -> Option<&'static str> {
         match self {
             Self::StatusBarAlign(value) => Some(value.as_str()),
@@ -435,6 +439,7 @@ impl ConfigChange {
             | Self::NotificationDurationMs(_)
             | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
+            | Self::Animation(..)
             | Self::TerminalEnabled(_)
             | Self::TerminalHeight(_)
             | Self::TerminalInsideFileView(_)
@@ -465,6 +470,7 @@ impl ConfigChange {
                 Value::String(mode.as_str().to_owned())
             }
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
+            Self::Animation(_, value) => animation_value(*value),
             Self::PreviewEnabled(enabled)
             | Self::PreviewLineNumbers(enabled)
             | Self::PreviewInfoDetails(enabled)
@@ -552,6 +558,21 @@ impl ConfigChange {
                 self.status_string().map_or(Value::String(String::new()), |text| Value::String(text.to_owned()))
             }
         }
+    }
+}
+
+/// The TOML value for one animation field.
+fn animation_value(value: crate::config::AnimationValue) -> Value {
+    use crate::config::AnimationValue;
+    match value {
+        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) => Value::Boolean(enabled),
+        AnimationValue::Fade(spread) | AnimationValue::Stagger(spread) => Value::Integer(i64::from(spread)),
+        AnimationValue::Slide(travel) | AnimationValue::Ms(travel) | AnimationValue::ExitMs(travel) => {
+            Value::Integer(i64::from(travel))
+        }
+        AnimationValue::MaxItems(count) => Value::Integer(i64::from(count)),
+        AnimationValue::SlideDir(direction) => Value::String(direction.as_str().to_owned()),
+        AnimationValue::Ease(ease) => Value::String(ease.as_str().to_owned()),
     }
 }
 

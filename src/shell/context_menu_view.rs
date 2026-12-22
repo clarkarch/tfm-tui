@@ -77,6 +77,7 @@ pub(crate) struct ContextMenuView {
     close_registered: bool,
     animation: Option<Rc<RefCell<OverlayEntrance>>>,
     phase: OverlayPhase,
+    animation_spec: crate::config::AnimationSpec,
 }
 
 impl ContextMenuView {
@@ -163,6 +164,7 @@ impl ContextMenuView {
             close_registered: false,
             animation: None,
             phase: OverlayPhase::Open,
+            animation_spec: crate::config::AnimationSpec::for_surface(AnimationSurface::ContextMenu),
         }
     }
 
@@ -184,6 +186,11 @@ impl ContextMenuView {
     /// Sets the shell lifecycle phase for the next paint.
     pub(crate) fn set_phase(&mut self, phase: OverlayPhase) {
         self.phase = phase;
+    }
+
+    /// Adopts the live right-click animation spec.
+    pub(crate) fn set_animation_spec(&mut self, spec: crate::config::AnimationSpec) {
+        self.animation_spec = spec;
     }
 
     /// The layer root, for the outside-click handler.
@@ -269,7 +276,7 @@ impl ContextMenuView {
             &mut self.animation,
             app,
             proxy,
-            AnimationSurface::ContextMenu,
+            self.animation_spec,
             |token| ShellEvent::ContextMenuExitSettled { token },
             self.phase,
             rows,

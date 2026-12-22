@@ -294,6 +294,11 @@ impl TabStripView {
         &self.root
     }
 
+    /// Adopt the live tab-strip animation spec.
+    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec) {
+        self.animation.borrow_mut().set_spec(spec);
+    }
+
     /// Point the strip's pointer closures at another pane after a pane swap.
     pub(crate) fn rebind_side(&mut self, side: crate::panes::layout::PaneSide) {
         self.side.set(side);

@@ -8,6 +8,7 @@ mod status;
 
 use build::{build_files, build_sidebar, terminal_close_background, terminal_close_highlight};
 pub(crate) use focus::ShellFocusAdapter;
+pub(crate) use status::StatusMotion;
 
 use super::layout::ShellLayout;
 use super::preview_view::PreviewView;
@@ -60,6 +61,8 @@ struct FileWidgets {
     list: Option<ScrollBox>,
     status: View,
     status_text: Text,
+    /// The one-item entrance over the status text.
+    status_animation: Rc<std::cell::RefCell<status::StatusEntrance>>,
     /// The current status text tone for this pane.
     status_tone: StatusTone,
 }

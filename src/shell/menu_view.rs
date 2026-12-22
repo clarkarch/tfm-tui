@@ -77,6 +77,8 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) settings_focused: bool,
     /// Whether the menu is open or finishing its exit.
     pub(crate) phase: OverlayPhase,
+    /// The live menu animation spec.
+    pub(crate) animation: crate::config::AnimationSpec,
 }
 
 /// The Settings category column width in cells.

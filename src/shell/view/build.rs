@@ -55,6 +55,8 @@ pub(super) fn build_files(
         Text::new(app, "0 selected").fg(theme.muted).wrap(WrapMode::None).truncate(true).selectable(false);
     status_text.grow(1.0);
     let status = View::new(app).row().height(1).bg(theme.background).padding_x(1).child(&status_text);
+    let status_animation =
+        std::rc::Rc::new(std::cell::RefCell::new(super::status::StatusEntrance::new(status_text.clone())));
     let status_proxy = proxy.clone();
     status.on_click(move |_, _| {
         let _ = status_proxy.send(RuntimeEvent::StatusBarClick);
@@ -81,6 +83,7 @@ pub(super) fn build_files(
         list: None,
         status,
         status_text,
+        status_animation,
         status_tone: StatusTone::Summary,
     }
 }

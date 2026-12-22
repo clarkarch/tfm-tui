@@ -1,9 +1,11 @@
 //! Animation schema rows: one row per surface field.
 //!
 //! Rows are generated from [`AnimationSurface::ALL`] and [`AnimationField::ALL`]
-//! so a new field or surface cannot forget its schema entry. Every row is
-//! hidden from the Settings GUI for now; the Animations category is filled in a
-//! later stage.
+//! so a new field or surface cannot forget its schema entry. Rows are visible
+//! Settings choices, except the directory bar: it aliases the top-bar spec, so
+//! its rows stay loadable TOML but hidden from the list to avoid two rows
+//! editing one value. The row label names its surface because the Settings view
+//! has no divider or header row kind.
 
 use super::{
     ConfigKey, SettingKind, SettingSpec, SettingValue, SettingsCategory, SettingsPresentation, ValidationError,
@@ -13,6 +15,12 @@ use crate::config::animation::{
     AnimationField, AnimationSurface, AnimationValue, Ease, FADE_RANGE, STAGGER_RANGE, SlideDir, default_text,
 };
 use toml::Value;
+
+/// The one help line every terminal animation row shows.
+///
+/// The drawer's items are live PTY lines, so the surface keeps the shared spec
+/// shape but never animates. See the plan's "Why terminal is excluded".
+const TERMINAL_HELP: &str = "Terminal output is not animated; this setting is ignored.";
 
 /// Every animation row in surface then field order.
 pub(super) fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
@@ -25,9 +33,13 @@ pub(super) fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
             label: field.label(),
             category: SettingsCategory::Animations,
             default_text: default_text(surface, field),
-            help: field.help(),
+            help: if surface == AnimationSurface::Terminal { TERMINAL_HELP } else { field.help() },
             tradeoff: None,
-            presentation: SettingsPresentation::Hidden,
+            presentation: if surface == AnimationSurface::DirectoryBar {
+                SettingsPresentation::Hidden
+            } else {
+                SettingsPresentation::Choice
+            },
             gate: None,
         })
     })
@@ -118,11 +130,18 @@ mod tests {
     use toml::Value;
 
     #[test]
-    fn every_surface_field_has_one_hidden_row() {
+    fn every_surface_field_has_one_row_and_the_directory_bar_is_hidden() {
         let rows: Vec<_> = specs().collect();
         assert_eq!(rows.len(), 120);
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Animations));
-        assert!(rows.iter().all(|row| row.presentation == crate::config::schema::SettingsPresentation::Hidden));
+        let visible: Vec<_> =
+            rows.iter().filter(|row| row.presentation == crate::config::schema::SettingsPresentation::Choice).collect();
+        assert_eq!(visible.len(), 110, "the ten directory-bar rows stay hidden aliases");
+        assert!(
+            rows.iter()
+                .filter(|row| row.section == "animations.directory-bar")
+                .all(|row| row.presentation == crate::config::schema::SettingsPresentation::Hidden)
+        );
         let first = rows.first().copied().expect("a row");
         assert_eq!(first.section, "animations.files");
         assert_eq!(first.toml_key, "enabled");

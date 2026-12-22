@@ -254,6 +254,8 @@ settings_context! {
     context_menu: super::context_menu::ContextMenuSettings,
     /// The icon cache mode.
     icon_cache: crate::thumbs::CacheMode,
+    /// The per-surface animation specs.
+    animations: crate::config::AnimationSettings,
 }
 
 settings_getters! {
@@ -378,7 +380,7 @@ impl SettingsModel {
                 let row = SettingsRow {
                     id: SettingsRowId::Binding(action),
                     category: SettingsCategory::Keys,
-                    label: action.label(),
+                    label: action.label().to_owned(),
                     help: action.help(),
                     tradeoff: None,
                     value,
@@ -405,6 +407,9 @@ impl SettingsModel {
         context: &SettingsContext,
     ) -> Option<SettingsAdjustment> {
         match id {
+            SettingsRowId::Animation(surface, field) => {
+                Some(rows::animation_adjustment(self, surface, field, direction, context))
+            }
             SettingsRowId::Terminal(key) => self.adjust_terminal(key, direction, context),
             SettingsRowId::FileView
             | SettingsRowId::ShowHidden
@@ -831,6 +836,7 @@ mod tests {
             keys: KeyConfig::default(),
             context_menu: crate::config::ContextMenuSettings::default(),
             icon_cache: crate::thumbs::CacheMode::Disk,
+            animations: crate::config::AnimationSettings::default(),
         }
     }
 
@@ -891,7 +897,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 184);
+        assert_eq!(rows.len(), 294);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -961,14 +967,69 @@ mod tests {
                 ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
                     assert!(row.is_none(), "{:?} is intentionally rowless", spec.key);
                 }
-                ConfigKey::Animation(_) => {
-                    assert!(row.is_none(), "{:?} waits for the Animations category in stage 9", spec.key);
+                ConfigKey::Animation(animation)
+                    if animation.surface() == crate::config::AnimationSurface::DirectoryBar =>
+                {
+                    assert!(row.is_none(), "the directory-bar alias gets no second row");
                 }
                 _ => assert!(row.is_some(), "{:?} has no Settings row", spec.key),
             }
         }
         let animation_specs = specs().filter(|spec| matches!(spec.key, ConfigKey::Animation(_))).count();
-        assert_eq!(animation_specs, 120, "every surface field is rowless until stage 9");
+        assert_eq!(animation_specs, 120, "every surface field has a spec");
+        let hidden = specs()
+            .filter(|spec| {
+                matches!(
+                    spec.key,
+                    ConfigKey::Animation(animation)
+                        if animation.surface() == crate::config::AnimationSurface::DirectoryBar
+                )
+            })
+            .count();
+        assert_eq!(hidden, 10, "the directory bar's ten fields are hidden aliases");
+    }
+
+    #[test]
+    fn an_animation_row_shows_its_surface_and_adjusts_one_field() {
+        use crate::config::animation::{AnimationField, AnimationKey, AnimationSurface, AnimationValue};
+
+        let model = model();
+        let context = context(UiStyle::Solid);
+        let id = SettingsRowId::Animation(AnimationSurface::Files, AnimationField::Fade);
+        let rows = model.rows("", &context, Some(crate::config::schema::SettingsCategory::Animations));
+        let row = rows.iter().find(|row| row.id == id).expect("the animation row shows");
+        assert_eq!(row.label, "Files: Fade", "the label names its surface");
+        assert_eq!(row.value, "100%");
+
+        let adjustment = model.adjust(id, SettingDirection::Next, &context).expect("the row adjusts");
+        assert_eq!(
+            adjustment.change,
+            ConfigChange::Animation(
+                AnimationKey::new(AnimationSurface::Files, AnimationField::Fade),
+                AnimationValue::Fade(0)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_max_items_above_the_editing_range_steps_from_the_real_value() {
+        use crate::config::animation::{AnimationField, AnimationKey, AnimationSurface, AnimationValue};
+
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::Files, AnimationValue::MaxItems(5000));
+        let context = SettingsContext::new(SettingsInputs { animations, ..inputs() });
+        let model = model();
+        let id = SettingsRowId::Animation(AnimationSurface::Files, AnimationField::MaxItems);
+        let key = AnimationKey::new(AnimationSurface::Files, AnimationField::MaxItems);
+
+        let down = model.adjust(id, SettingDirection::Previous, &context).expect("the row adjusts");
+        assert_eq!(
+            down.change,
+            ConfigChange::Animation(key, AnimationValue::MaxItems(4900)),
+            "steps down from the real value instead of clamping it first"
+        );
+        let up = model.adjust(id, SettingDirection::Next, &context).expect("the row adjusts");
+        assert_eq!(up.change, ConfigChange::Animation(key, AnimationValue::MaxItems(0)), "wraps to the bottom");
     }
 
     #[test]
@@ -1601,7 +1662,8 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 8);
+        // The terminal settings plus the ten surface-prefixed terminal animation rows.
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 18);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);

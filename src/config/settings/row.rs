@@ -13,7 +13,7 @@ pub(crate) struct SettingsRow {
     /// The owning category.
     pub(crate) category: SettingsCategory,
     /// The human-readable row label.
-    pub(crate) label: &'static str,
+    pub(crate) label: String,
     /// The short help text.
     pub(crate) help: &'static str,
     /// The visible tradeoff, when the setting has one.

@@ -1978,7 +1978,9 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 113);
+        // Every animation surface field is a row, except the directory bar's
+        // ten aliases of the top-bar spec.
+        assert_eq!(rows.len(), 223);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2101,7 +2103,9 @@ mod tests {
         assert_eq!(rows[92].category, SettingsCategory::Keys);
         assert!(rows[93..102].iter().all(|row| row.category == SettingsCategory::ContextMenu));
         assert!(rows[102..109].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[109..].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[109..113].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert_eq!(rows[113..].len(), 110, "the directory-bar aliases are hidden");
+        assert!(rows[113..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,

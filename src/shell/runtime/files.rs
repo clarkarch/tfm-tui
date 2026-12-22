@@ -14,8 +14,8 @@ use crate::fs::virtual_places::trash_files_dir;
 use crate::icons::catalog::{CLOCK_ROLE, FOLDER_ROLE, INFORMATION_ROLE, STAR_ROLE, TRASH_ROLE};
 use crate::panes::layout::PaneSide;
 use crate::shell::grid::GridPaint;
-use crate::shell::status::{StatusEvent, StatusSummary};
-use crate::shell::view::{FileMessage, FileMessagePaint};
+use crate::shell::status::{StatusContent, StatusEvent, StatusMessage, StatusSummary};
+use crate::shell::view::{FileMessage, FileMessagePaint, StatusMotion};
 use opentui::prelude::App;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -256,7 +256,7 @@ impl ShellRuntime {
             windowed_rendering: self.state.windowed_rendering(),
             smooth_scrolling: self.state.smooth_scrolling(),
             smooth_scroll_ms: self.state.smooth_scroll_ms(),
-            animation: crate::config::AnimationSpec::for_surface(crate::config::AnimationSurface::Files),
+            animation: self.state.animation_spec(crate::config::AnimationSurface::Files),
             thumbs: &mut self.thumbs,
             side,
         };
@@ -434,7 +434,16 @@ impl ShellRuntime {
         let width =
             shell_layout.pane_status_content_width(viewport, split, side, self.state.ui_style(), settings.padding());
         let (label, align, tone) = pane.status.line(app, &summary, settings, width);
-        self.view.set_status(side, label, align, tone);
+        // Progress lines tick their spinner and counts continuously, so they
+        // update at rest. A summary or a navigation/drag transient is a real
+        // document change and enters with the live spec.
+        let motion = match pane.status.content() {
+            StatusContent::Transient { message: StatusMessage::Progress { .. }, .. } => StatusMotion::Skip,
+            StatusContent::Summary | StatusContent::Transient { .. } => {
+                StatusMotion::Animate(self.state.animation_spec(crate::config::AnimationSurface::StatusBar))
+            }
+        };
+        self.view.set_status(side, label, align, tone, motion);
         self.layout_preview(shell_layout);
         self.sync_preview(app);
         self.paint_preview_info();

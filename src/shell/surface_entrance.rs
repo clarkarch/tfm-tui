@@ -204,8 +204,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         self.ticker = Some(ticker);
     }
 
-    /// Replace the spec, for tests that enable a surface.
-    #[cfg(test)]
+    /// Replace the spec from the live config.
     pub(crate) fn set_spec(&mut self, spec: AnimationSpec) {
         self.spec = spec;
     }

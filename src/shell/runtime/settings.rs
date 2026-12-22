@@ -371,6 +371,18 @@ impl ShellRuntime {
                 self.view.set_resize_enabled(*enabled);
                 self.sync_menu();
             }
+            ConfigChange::Animation(..) => {
+                // Every surface reads its spec from the state snapshot on the
+                // next sync, so one repaint pass carries the new value.
+                self.sync_file_area(cx.app());
+                self.sync_menu();
+                if self.state.context_menu().is_some() {
+                    self.sync_context_menu(cx.app());
+                }
+                if self.state.dialog().is_some() {
+                    self.sync_dialog(cx.app());
+                }
+            }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 

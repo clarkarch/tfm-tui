@@ -273,6 +273,7 @@ impl ShellRuntime {
         let icons = &mut self.icon_runtime;
         let phase = self.state.context_menu_phase().unwrap_or(crate::shell::state::OverlayPhase::Open);
         self.context_view.set_phase(phase);
+        self.context_view.set_animation_spec(self.state.animation_spec(crate::config::AnimationSurface::ContextMenu));
         self.context_view.sync(app, &menu, &document, &resolved, icons, settings, &self.proxy, viewport);
     }
 
