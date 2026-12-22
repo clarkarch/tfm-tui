@@ -1,9 +1,9 @@
 {
   "default": 600,
   "files": {
-    "src/config/loader.rs": 1115,
-    "src/config/schema/mod.rs": 1701,
-    "src/config/settings.rs": 652,
+    "src/config/loader.rs": 1064,
+    "src/config/schema/mod.rs": 1586,
+    "src/config/settings.rs": 633,
     "src/notify/model.rs": 753,
     "src/ops/mod.rs": 711,
     "src/shell/context_menu_view.rs": 618,

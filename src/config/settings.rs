@@ -662,10 +662,6 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::NotificationShowIcons(!context.notifications().show_icons()),
             }),
-            SettingsRowId::NotificationAnimation => Some(SettingsAdjustment {
-                settings: self.settings.clone(),
-                change: ConfigChange::NotificationAnimation(!context.notifications().animation()),
-            }),
             SettingsRowId::ContextEnabled
             | SettingsRowId::ContextShowIcons
             | SettingsRowId::ContextShowShortcuts
@@ -895,7 +891,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 185);
+        assert_eq!(rows.len(), 184);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -965,9 +961,14 @@ mod tests {
                 ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
                     assert!(row.is_none(), "{:?} is intentionally rowless", spec.key);
                 }
+                ConfigKey::Animation(_) => {
+                    assert!(row.is_none(), "{:?} waits for the Animations category in stage 9", spec.key);
+                }
                 _ => assert!(row.is_some(), "{:?} has no Settings row", spec.key),
             }
         }
+        let animation_specs = specs().filter(|spec| matches!(spec.key, ConfigKey::Animation(_))).count();
+        assert_eq!(animation_specs, 120, "every surface field is rowless until stage 9");
     }
 
     #[test]
@@ -1915,7 +1916,7 @@ mod notification_tests {
         );
         let model = SettingsModel::new(ThemeSettings::default());
         let rows = model.rows("", &context, Some(SettingsCategory::Notifications));
-        assert_eq!(rows.len(), 7, "every notification row lives in its own category");
+        assert_eq!(rows.len(), 6, "every notification row lives in its own category");
         let duration = rows.iter().find(|row| row.id == SettingsRowId::NotificationDurationMs).expect("duration");
         assert_eq!(duration.value, "3000 ms");
         let verbosity = rows.iter().find(|row| row.id == SettingsRowId::NotificationVerbosity).expect("verbosity");
@@ -1929,8 +1930,6 @@ mod notification_tests {
         assert_eq!(bar.value, "Blocks");
         let icons = rows.iter().find(|row| row.id == SettingsRowId::NotificationShowIcons).expect("show icons");
         assert_eq!(icons.value, "Off");
-        let animation = rows.iter().find(|row| row.id == SettingsRowId::NotificationAnimation).expect("animation");
-        assert_eq!(animation.value, "On");
 
         let change = model
             .adjust(SettingsRowId::NotificationDurationMs, SettingDirection::Next, &context)
@@ -1965,11 +1964,6 @@ mod notification_tests {
             .expect("show icons adjusts")
             .change;
         assert_eq!(change, ConfigChange::NotificationShowIcons(true));
-        let change = model
-            .adjust(SettingsRowId::NotificationAnimation, SettingDirection::Next, &context)
-            .expect("animation adjusts")
-            .change;
-        assert_eq!(change, ConfigChange::NotificationAnimation(false));
     }
 
     #[test]

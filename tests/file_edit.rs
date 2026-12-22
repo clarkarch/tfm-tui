@@ -49,6 +49,7 @@ impl Tree {
                 advanced: tfm::config::AdvancedSettings::default(),
                 performance: tfm::config::PerformanceSettings::default(),
                 notifications: tfm::config::NotificationSettings::default(),
+                animations: tfm::config::AnimationSettings::default(),
                 context_menu: tfm::config::ContextMenuSettings::default(),
             },
             location: ConfigLocation { path: self.1.join("config.toml"), origin: ConfigOrigin::Default },

@@ -48,6 +48,7 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
         SettingValue::NotificationVerbosity(value) => Value::String(value.as_str().to_owned()),
         SettingValue::ToastPosition(value) => Value::String(value.as_str().to_owned()),
         SettingValue::BarStyle(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::Animation(value) => animation_to_toml(*value),
         SettingValue::OverlayCorner(value) => Value::String(value.as_str().to_owned()),
         SettingValue::LogLevel(value) => Value::String(value.as_str().to_owned()),
         SettingValue::InfoMode(value) => Value::String(value.as_str().to_owned()),
@@ -61,6 +62,21 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
     }
 }
 
+/// Render one animation field value back to TOML.
+fn animation_to_toml(value: crate::config::animation::AnimationValue) -> Value {
+    use crate::config::animation::AnimationValue;
+    match value {
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) => Value::Boolean(value),
+        AnimationValue::Fade(value) | AnimationValue::Stagger(value) => Value::Integer(i64::from(value)),
+        AnimationValue::Slide(value) | AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => {
+            Value::Integer(i64::from(value))
+        }
+        AnimationValue::MaxItems(value) => Value::Integer(i64::from(value)),
+        AnimationValue::SlideDir(value) => Value::String(value.as_str().to_owned()),
+        AnimationValue::Ease(value) => Value::String(value.as_str().to_owned()),
+    }
+}
+
 /// The TOML section name for one config key.
 pub(super) fn spec_section(key: ConfigKey) -> String {
     spec_for(key).map_or_else(|| "appearance".to_owned(), |spec| spec.section.to_owned())
@@ -68,6 +84,16 @@ pub(super) fn spec_section(key: ConfigKey) -> String {
 
 pub(super) fn spec_for(key: ConfigKey) -> Option<SettingSpec> {
     specs().find(|spec| spec.key == key)
+}
+
+/// Resolve one dotted section path to its table, creating missing tables.
+pub(super) fn section_table_mut<'a>(table: &'a mut Table, section: &str) -> Option<&'a mut Table> {
+    let mut current = table;
+    for part in section.split('.') {
+        let entry = current.entry(part.to_owned()).or_insert_with(|| Value::Table(Table::new()));
+        current = entry.as_table_mut()?;
+    }
+    Some(current)
 }
 
 /// One clean table holding every supported setting at its default.
@@ -96,8 +122,8 @@ pub(super) fn default_table() -> Table {
             },
             _ => Value::String(spec.default_text.to_owned()),
         };
-        let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
-        if let Some(section) = section.as_table_mut() {
+        let section = section_table_mut(&mut table, spec.section);
+        if let Some(section) = section {
             section.insert(spec.toml_key.to_owned(), value);
         }
     }
@@ -131,25 +157,30 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 "[notifications]" => output.push_str("# Notification settings.\n"),
                 "[keys]" => output.push_str("# Shortcut settings.\n"),
                 "[context-menu]" => output.push_str("# Right-click menu behavior, layout, and custom commands.\n"),
+                _ if section.starts_with("[animations.") => {
+                    output.push_str("# Entrance and exit animation settings.\n");
+                }
                 _ => {}
             }
         }
 
-        if matches!(
-            section,
-            "[appearance]"
-                | "[file-view]"
-                | "[sidebar]"
-                | "[behavior]"
-                | "[preview]"
-                | "[terminal]"
-                | "[status-bar]"
-                | "[advanced]"
-                | "[performance]"
-                | "[notifications]"
-                | "[keys]"
-                | "[context-menu]"
-        ) && let Some((key, _)) = trimmed.split_once('=')
+        if (section.starts_with("[animations.")
+            || matches!(
+                section,
+                "[appearance]"
+                    | "[file-view]"
+                    | "[sidebar]"
+                    | "[behavior]"
+                    | "[preview]"
+                    | "[terminal]"
+                    | "[status-bar]"
+                    | "[advanced]"
+                    | "[performance]"
+                    | "[notifications]"
+                    | "[keys]"
+                    | "[context-menu]"
+            ))
+            && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim().trim_matches('"');
             let section_name = section.trim_start_matches('[').trim_end_matches(']');

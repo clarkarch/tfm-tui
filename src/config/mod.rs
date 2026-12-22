@@ -30,6 +30,7 @@
 //! produces an exact warning instead of being silently dropped.
 
 pub mod advanced;
+pub mod animation;
 pub mod behavior;
 pub mod browser;
 pub mod context_menu;
@@ -52,6 +53,9 @@ pub mod writer;
 pub use crate::thumbs::CacheMode;
 pub use crate::thumbs::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
 pub use advanced::{AdvancedSettings, OverlayCorner};
+pub use animation::{
+    AnimationField, AnimationKey, AnimationSettings, AnimationSpec, AnimationSurface, AnimationValue, Ease, SlideDir,
+};
 pub use behavior::{
     BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DOUBLE_CLICK_MS_RANGE, DRAG_THRESHOLD_CELLS_DEFAULT,
     DRAG_THRESHOLD_CELLS_RANGE, LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE, RESIZE_EDGES_DEFAULT,

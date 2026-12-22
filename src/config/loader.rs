@@ -19,11 +19,14 @@ use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
 use toml::Value;
 
+mod animation;
 mod behavior;
 mod browser;
+mod notification;
 mod sidebar;
 
 use behavior::BehaviorLoading;
+use notification::NotificationLoading;
 
 /// One immutable config snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +57,8 @@ pub struct Config {
     pub keys: crate::keys::config::KeyConfig,
     /// The validated notification settings.
     pub notifications: super::notification::NotificationSettings,
+    /// The validated entrance and exit settings per surface.
+    pub animations: super::animation::AnimationSettings,
     /// The validated right-click menu document.
     pub context_menu: super::context_menu::ContextMenuSettings,
 }
@@ -285,6 +290,7 @@ struct EntryBuckets {
     advanced: Vec<(ConfigKey, String, Value)>,
     performance: Vec<(ConfigKey, String, Value)>,
     notifications: Vec<(ConfigKey, String, Value)>,
+    animations: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
     context_menu: Vec<(ConfigKey, String, Value)>,
     context_document: Option<super::context_menu::ContextMenuSettings>,
@@ -309,6 +315,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::Advanced(_) => &mut buckets.advanced,
         ConfigKey::Performance(_) => &mut buckets.performance,
         ConfigKey::Notification(_) => &mut buckets.notifications,
+        ConfigKey::Animation(_) => &mut buckets.animations,
         ConfigKey::ContextMenu(_) => &mut buckets.context_menu,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
@@ -320,23 +327,43 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
 /// Entries carry the setting path as written, so warnings name the section
 /// the user's file actually contains. Legacy entries lose to an already
 /// collected current-section entry: the surface section wins duplicates.
+#[allow(clippy::too_many_lines, reason = "one routing pass keeps every section and warning together")]
 fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, warnings: &mut Vec<ConfigWarning>) {
+    if section == "animations" {
+        match value.as_table() {
+            Some(surfaces) => {
+                let mut surfaces: Vec<_> = surfaces.iter().collect();
+                surfaces.sort_by(|first, second| first.0.cmp(second.0));
+                for (surface, value) in surfaces {
+                    collect_section(&format!("animations.{surface}"), value, buckets, warnings);
+                }
+            }
+            None => warnings.push(ConfigWarning::InvalidValue {
+                setting: section.to_owned(),
+                value: display_value(value),
+                expected: "a table".to_owned(),
+                fallback: "the default animations".to_owned(),
+            }),
+        }
+        return;
+    }
     let legacy_section = matches!(section, "theme" | "ui" | "browser");
-    let current = matches!(
-        section,
-        "appearance"
-            | "file-view"
-            | "sidebar"
-            | "preview"
-            | "terminal"
-            | "behavior"
-            | "status-bar"
-            | "advanced"
-            | "performance"
-            | "notifications"
-            | "keys"
-            | "context-menu"
-    );
+    let current = section.starts_with("animations.")
+        || matches!(
+            section,
+            "appearance"
+                | "file-view"
+                | "sidebar"
+                | "preview"
+                | "terminal"
+                | "behavior"
+                | "status-bar"
+                | "advanced"
+                | "performance"
+                | "notifications"
+                | "keys"
+                | "context-menu"
+        );
     if !legacy_section && !current {
         if value.is_table() {
             warnings.push(ConfigWarning::UnsupportedSection { section: section.to_owned() });
@@ -438,6 +465,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut advanced = AdvancedLoading::default();
     let mut performance = PerformanceLoading::default();
     let mut notifications = NotificationLoading::default();
+    let mut animations = super::animation::AnimationSettings::default();
     let mut context_menu = ContextMenuLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
@@ -468,7 +496,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_status_bar(&buckets.status_bar, &mut status_bar, &mut warnings);
     apply_advanced(&buckets.advanced, &mut advanced, &mut warnings);
     apply_performance(&buckets.performance, &mut performance, &mut warnings);
-    apply_notification(&buckets.notifications, &mut notifications, &mut warnings);
+    notification::apply(&buckets.notifications, &mut notifications, &mut warnings);
+    animation::apply(&buckets.animations, &mut animations, &mut warnings);
     apply_context_menu(&buckets.context_menu, &mut context_menu, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
@@ -602,7 +631,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             notifications: super::notification::NotificationSettings::new(
                 notifications.duration_ms.unwrap_or(crate::config::NOTIFICATION_DURATION_DEFAULT),
                 notifications.desktop.unwrap_or_default(),
-                notifications.animation.unwrap_or(crate::config::NOTIFICATION_ANIMATION_DEFAULT),
+                animations.spec(super::animation::AnimationSurface::Toast).enabled(),
             )
             .with_presentation(
                 notifications.verbosity.unwrap_or(super::notification::NOTIFICATION_VERBOSITY_DEFAULT),
@@ -649,6 +678,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 }
                 document
             },
+            animations,
         },
         warnings,
     )
@@ -726,18 +756,6 @@ struct PerformanceLoading {
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
     icon_cache: Option<crate::thumbs::CacheMode>,
     archive_index_cache: Option<crate::thumbs::CacheMode>,
-}
-
-/// The notification settings still being loaded from `[notifications]`.
-#[derive(Default)]
-struct NotificationLoading {
-    duration_ms: Option<u16>,
-    verbosity: Option<super::notification::NotificationVerbosity>,
-    desktop: Option<super::notification::DesktopNoticePolicy>,
-    position: Option<super::notification::ToastPosition>,
-    bar_style: Option<super::notification::BarStyle>,
-    show_icons: Option<bool>,
-    animation: Option<bool>,
 }
 
 /// The context-menu behavior still being loaded from `[context-menu]`.
@@ -1101,69 +1119,6 @@ fn apply_performance(
     }
 }
 
-fn apply_notification(
-    entries: &[(ConfigKey, String, Value)],
-    notification: &mut NotificationLoading,
-    warnings: &mut Vec<ConfigWarning>,
-) {
-    for (config_key, setting, value) in entries {
-        let setting = setting.clone();
-        match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => match config_key {
-                ConfigKey::Notification(super::schema::NotificationKey::ShowIcons) => {
-                    notification.show_icons = Some(enabled);
-                }
-                ConfigKey::Notification(super::schema::NotificationKey::Animation) => {
-                    notification.animation = Some(enabled);
-                }
-                _ => {}
-            },
-            Ok(SettingValue::Integer(number)) => {
-                if let Ok(size) = u16::try_from(number) {
-                    notification.duration_ms = Some(super::notification::NotificationDuration::new(size).get());
-                }
-            }
-            Ok(SettingValue::DesktopNoticePolicy(policy)) => notification.desktop = Some(policy),
-            Ok(SettingValue::NotificationVerbosity(verbosity)) => notification.verbosity = Some(verbosity),
-            Ok(SettingValue::ToastPosition(position)) => notification.position = Some(position),
-            Ok(SettingValue::BarStyle(style)) => notification.bar_style = Some(style),
-            Ok(_) => {}
-            Err(error) => {
-                warnings.push(ConfigWarning::InvalidValue {
-                    setting,
-                    value: display_value(value),
-                    expected: error.expected.to_owned(),
-                    fallback: fallback_for(*config_key, &error),
-                });
-                match config_key {
-                    ConfigKey::Notification(super::schema::NotificationKey::DurationMs) => {
-                        notification.duration_ms = Some(crate::config::NOTIFICATION_DURATION_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::Desktop) => {
-                        notification.desktop = Some(crate::config::DESKTOP_NOTICE_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::Verbosity) => {
-                        notification.verbosity = Some(super::notification::NOTIFICATION_VERBOSITY_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::Position) => {
-                        notification.position = Some(super::notification::TOAST_POSITION_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::BarStyle) => {
-                        notification.bar_style = Some(super::notification::BAR_STYLE_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::ShowIcons) => {
-                        notification.show_icons = Some(super::notification::SHOW_ICONS_DEFAULT);
-                    }
-                    ConfigKey::Notification(super::schema::NotificationKey::Animation) => {
-                        notification.animation = Some(crate::config::NOTIFICATION_ANIMATION_DEFAULT);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
 fn apply_context_menu(
     entries: &[(ConfigKey, String, Value)],
     context: &mut ContextMenuLoading,
@@ -1400,7 +1355,12 @@ mod tests {
         assert_eq!(loaded.config.notifications.position(), crate::config::notification::ToastPosition::BottomLeft);
         assert_eq!(loaded.config.notifications.bar_style(), crate::config::notification::BarStyle::Pipes);
         assert!(loaded.config.notifications.show_icons());
-        assert_eq!(loaded.warnings, Vec::new());
+        assert!(!loaded.config.animations.spec(crate::config::AnimationSurface::Toast).enabled());
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "Settings warning: 'notifications.animation' moved to 'animations.toast.enabled'; save to update the file."
+        );
 
         let legacy = TestPath::new("notifications-legacy");
         let loaded = load_text(&legacy, "[ui]\ntoast-duration-ms = 1400\n").expect("the legacy duration should load");

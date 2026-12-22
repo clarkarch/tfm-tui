@@ -48,7 +48,6 @@ impl SettingsModel {
                 NotificationKey::Position => SettingsRowId::NotificationPosition,
                 NotificationKey::BarStyle => SettingsRowId::NotificationBarStyle,
                 NotificationKey::ShowIcons => SettingsRowId::NotificationShowIcons,
-                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
             },
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::FileView(browser_key) => match browser_key {
@@ -125,6 +124,7 @@ impl SettingsModel {
                 AdvancedKey::LogConsole => SettingsRowId::LogConsole,
             },
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
+            ConfigKey::Animation(_) => return None,
             ConfigKey::ContextMenu(context_key) => match context_key {
                 ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
                 ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
@@ -277,7 +277,6 @@ impl SettingsModel {
             SettingsRowId::NotificationPosition => context.notifications().position().label().to_owned(),
             SettingsRowId::NotificationBarStyle => context.notifications().bar_style().label().to_owned(),
             SettingsRowId::NotificationShowIcons => on_off(context.notifications().show_icons()),
-            SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
             SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
             SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
             SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
@@ -483,8 +482,6 @@ pub(crate) enum SettingsRowId {
     NotificationBarStyle,
     /// Whether the level icon column is shown.
     NotificationShowIcons,
-    /// Whether toast motion is enabled.
-    NotificationAnimation,
     /// Whether thumbnails are generated.
     Thumbnails,
     /// The largest thumbnail source in MiB.

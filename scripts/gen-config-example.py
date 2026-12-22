@@ -43,6 +43,48 @@ for m in re.finditer(r'const (\w+_SPEC): SettingSpec = SettingSpec \{(.*?)\n\};'
                       default=field('default_text').strip('"'), help=field('help').strip('"'),
                       kind=field('kind').split('::')[-1]))
 
+# Animation rows are built from tables at runtime, so read the same source
+# tables. The schema drift test fails if this copy and the schema disagree.
+animation_source = open('src/config/animation.rs').read()
+
+
+def animation_names(constant):
+    block = re.search(r'pub const ALL: \[Self; %s\] = \[(.*?)\];' % constant, animation_source, re.S)
+    return re.findall(r'Self::(\w+)', block.group(1))
+
+
+def kebab(name):
+    return re.sub(r'(?<!^)(?=[A-Z])', '-', name).lower()
+
+
+surfaces = animation_names('SURFACE_COUNT')
+fields = animation_names('FIELD_COUNT')
+# Mirrors `default_text`; the schema drift test fails if it drifts.
+animation_defaults = {'Enabled': 'false', 'Exit': 'false', 'Fade': '100', 'Slide': '2',
+                      'SlideDir': 'auto', 'Stagger': '60', 'Ease': 'out-quad',
+                      'Ms': '160', 'ExitMs': '100', 'MaxItems': '500'}
+animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', 'Slide': 'Integer',
+                   'Stagger': 'Integer', 'Ms': 'Integer', 'ExitMs': 'Integer', 'MaxItems': 'Integer',
+                   'SlideDir': 'AnimationSlideDir', 'Ease': 'AnimationEase'}
+animation_help = {
+    'Enabled': 'Animate this surface\'s items.',
+    'Fade': 'Starting opacity percent: 0 is no fade, 100 starts invisible.',
+    'Slide': 'Travel in cells: 0 is no translate.',
+    'SlideDir': 'Choose auto, left, right, up, or down.',
+    'Stagger': 'Spread the item starts over this percent of the duration.',
+    'Ease': 'Pick the easing curve.',
+    'Ms': 'Entrance duration in milliseconds; 0 shows the final frame at once.',
+    'Exit': 'Run the leaving half; off drops the old items at once.',
+    'ExitMs': 'Exit duration in milliseconds; 0 drops the old items at once.',
+    'MaxItems': 'Above this many items the surface skips the animation.',
+}
+for surface in surfaces:
+    for name in fields:
+        default = 'true' if surface == 'Toast' and name in ('Enabled', 'Exit') else animation_defaults[name]
+        specs.append(dict(section='animations.' + kebab(surface), toml=kebab(name),
+                          default=default,
+                          help=animation_help[name], kind=animation_kinds[name]))
+
 actions = []
 for m in re.finditer(r'\((\w+), "([^"]*)", "([^"]*)", "([^"]*)", "([^"]*)", &\[([^\]]*)\]\),',
                      open('src/keys/action.rs').read()):
@@ -86,9 +128,9 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings."}
-for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "notifications", "keys", "context-menu", "performance", "advanced"]:
+for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "notifications", "keys", "context-menu", "performance", "advanced"] + ['animations.' + kebab(surface) for surface in surfaces]:
     lines.append((f"[{sec}]", None))
-    lines.append((None, headers[sec]))
+    lines.append((None, headers.get(sec, f"Entrance and exit settings for the {sec.split('.')[-1]} surface.")))
     for sp in specs:
         if sp['section'] != sec:
             continue

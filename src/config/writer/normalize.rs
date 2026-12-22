@@ -45,8 +45,7 @@ fn normalize_moved_section(table: &mut Table, section: &str) {
     for (old_key, config_key, value) in &moves {
         let target_section = schema::section_of(*config_key);
         let target_key = schema::toml_key_of(*config_key);
-        let target = table.entry(target_section).or_insert_with(|| Value::Table(Table::new()));
-        let Some(target) = target.as_table_mut() else {
+        let Some(target) = render::section_table_mut(table, target_section) else {
             continue;
         };
         // The surface section wins duplicates; never overwrite it.

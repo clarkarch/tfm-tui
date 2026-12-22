@@ -164,7 +164,6 @@ desktop = "auto"                           # Send a desktop notice when the term
 position = "top-right"                     # Anchor the toast stack in a corner: top or bottom, left or right.
 bar-style = "blocks"                       # Pick the progress bar glyphs; the percent shows whenever the total is known.
 show-icons = false                         # Show a level icon on each toast; off colors the sentence by level.
-animation = true                           # Slide and fade toasts, and reflow the stack with motion.
 
 [keys]
 # Keybinding settings.
@@ -280,4 +279,160 @@ debug-overlay = false                      # Show frame statistics. Redraws once
 debug-overlay-corner = "top-right"         # Choose where the panel sits.
 log-level = "off"                          # Write diagnostics to tfm.log: off, error, warn, info, or debug.
 log-console = false                        # Show the log console.
+
+[animations.files]
+# Entrance and exit settings for the files surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.sidebar]
+# Entrance and exit settings for the sidebar surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.top-bar]
+# Entrance and exit settings for the top-bar surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.directory-bar]
+# Entrance and exit settings for the directory-bar surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.tab-strip]
+# Entrance and exit settings for the tab-strip surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.status-bar]
+# Entrance and exit settings for the status-bar surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.menu]
+# Entrance and exit settings for the menu surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.context-menu]
+# Entrance and exit settings for the context-menu surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.dialog]
+# Entrance and exit settings for the dialog surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.toast]
+# Entrance and exit settings for the toast surface.
+enabled = true                             # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = true                                # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.preview]
+# Entrance and exit settings for the preview surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
+
+[animations.terminal]
+# Entrance and exit settings for the terminal surface.
+enabled = false                            # Animate this surface's items.
+fade = 100                                 # Starting opacity percent: 0 is no fade, 100 starts invisible.
+slide = 2                                  # Travel in cells: 0 is no translate.
+slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+stagger = 60                               # Spread the item starts over this percent of the duration.
+ease = "out-quad"                          # Pick the easing curve.
+ms = 160                                   # Entrance duration in milliseconds; 0 shows the final frame at once.
+exit = false                               # Run the leaving half; off drops the old items at once.
+exit-ms = 100                              # Exit duration in milliseconds; 0 drops the old items at once.
+max-items = 500                            # Above this many items the surface skips the animation.
 

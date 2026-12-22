@@ -54,6 +54,7 @@ impl Tree {
                 advanced: tfm::config::AdvancedSettings::default(),
                 performance: tfm::config::PerformanceSettings::default(),
                 notifications: tfm::config::NotificationSettings::default(),
+                animations: tfm::config::AnimationSettings::default(),
                 context_menu: {
                     let mut c = tfm::config::ContextMenuSettings::default();
                     c.set_enabled(true);

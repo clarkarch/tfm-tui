@@ -336,9 +336,10 @@ impl ConfigChange {
             Self::NotificationShowIcons(_) => {
                 ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons)
             }
-            Self::NotificationAnimation(_) => {
-                ConfigKey::Notification(crate::config::schema::NotificationKey::Animation)
-            }
+            Self::NotificationAnimation(_) => ConfigKey::Animation(crate::config::schema::AnimationKey::new(
+                crate::config::AnimationSurface::Toast,
+                crate::config::AnimationField::Enabled,
+            )),
             Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(crate::config::schema::ContextMenuKey::Enabled),
         }
     }

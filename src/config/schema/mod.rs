@@ -20,6 +20,7 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{Color, ThemeMode, ThemeName, ThemeOverrides};
 use toml::Value;
 
+mod animation;
 mod behavior;
 mod error;
 mod file_view;
@@ -27,6 +28,8 @@ mod legacy;
 mod performance;
 mod preview;
 mod sidebar;
+
+pub use animation::AnimationKey;
 
 use behavior::{
     DOUBLE_CLICK_MS_SPEC, DRAG_THRESHOLD_CELLS_SPEC, LOADING_DELAY_MS_SPEC, RESIZE_EDGES_SPEC, RESTORE_SESSION_SPEC,
@@ -86,6 +89,8 @@ pub enum ConfigKey {
     Performance(PerformanceKey),
     /// One notification setting from `[notifications]`.
     Notification(NotificationKey),
+    /// One entrance or exit field from `[animations]`.
+    Animation(AnimationKey),
     /// One right-click menu behavior from `[context-menu]`.
     ContextMenu(ContextMenuKey),
     /// The selected keymap preset.
@@ -250,8 +255,6 @@ pub enum NotificationKey {
     BarStyle,
     /// Whether the level icon column is shown.
     ShowIcons,
-    /// Whether toast slide and fade motion runs.
-    Animation,
 }
 
 /// One right-click menu behavior.
@@ -296,6 +299,8 @@ pub enum SettingsCategory {
     Behavior,
     /// Toast and desktop-notice presentation.
     Notifications,
+    /// Entrance and exit motion per surface.
+    Animations,
     /// Keybindings and presets.
     Keys,
     /// The right-click menu layout and commands.
@@ -319,6 +324,7 @@ impl SettingsCategory {
             Self::StatusBar => "Status bar",
             Self::Behavior => "Behavior",
             Self::Notifications => "Notifications",
+            Self::Animations => "Animations",
             Self::Keys => "Keys",
             Self::ContextMenu => "Right-click",
             Self::Performance => "Optimization",
@@ -336,7 +342,7 @@ impl SettingsCategory {
             Self::Preview => crate::icons::catalog::CATEGORY_PREVIEW_ROLE,
             Self::Terminal => crate::icons::catalog::TERMINAL_ROLE,
             Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
-            Self::Behavior => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
+            Self::Behavior | Self::Animations => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
             Self::Notifications => crate::icons::catalog::CATEGORY_NOTIFICATIONS_ROLE,
             Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
             Self::ContextMenu => crate::icons::catalog::CATEGORY_CONTEXT_MENU_ROLE,
@@ -407,6 +413,10 @@ pub enum SettingKind {
     ToastPosition,
     /// The progress bar glyph pair.
     BarStyle,
+    /// An animation slide direction.
+    AnimationSlideDir,
+    /// An animation easing name.
+    AnimationEase,
     /// A debug overlay corner.
     OverlayCorner,
     /// How much detail the diagnostic log keeps.
@@ -1013,20 +1023,6 @@ const NOTIFICATION_SHOW_ICONS_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
-const NOTIFICATION_ANIMATION_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Notification(NotificationKey::Animation),
-    section: "notifications",
-    toml_key: "animation",
-    kind: SettingKind::Boolean,
-    label: "Toast animation",
-    category: SettingsCategory::Notifications,
-    default_text: "true",
-    help: "Slide and fade toasts, and reflow the stack with motion.",
-    tradeoff: Some("Off applies every final position in one frame."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
 const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::KeymapPreset,
     section: "keys",
@@ -1337,7 +1333,6 @@ static BASE_SPECS: &[SettingSpec] = &[
     NOTIFICATION_POSITION_SPEC,
     NOTIFICATION_BAR_STYLE_SPEC,
     NOTIFICATION_SHOW_ICONS_SPEC,
-    NOTIFICATION_ANIMATION_SPEC,
     KEYMAP_PRESET_SPEC,
     CONTEXT_ENABLED_SPEC,
     CONTEXT_SHOW_ICONS_SPEC,
@@ -1363,7 +1358,12 @@ static BASE_SPECS: &[SettingSpec] = &[
 
 /// Visit every supported setting in schema order.
 pub fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
-    BASE_SPECS.iter().copied().chain(ThemeOverrides::keys().map(override_spec)).chain(Action::all().map(binding_spec))
+    BASE_SPECS
+        .iter()
+        .copied()
+        .chain(animation::specs())
+        .chain(ThemeOverrides::keys().map(override_spec))
+        .chain(Action::all().map(binding_spec))
 }
 
 /// Visit every setting that the Settings panel can show.
@@ -1454,6 +1454,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::Advanced(advanced_key) => validate_advanced(advanced_key, value),
         ConfigKey::Performance(performance_key) => validate_performance(performance_key, value),
         ConfigKey::Notification(notification_key) => validate_notification(notification_key, value),
+        ConfigKey::Animation(animation_key) => animation::validate(animation_key, value),
         ConfigKey::ContextMenu(context_key) => validate_context_menu(context_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
@@ -1597,10 +1598,6 @@ fn validate_notification(key: NotificationKey, value: &Value) -> Result<SettingV
         NotificationKey::ShowIcons => match value.as_bool() {
             Some(enabled) => Ok(SettingValue::Boolean(enabled)),
             None => Err(ValidationError::notification_show_icons()),
-        },
-        NotificationKey::Animation => match value.as_bool() {
-            Some(enabled) => Ok(SettingValue::Boolean(enabled)),
-            None => Err(ValidationError::notification_animation()),
         },
     }
 }
@@ -1887,6 +1884,8 @@ pub enum SettingValue {
     ToastPosition(ToastPosition),
     /// A validated progress bar glyph pair.
     BarStyle(BarStyle),
+    /// A validated animation field value.
+    Animation(crate::config::animation::AnimationValue),
     /// A validated debug overlay corner.
     OverlayCorner(OverlayCorner),
     /// A validated diagnostic log level.
@@ -1941,7 +1940,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 223);
+        assert_eq!(rows.len(), 342);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1979,7 +1978,7 @@ mod tests {
     fn visible_settings_have_stable_gui_metadata() {
         let rows: Vec<_> = visible_specs().collect();
 
-        assert_eq!(rows.len(), 114);
+        assert_eq!(rows.len(), 113);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2072,26 +2071,25 @@ mod tests {
         assert_eq!(rows[89].label, "Toast position");
         assert_eq!(rows[90].label, "Progress bar");
         assert_eq!(rows[91].label, "Show icons");
-        assert_eq!(rows[92].label, "Toast animation");
-        assert_eq!(rows[93].label, "Keymap preset");
-        assert_eq!(rows[94].label, "Right-click menus");
-        assert_eq!(rows[95].label, "Show icons");
-        assert_eq!(rows[96].label, "Show shortcut hints");
-        assert_eq!(rows[97].label, "Count items in labels");
-        assert_eq!(rows[98].label, "Show target header");
-        assert_eq!(rows[99].label, "Show Customize row");
-        assert_eq!(rows[100].label, "Type-ahead");
-        assert_eq!(rows[101].label, "Animate reordering");
-        assert_eq!(rows[102].label, "Reorder length");
-        assert_eq!(rows[103].label, "Windowed rendering");
-        assert_eq!(rows[104].label, "Streamed loading");
-        assert_eq!(rows[105].label, "Thumbnails");
-        assert_eq!(rows[106].label, "Thumbnail file cap");
-        assert_eq!(rows[107].label, "Thumbnail cache");
-        assert_eq!(rows[108].label, "Icon cache");
-        assert_eq!(rows[109].label, "Archive index cache");
-        assert_eq!(rows[110].label, "Debug overlay");
-        assert_eq!(rows[111].label, "Corner");
+        assert_eq!(rows[92].label, "Keymap preset");
+        assert_eq!(rows[93].label, "Right-click menus");
+        assert_eq!(rows[94].label, "Show icons");
+        assert_eq!(rows[95].label, "Show shortcut hints");
+        assert_eq!(rows[96].label, "Count items in labels");
+        assert_eq!(rows[97].label, "Show target header");
+        assert_eq!(rows[98].label, "Show Customize row");
+        assert_eq!(rows[99].label, "Type-ahead");
+        assert_eq!(rows[100].label, "Animate reordering");
+        assert_eq!(rows[101].label, "Reorder length");
+        assert_eq!(rows[102].label, "Windowed rendering");
+        assert_eq!(rows[103].label, "Streamed loading");
+        assert_eq!(rows[104].label, "Thumbnails");
+        assert_eq!(rows[105].label, "Thumbnail file cap");
+        assert_eq!(rows[106].label, "Thumbnail cache");
+        assert_eq!(rows[107].label, "Icon cache");
+        assert_eq!(rows[108].label, "Archive index cache");
+        assert_eq!(rows[109].label, "Debug overlay");
+        assert_eq!(rows[110].label, "Corner");
         assert!(rows[..8].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[8..29].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[29..41].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2099,11 +2097,11 @@ mod tests {
         assert!(rows[54..62].iter().all(|row| row.category == SettingsCategory::Terminal));
         assert!(rows[62..78].iter().all(|row| row.category == SettingsCategory::StatusBar));
         assert!(rows[78..86].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert!(rows[86..93].iter().all(|row| row.category == SettingsCategory::Notifications));
-        assert_eq!(rows[93].category, SettingsCategory::Keys);
-        assert!(rows[94..103].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[103..110].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[110..].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[86..92].iter().all(|row| row.category == SettingsCategory::Notifications));
+        assert_eq!(rows[92].category, SettingsCategory::Keys);
+        assert!(rows[93..102].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[102..109].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[109..].iter().all(|row| row.category == SettingsCategory::Advanced));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2128,23 +2126,22 @@ mod tests {
         assert_eq!(rows[89].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
         assert_eq!(rows[90].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
         assert_eq!(rows[91].help, "Show a level icon on each toast; off colors the sentence by level.");
-        assert_eq!(rows[92].help, "Slide and fade toasts, and reflow the stack with motion.");
-        assert_eq!(rows[94].help, "Open the menu on right click.");
-        assert_eq!(rows[103].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[104].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[93].help, "Open the menu on right click.");
+        assert_eq!(rows[102].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[103].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
             rows[80].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
         assert_eq!(rows[82].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[83].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[105].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[106].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[107].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[108].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[109].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[110].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[111].help, "Choose where the panel sits.");
+        assert_eq!(rows[104].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[105].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[106].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[107].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[108].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[109].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[110].help, "Choose where the panel sits.");
         assert!(rows[82].tradeoff.is_some());
         assert!(rows[83].tradeoff.is_some());
         assert!(rows[86].tradeoff.is_some());
@@ -2154,7 +2151,7 @@ mod tests {
         assert!(rows[90].tradeoff.is_none());
         assert!(rows[91].tradeoff.is_none());
         assert!(rows[92].tradeoff.is_some());
-        assert!(rows[93].tradeoff.is_some());
+        assert!(rows[102].tradeoff.is_some());
         assert!(rows[103].tradeoff.is_some());
         assert!(rows[104].tradeoff.is_some());
         assert!(rows[105].tradeoff.is_some());
@@ -2162,8 +2159,7 @@ mod tests {
         assert!(rows[107].tradeoff.is_some());
         assert!(rows[108].tradeoff.is_some());
         assert!(rows[109].tradeoff.is_some());
-        assert!(rows[110].tradeoff.is_some());
-        assert!(rows[111].tradeoff.is_none());
+        assert!(rows[110].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[7].tradeoff.is_some());
@@ -2215,7 +2211,6 @@ mod tests {
         assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::Position)), None);
         assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::BarStyle)), None);
         assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::ShowIcons)), None);
-        assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::Animation)), None);
         assert_eq!(gate(ConfigKey::KeymapPreset), None);
         assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::Enabled)), None);
         assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowShortcuts)), None);
@@ -2711,15 +2706,6 @@ mod tests {
             Err(super::ValidationError::notification_show_icons())
         );
         assert_eq!(super::ValidationError::notification_show_icons().fallback, "false");
-        assert_eq!(
-            validate(ConfigKey::Notification(NotificationKey::Animation), &Value::Boolean(false)),
-            Ok(SettingValue::Boolean(false))
-        );
-        assert_eq!(
-            validate(ConfigKey::Notification(NotificationKey::Animation), &Value::String("yes".to_owned())),
-            Err(super::ValidationError::notification_animation())
-        );
-        assert_eq!(super::ValidationError::notification_animation().fallback, "true");
     }
 
     #[test]
@@ -2747,6 +2733,15 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines, reason = "one test walks every schema spec through the example")]
     fn the_example_config_documents_every_default() {
+        fn lookup<'a>(table: &'a toml::Table, section: &str) -> Option<&'a Value> {
+            let mut parts = section.split('.');
+            let mut value = table.get(parts.next()?)?;
+            for part in parts {
+                value = value.as_table()?.get(part)?;
+            }
+            Some(value)
+        }
+
         let example = include_str!("../../../config.example.toml");
         let table: toml::Table = toml::from_str(example).expect("the example is valid TOML");
         let keys = crate::keys::config::KeyConfig::default();
@@ -2818,10 +2813,7 @@ mod tests {
                         .unwrap_or_else(|_| panic!("{}.{} is valid", spec.section, spec.toml_key));
                 }
                 _ => {
-                    let value = table
-                        .get(spec.section)
-                        .and_then(Value::as_table)
-                        .and_then(|section| section.get(spec.toml_key))
+                    let value = lookup(&table, &format!("{}.{}", spec.section, spec.toml_key))
                         .unwrap_or_else(|| panic!("{}.{} is documented", spec.section, spec.toml_key));
                     let default = match spec.kind {
                         SettingKind::Integer => Value::Integer(spec.default_text.parse().expect("integer default")),
@@ -2835,7 +2827,21 @@ mod tests {
         }
         for (section, value) in &table {
             for name in value.as_table().expect("sections are tables").keys() {
-                assert!(key(section, name).is_some(), "{section}.{name} is a supported setting");
+                if section == "animations" {
+                    let surface = value
+                        .as_table()
+                        .and_then(|table| table.get(name))
+                        .and_then(Value::as_table)
+                        .unwrap_or_else(|| panic!("animations.{name} is a table"));
+                    for field in surface.keys() {
+                        assert!(
+                            key(&format!("animations.{name}"), field).is_some(),
+                            "animations.{name}.{field} is a supported setting"
+                        );
+                    }
+                } else {
+                    assert!(key(section, name).is_some(), "{section}.{name} is a supported setting");
+                }
             }
         }
 

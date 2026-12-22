@@ -75,6 +75,8 @@ pub(crate) mod context_settings_view;
 pub(crate) mod dialog;
 pub(crate) mod dialog_view;
 pub(crate) mod drag_ghost;
+pub mod ease;
+pub mod entrance;
 mod entry_cache;
 mod grid;
 pub(crate) mod inline_edit;

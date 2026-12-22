@@ -2,7 +2,7 @@
 
 use super::path::{ConfigLocation, quoted_path};
 use super::schema::{ConfigKey, SettingValue, validate};
-use super::writer::render::{default_table, render_table, spec_for, spec_section};
+use super::writer::render::{default_table, render_table, section_table_mut, spec_for, spec_section};
 
 use crate::sys;
 use crate::theme::ThemeOverrides;
@@ -499,6 +499,15 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             };
             section.insert(spec.toml_key.to_owned(), change.toml_value());
         }
+        section if section.starts_with("animations.") => {
+            let Some(section) = section_table_mut(table, spec.section) else {
+                return Err(ConfigSaveError::InvalidSection {
+                    section: spec.section.to_owned(),
+                    path: path.to_owned(),
+                });
+            };
+            section.insert(spec.toml_key.to_owned(), change.toml_value());
+        }
         _ => return Err(ConfigSaveError::InvalidSection { section: spec.section.to_owned(), path: path.to_owned() }),
     }
     Ok(())
@@ -825,7 +834,7 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["notifications"]["duration-ms"].as_integer(), Some(2500));
         assert_eq!(table["notifications"]["desktop"].as_str(), Some("off"));
-        assert_eq!(table["notifications"]["animation"].as_bool(), Some(false));
+        assert_eq!(table["animations"]["toast"]["enabled"].as_bool(), Some(false));
         assert_eq!(table["notifications"]["verbosity"].as_str(), Some("errors"));
         assert_eq!(table["notifications"]["position"].as_str(), Some("bottom-left"));
         assert_eq!(table["notifications"]["bar-style"].as_str(), Some("chevrons"));
