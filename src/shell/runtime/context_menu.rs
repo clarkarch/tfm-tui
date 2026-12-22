@@ -21,6 +21,7 @@ use crate::shell::context_menu::{Activation, Build, ContextMenu, MenuTargets};
 use crate::shell::properties::PropsTarget;
 use crate::shell::state::ShellEvent;
 use opentui::prelude::{App, Cx};
+use std::time::Duration;
 
 impl ShellRuntime {
     /// Handles one right click while a menu is open.
@@ -270,6 +271,8 @@ impl ShellRuntime {
         // Split the borrows the view needs: the icon engine and the view are
         // independent fields.
         let icons = &mut self.icon_runtime;
+        let phase = self.state.context_menu_phase().unwrap_or(crate::shell::state::OverlayPhase::Open);
+        self.context_view.set_phase(phase);
         self.context_view.sync(app, &menu, &document, &resolved, icons, settings, &self.proxy, viewport);
     }
 
@@ -293,6 +296,9 @@ impl ShellRuntime {
         area: crate::shell::context_menu::MenuArea,
         index: Option<usize>,
     ) {
+        if self.state.context_menu_phase().is_some_and(crate::shell::state::OverlayPhase::is_closing) {
+            return;
+        }
         let Some(menu) = self.state.context_menu_mut() else {
             return;
         };
@@ -553,7 +559,7 @@ impl ShellRuntime {
                     crate::config::CommandMode::Capture => crate::ops::CommandMode::Capture,
                     crate::config::CommandMode::Detached => crate::ops::CommandMode::Detached,
                 },
-                std::time::Duration::from_millis(u64::from(command.timeout_ms)),
+                Duration::from_millis(u64::from(command.timeout_ms)),
             ));
         }
         if command.confirm {

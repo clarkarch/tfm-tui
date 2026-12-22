@@ -72,6 +72,8 @@ impl ShellRuntime {
         let resolved = self.published_theme;
         let viewport = app.size();
         let icon_settings = self.state.settings_context().icons();
+        let phase = self.state.dialog_phase().unwrap_or(crate::shell::state::OverlayPhase::Open);
+        self.dialog_view.set_phase(phase);
         self.dialog_view.sync(
             app,
             &dialog,
@@ -91,6 +93,10 @@ impl ShellRuntime {
 
     /// Escape answers Skip on a conflict and closes every other dialog.
     pub(super) fn escape_dialog(&mut self, cx: &mut Cx<'_>) {
+        if self.state.dialog_phase().is_some_and(crate::shell::state::OverlayPhase::is_closing) {
+            self.close_dialog(cx);
+            return;
+        }
         if let Some(answer) = self.state.dialog().and_then(Dialog::escape_conflict) {
             self.answer_conflict(cx, answer);
             return;
@@ -108,6 +114,9 @@ impl ShellRuntime {
     }
 
     pub(super) fn activate_dialog(&mut self, cx: &mut Cx<'_>, index: usize) {
+        if self.state.dialog_phase().is_some_and(crate::shell::state::OverlayPhase::is_closing) {
+            return;
+        }
         let Some(dialog) = self.state.dialog().cloned() else {
             return;
         };

@@ -1,9 +1,14 @@
 //! The `OpenTUI` floating menu and Settings panel.
+//!
+//! The panel's rows animate through one shared entrance: a document
+//! replacement enters, the `Closing` phase exits, and a cursor move does
+//! neither. The scrim and panel background never animate, and only `Closed`
+//! hides the layer.
 
 use super::layout::floating_panel_layout;
 use super::runtime::RuntimeEvent;
 use super::state::{
-    HeaderButtonState, MenuView as MenuState, RootMenuItem, SettingsColumn, SettingsCursor, SettingsFocus,
+    HeaderButtonState, MenuView as MenuState, OverlayPhase, RootMenuItem, SettingsColumn, SettingsCursor, SettingsFocus,
 };
 use crate::config::UiStyle;
 use crate::config::schema::SettingsCategory;
@@ -16,10 +21,11 @@ use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
     Sides, Text, Theme as OpenTheme, View, Widget, WrapMode,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 mod keys;
+mod paint;
 mod rows;
 mod settings;
 
@@ -69,6 +75,8 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) context_document: &'a crate::config::ContextMenuSettings,
     /// Whether the Settings page owns focus.
     pub(crate) settings_focused: bool,
+    /// Whether the menu is open or finishing its exit.
+    pub(crate) phase: OverlayPhase,
 }
 
 /// The Settings category column width in cells.
@@ -183,6 +191,7 @@ pub(crate) struct MenuView {
     input: MenuInputAdapter,
     viewport: super::layout::ShellViewport,
     panel_kind: MenuPanelKind,
+    animation: Option<Rc<RefCell<super::overlay_entrance::OverlayEntrance>>>,
 }
 
 impl MenuView {
@@ -301,6 +310,7 @@ impl MenuView {
             input: MenuInputAdapter::new(),
             viewport,
             panel_kind: MenuPanelKind::Root,
+            animation: None,
         };
         view.apply_ui_style(ui_style);
         view.apply_layout(viewport, MenuPanelKind::Root);
@@ -414,6 +424,9 @@ impl MenuView {
     pub(crate) fn sync(&mut self, state: Option<&MenuState>, settings: Option<&SettingsModel>, paint: &MenuPaint<'_>) {
         let Some(state) = state else {
             self.set_visible(false);
+            if let Some(animation) = &self.animation {
+                animation.borrow_mut().clear();
+            }
             return;
         };
         self.set_visible(true);
@@ -532,6 +545,7 @@ impl MenuView {
             }
         }
         self.set_save_error(paint.save_error);
+        self.sync_animation(state, paint);
     }
 
     /// Apply the current `OpenTUI` theme to every menu widget.

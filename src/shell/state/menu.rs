@@ -5,6 +5,8 @@
 //! menu restores its recorded target. Opening the global menu supersedes an
 //! open toolbar first. Escape cannot open the menu from the focused terminal.
 
+use super::OverlayPhase;
+use super::lifecycle::{CloseStep, OverlayKind};
 use super::{FocusTarget, RestoreFocus, ShellEffect, ShellMode, ShellState};
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingsModel, SettingsRowId};
@@ -366,6 +368,7 @@ impl ShellState {
             close_button: HeaderButtonState::Resting,
             search_button: HeaderButtonState::Resting,
             category_hover: None,
+            phase: OverlayPhase::Open,
         };
     }
 
@@ -391,6 +394,9 @@ impl ShellState {
     }
 
     pub(super) fn close_header(&mut self) -> Vec<ShellEffect> {
+        if self.menu_phase().is_some_and(OverlayPhase::is_closing) {
+            return self.close_menu();
+        }
         // On the Right-click editor the panel close returns to the category
         // column instead of dropping out of Settings entirely. With the
         // category column already focused, a second close leaves Settings.
@@ -406,6 +412,14 @@ impl ShellState {
     }
 
     pub(super) fn close_menu(&mut self) -> Vec<ShellEffect> {
+        if self.close_step(OverlayKind::Menu) == CloseStep::Closing {
+            return vec![ShellEffect::MenuChanged];
+        }
+        self.finish_close_menu()
+    }
+
+    /// Drop the menu after its exit settled or was skipped.
+    pub(super) fn finish_close_menu(&mut self) -> Vec<ShellEffect> {
         // Leaving the menu ends the Right-click editor too: a surviving page
         // would keep its filter and swallow the next Escape.
         self.context_page = None;

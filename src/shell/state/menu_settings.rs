@@ -6,7 +6,9 @@
 //! field only exists while the field is open, and collapsing the field clears
 //! the query and returns to the category column.
 
-use super::{MenuView, SettingsColumn, SettingsCursor, SettingsFocus, ShellEffect, ShellMode, ShellState};
+use super::{
+    MenuView, OverlayPhase, SettingsColumn, SettingsCursor, SettingsFocus, ShellEffect, ShellMode, ShellState,
+};
 use crate::config::schema::SettingsCategory;
 use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, SettingsRowId};
 
@@ -180,6 +182,9 @@ impl ShellState {
     }
 
     pub(super) fn escape_menu(&mut self) -> Vec<ShellEffect> {
+        if self.menu_phase().is_some_and(OverlayPhase::is_closing) {
+            return self.close_menu();
+        }
         if let Some(page) = &self.context_page
             && page.insert_slot().is_some()
         {

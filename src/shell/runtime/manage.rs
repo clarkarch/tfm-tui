@@ -16,6 +16,7 @@ use crate::shell::surfaces;
 use opentui::prelude::Cx;
 
 impl ShellRuntime {
+    #[allow(clippy::too_many_lines, reason = "one sync pass sets every menu field together")]
     pub(super) fn sync_menu(&mut self) {
         let state = self.state.menu_view().cloned();
         let settings = self.state.menu_settings().cloned();
@@ -51,6 +52,7 @@ impl ShellRuntime {
             context_page: context_page.as_ref(),
             context_document: &context_document,
             settings_focused: matches!(state.as_ref(), Some(MenuState::Settings { .. })),
+            phase: self.state.menu_phase().unwrap_or(crate::shell::state::OverlayPhase::Open),
         };
         self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 

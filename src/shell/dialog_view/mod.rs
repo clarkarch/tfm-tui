@@ -1,7 +1,8 @@
 //! The modal dialog view.
 //!
 //! A full-screen scrim and one centered panel. The command editor mounts native
-//! `Input` fields and a live preview.
+//! `Input` fields and a live preview. While the shell reports `Closing` the body
+//! rows run their exit, and the panel stays painted and inert until `Closed`.
 
 mod action_bar;
 mod body;
@@ -13,16 +14,18 @@ mod models;
 mod properties;
 mod props_toggles;
 
+use super::overlay_entrance::OverlayEntrance;
 use super::palette::Palette;
 use super::runtime::RuntimeEvent;
 use crate::config::UiStyle;
+use crate::config::animation::{AnimationSpec, AnimationSurface};
 use crate::fs::bulk_rename::{NumberStyle, preview_names};
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CHECK_ROLE, CLOSE_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
 use crate::shell::dialog::{Dialog, DialogKind, EditorField};
-use crate::shell::state::ShellEvent;
+use crate::shell::state::{OverlayPhase, ShellEvent};
 use crate::text::truncate_chars as truncate;
 use crate::theme::ResolvedTheme;
 use action_bar::ActionBarView;
@@ -75,6 +78,9 @@ pub(crate) struct DialogView {
     close_resting_surface: std::rc::Rc<std::cell::Cell<OpenColor>>,
     close_registered: bool,
     panel_rect: (u16, u16, u16, u16),
+    body_rows: Vec<View>,
+    animation: std::rc::Rc<std::cell::RefCell<OverlayEntrance>>,
+    phase: OverlayPhase,
 }
 
 impl DialogView {
@@ -188,6 +194,14 @@ impl DialogView {
             close_resting_surface: std::rc::Rc::new(std::cell::Cell::new(OpenColor::TRANSPARENT)),
             close_registered: false,
             panel_rect: (0, 0, 0, 0),
+            body_rows: Vec::new(),
+            animation: std::rc::Rc::new(std::cell::RefCell::new(OverlayEntrance::new(
+                app,
+                proxy,
+                AnimationSpec::for_surface(AnimationSurface::Dialog),
+                |token| ShellEvent::DialogExitSettled { token },
+            ))),
+            phase: OverlayPhase::Open,
         };
         view.apply_ui_style(UiStyle::Solid);
         view
@@ -221,6 +235,7 @@ impl DialogView {
         self.choice.set_visible(false);
         self.choice.reset_filter();
         self.properties.set_visible(false);
+        self.animation.borrow_mut().clear();
     }
 
     /// Repaint the scrim fill without changing its mount or hit target.
@@ -253,6 +268,11 @@ impl DialogView {
     /// Whether the bulk field is the live body.
     pub(crate) fn bulk_visible(&self) -> bool {
         self.bulk.root.is_visible()
+    }
+
+    /// Sets the shell lifecycle phase for the next paint.
+    pub(crate) fn set_phase(&mut self, phase: OverlayPhase) {
+        self.phase = phase;
     }
 
     /// Paints the dialog.
@@ -450,6 +470,7 @@ impl DialogView {
             self.signature = signature;
             if editor.is_none() && !bulk {
                 self.rows.clear();
+                self.body_rows.clear();
                 for body in &rows {
                     let height = body.height(app, available).max(1);
                     let text = Text::new(app, body.text.clone())
@@ -464,6 +485,7 @@ impl DialogView {
                     let row =
                         View::new(app).row().width(Length::Percent(100.0)).height(height).padding_x(1).child(&text);
                     self.rows.add(&row);
+                    self.body_rows.push(row);
                 }
             }
         }
@@ -477,6 +499,27 @@ impl DialogView {
                 crate::shell::theme_adapter::to_open_color(surface),
                 proxy,
             );
+        }
+        self.sync_animation(dialog);
+    }
+
+    /// Run the entrance or exit over the mounted body rows.
+    fn sync_animation(&mut self, dialog: &Dialog) {
+        let document = format!(
+            "{}:{:?}",
+            dialog.title(),
+            body_rows(dialog).iter().map(|row| (&row.role, &row.text)).collect::<Vec<_>>()
+        );
+        let rows = self.body_rows.clone();
+        let arm = {
+            let mut animation = self.animation.borrow_mut();
+            match self.phase {
+                OverlayPhase::Closing { token } => animation.exit(token, rows),
+                OverlayPhase::Open => animation.enter(rows, document),
+            }
+        };
+        if arm {
+            super::overlay_entrance::arm_ticker(&self.animation);
         }
     }
 }

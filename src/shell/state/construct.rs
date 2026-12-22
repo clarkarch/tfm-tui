@@ -87,6 +87,8 @@ impl ShellState {
             archive_index_cache: performance.archive_index_cache(),
             context_menu,
             context_page: None,
+            next_overlay_token: 0,
+            animations: crate::config::AnimationSettings::default(),
         }
     }
 }

@@ -4,7 +4,8 @@
 //! page with an insert slot. Invariants: the page document is the live config
 //! document, and Escape clears the filter before closing.
 
-use super::{FocusTarget, MenuView, ShellEffect, ShellMode, ShellState};
+use super::lifecycle::{CloseStep, OverlayKind};
+use super::{FocusTarget, MenuView, OverlayPhase, ShellEffect, ShellMode, ShellState};
 use crate::config::schema::SettingsCategory;
 use crate::config::writer::ConfigChange;
 use crate::shell::context_menu::MenuRow;
@@ -42,13 +43,21 @@ impl ShellState {
         let return_to = self.capture_suspend_return();
         let mut effects: Vec<ShellEffect> =
             self.superseded_effect(super::workspace::Layer::ContextMenu).into_iter().collect();
-        self.mode = ShellMode::ContextMenu { return_to, menu };
+        self.mode = ShellMode::ContextMenu { return_to, menu, phase: OverlayPhase::Open };
         effects.push(ShellEffect::ContextMenuChanged);
         effects.push(ShellEffect::Focus(FocusTarget::ContextMenu));
         effects
     }
 
     pub(super) fn close_context_menu(&mut self) -> Vec<ShellEffect> {
+        if self.close_step(OverlayKind::ContextMenu) == CloseStep::Closing {
+            return vec![ShellEffect::ContextMenuChanged];
+        }
+        self.finish_close_context_menu()
+    }
+
+    /// Drop the context menu after its exit settled or was skipped.
+    pub(super) fn finish_close_context_menu(&mut self) -> Vec<ShellEffect> {
         let return_to = match &self.mode {
             ShellMode::ContextMenu { return_to, .. } => return_to.clone(),
             _ => return Vec::new(),
@@ -264,6 +273,9 @@ impl ShellState {
     }
 
     pub(super) fn escape_context(&mut self) -> Vec<ShellEffect> {
+        if self.context_menu_phase().is_some_and(OverlayPhase::is_closing) {
+            return self.close_context_menu();
+        }
         let ShellMode::ContextMenu { menu, .. } = &mut self.mode else {
             return Vec::new();
         };

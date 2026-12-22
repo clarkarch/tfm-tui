@@ -75,6 +75,7 @@ impl ShellState {
         self.smooth_scrolling = behavior.smooth_scrolling();
         self.smooth_scroll_ms = behavior.smooth_scroll_ms();
         self.notifications = notifications;
+        self.animations = crate::config::AnimationSettings::default();
         self.thumbnails = defaults.performance.thumbnails();
         self.thumbnail_file_cap = defaults.performance.thumbnail_file_cap();
         self.thumbnail_cache = defaults.performance.thumbnail_cache();

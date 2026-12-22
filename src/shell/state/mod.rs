@@ -63,6 +63,7 @@ mod dialog;
 mod effect;
 mod focus;
 mod inline_edit;
+mod lifecycle;
 mod menu;
 pub(crate) mod menu_settings;
 mod notice;
@@ -74,6 +75,7 @@ mod workspace;
 
 pub(crate) use effect::ShellEffect;
 pub(crate) use focus::KeyboardOwner;
+pub(crate) use lifecycle::OverlayPhase;
 pub(crate) use menu::{
     HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsColumn, SettingsCursor,
     SettingsFocus,
@@ -176,6 +178,8 @@ enum ShellMode {
         category_hover: Option<SettingsCategory>,
         /// The active key capture, if any. Closing the menu drops it.
         capture: crate::keys::capture::CaptureState,
+        /// Whether the menu is open or finishing its exit.
+        phase: OverlayPhase,
     },
     /// A top-bar toolbar control owns focus.
     Toolbar {
@@ -190,6 +194,8 @@ enum ShellMode {
         return_to: RestoreFocus,
         /// The built menu.
         menu: crate::shell::context_menu::ContextMenu,
+        /// Whether the menu is open or finishing its exit.
+        phase: OverlayPhase,
     },
     /// A modal dialog owns focus.
     Dialog {
@@ -197,6 +203,8 @@ enum ShellMode {
         return_to: RestoreFocus,
         /// The dialog.
         dialog: crate::shell::dialog::Dialog,
+        /// Whether the dialog is open or finishing its exit.
+        phase: OverlayPhase,
     },
     /// An inline name editor owns focus.
     InlineEdit {
@@ -299,6 +307,11 @@ pub(crate) enum ShellEvent {
     },
     /// Close the floating menu and restore its prior focus.
     CloseMenu,
+    /// The menu's exit animation settled for one token.
+    MenuExitSettled {
+        /// The closing token the exit ran under.
+        token: u64,
+    },
     /// The header close button: backs out of the Right-click editor first.
     CloseHeader,
     /// Move the root menu cursor.
@@ -396,6 +409,11 @@ pub(crate) enum ShellEvent {
     },
     /// Close the context menu and restore its captured target.
     CloseContextMenu,
+    /// The context menu's exit animation settled for one token.
+    ContextMenuExitSettled {
+        /// The closing token the exit ran under.
+        token: u64,
+    },
     /// Move the context-menu cursor.
     MoveContext(crate::shell::context_menu::Move),
     /// Hover one context-menu row.
@@ -479,6 +497,11 @@ pub(crate) enum ShellEvent {
     OpenDialog(crate::shell::dialog::Dialog),
     /// Close the dialog.
     CloseDialog,
+    /// The dialog's exit animation settled for one token.
+    DialogExitSettled {
+        /// The closing token the exit ran under.
+        token: u64,
+    },
     /// Move the dialog cursor.
     MoveDialog(crate::shell::dialog::Move),
     /// Move the command editor field focus: true moves down. Other dialogs
@@ -612,12 +635,20 @@ pub(crate) struct ShellState {
     archive_index_cache: crate::thumbs::CacheMode,
     context_menu: crate::config::ContextMenuSettings,
     context_page: Option<crate::shell::context_settings::ContextPage>,
+    /// The last overlay closing token handed out.
+    next_overlay_token: u64,
+    /// The per-surface animation specs the overlays read. Stage 3 feeds the
+    /// loaded config here; until then it holds the surface defaults.
+    animations: crate::config::AnimationSettings,
 }
 
 impl ShellState {
     /// Apply one event and return the effects that the runtime must apply.
     #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
     pub(crate) fn transition(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
+        if self.overlay_is_closing() && !event.runs_while_overlay_closes() {
+            return Vec::new();
+        }
         match event {
             ShellEvent::FocusNext { stops } => self.focus_next(stops),
             ShellEvent::FocusPrevious { stops } => self.focus_previous(stops),
@@ -642,6 +673,7 @@ impl ShellState {
             }
             ShellEvent::OpenMenu { source, settings } => self.open_menu(source, settings),
             ShellEvent::CloseMenu => self.close_menu(),
+            ShellEvent::MenuExitSettled { token } => self.settle_menu(token),
             ShellEvent::CloseHeader => self.close_header(),
             ShellEvent::MoveRoot(direction) => self.move_root(direction),
             ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
@@ -678,6 +710,7 @@ impl ShellState {
             ShellEvent::NavigatePath(location) => vec![ShellEffect::NavigatePath(location)],
             ShellEvent::OpenContextMenu { menu } => self.open_context_menu(menu),
             ShellEvent::CloseContextMenu => self.close_context_menu(),
+            ShellEvent::ContextMenuExitSettled { token } => self.settle_context_menu(token),
             ShellEvent::MoveContext(direction) => self.context_action(|menu| menu.move_selection(direction)),
             ShellEvent::HoverContext { area, index } => self.context_action(|menu| menu.hover(area, index)),
             ShellEvent::OpenContextSubmenu(index) => self.context_submenu(index),
@@ -760,6 +793,7 @@ impl ShellState {
             ShellEvent::LeaveContextSubmenu => self.context_page_action(|page, _| page.leave_submenu()),
             ShellEvent::OpenDialog(dialog) => self.open_dialog(dialog),
             ShellEvent::CloseDialog => self.close_dialog(),
+            ShellEvent::DialogExitSettled { token } => self.settle_dialog(token),
             ShellEvent::MoveDialog(direction) => self.dialog_action(|dialog| dialog.move_selection(direction)),
             ShellEvent::FocusDialogField(down) => self.dialog_action(|dialog| {
                 if let Some(editor) = dialog.editor_mut() {

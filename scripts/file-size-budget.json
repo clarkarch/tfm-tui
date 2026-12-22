@@ -6,7 +6,6 @@
     "src/config/settings.rs": 633,
     "src/notify/model.rs": 753,
     "src/ops/mod.rs": 711,
-    "src/shell/context_menu_view.rs": 618,
     "src/shell/context_settings_view.rs": 750,
     "src/theme/assets.rs": 3595
   }

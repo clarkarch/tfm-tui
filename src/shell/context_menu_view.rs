@@ -13,6 +13,8 @@
 //! - The close button and every row forward an index, never a widget handle.
 //! - Only an enabled row activates; a divider, blank, chrome, or disabled row
 //!   swallows the click and keeps the menu open.
+//! - A closing menu stays painted and inert. Its rows keep their last frame and
+//!   the exit token settles the layer, so a reopened menu ignores a late one.
 
 #![allow(
     unreachable_pub,
@@ -25,100 +27,32 @@
     reason = "the one absolute paint pass is one cohesive structure"
 )]
 
+mod layout;
+
+use layout::panel_chrome;
+pub(crate) use layout::{clamp_anchor, menu_contains, panel_bounds, submenu_anchor};
+
 use super::context_menu::{ContextMenu, MenuArea, MenuRow};
 use super::runtime::RuntimeEvent;
+use crate::config::animation::AnimationSurface;
 use crate::config::{ContextMenuSettings, UiStyle};
 use crate::icons::catalog::CLOSE_ROLE;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
+use crate::shell::overlay_entrance::{OverlayEntrance, drive};
+use crate::shell::state::{OverlayPhase, ShellEvent};
 use crate::theme::{Color as ThemeColor, ResolvedTheme};
 use opentui::prelude::{
     Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MouseButton,
     MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The two-cell icon slot.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// The shortcut column.
 pub(crate) const SHORTCUT_WIDTH: u16 = 12;
-/// The panel bounds inside the viewport.
-#[must_use]
-pub(crate) fn panel_bounds(
-    menu: &ContextMenu,
-    settings: &ContextMenuSettings,
-    ui_style: UiStyle,
-    viewport: (u16, u16),
-) -> (u16, u16, u16, u16) {
-    let width = ContextMenu::width().min(viewport.0);
-    let rows = u16::try_from(menu.rows().len()).unwrap_or(u16::MAX);
-    let height = rows.saturating_add(panel_chrome(menu, settings, ui_style)).min(viewport.1);
-    let (column, row) = clamp_anchor(menu.anchor().0, menu.anchor().1, width, height, viewport);
-    (column, row, width, height)
-}
-
-fn panel_chrome(menu: &ContextMenu, settings: &ContextMenuSettings, ui_style: UiStyle) -> u16 {
-    let border: u16 = if ui_style == UiStyle::Outline { 2 } else { 0 };
-    let header: u16 = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
-    border + 2 + header
-}
-
-/// Whether a cell sits on the main panel or its submenu.
-#[must_use]
-pub(crate) fn menu_contains(
-    menu: &ContextMenu,
-    settings: &ContextMenuSettings,
-    ui_style: UiStyle,
-    viewport: (u16, u16),
-    column: u16,
-    row: u16,
-) -> bool {
-    let (panel_left, panel_top, width, height) = panel_bounds(menu, settings, ui_style, viewport);
-    if inside(panel_left, panel_top, width, height, column, row) {
-        return true;
-    }
-    let Some(submenu) = menu.submenu() else {
-        return false;
-    };
-    let height = super::nested_menu::height(submenu.rows().len(), ui_style);
-    let width = ContextMenu::submenu_width().min(viewport.0);
-    // Anchor from the clamped panel, not the raw pointer, so hit testing
-    // follows the painted submenu near the right or bottom edge.
-    let (left, top) = submenu_anchor(panel_left, panel_top, submenu.parent(), width, height, viewport);
-    inside(left, top, width, height, column, row)
-}
-
-fn inside(left: u16, top: u16, width: u16, height: u16, column: u16, row: u16) -> bool {
-    column >= left && column < left.saturating_add(width) && row >= top && row < top.saturating_add(height)
-}
-
-/// Clamps a menu anchor inside the viewport with a known panel size.
-#[must_use]
-pub(crate) fn clamp_anchor(column: u16, row: u16, width: u16, height: u16, viewport: (u16, u16)) -> (u16, u16) {
-    let width = width.min(viewport.0);
-    let column = column.min(viewport.0.saturating_sub(width));
-    let row = row.min(viewport.1.saturating_sub(height));
-    (column, row)
-}
-
-/// Places a sibling submenu next to its parent row and flips when needed.
-#[must_use]
-pub(crate) fn submenu_anchor(
-    column: u16,
-    row: u16,
-    parent: usize,
-    width: u16,
-    height: u16,
-    viewport: (u16, u16),
-) -> (u16, u16) {
-    let width = width.min(viewport.0);
-    // The flyout sticks to the parent panel: no gap column between them.
-    let right = column.saturating_add(width);
-    let column = if right.saturating_add(width) > viewport.0 { column.saturating_sub(width) } else { right };
-    let row = row.saturating_add(u16::try_from(parent).unwrap_or(0));
-    (column, row.min(viewport.1.saturating_sub(height)))
-}
 
 /// The mounted context-menu layer.
 pub(crate) struct ContextMenuView {
@@ -141,6 +75,8 @@ pub(crate) struct ContextMenuView {
     close_hover_surface: Rc<Cell<OpenColor>>,
     close_resting_surface: Rc<Cell<OpenColor>>,
     close_registered: bool,
+    animation: Option<Rc<RefCell<OverlayEntrance>>>,
+    phase: OverlayPhase,
 }
 
 impl ContextMenuView {
@@ -225,6 +161,8 @@ impl ContextMenuView {
             close_hover_surface: Rc::new(Cell::new(theme.highlight_bg)),
             close_resting_surface: Rc::new(Cell::new(theme.surface)),
             close_registered: false,
+            animation: None,
+            phase: OverlayPhase::Open,
         }
     }
 
@@ -238,6 +176,14 @@ impl ContextMenuView {
         self.root.visible(false);
         self.signature.clear();
         self.submenu_signature.clear();
+        if let Some(animation) = &self.animation {
+            animation.borrow_mut().clear();
+        }
+    }
+
+    /// Sets the shell lifecycle phase for the next paint.
+    pub(crate) fn set_phase(&mut self, phase: OverlayPhase) {
+        self.phase = phase;
     }
 
     /// The layer root, for the outside-click handler.
@@ -317,6 +263,18 @@ impl ContextMenuView {
         }
         self.paint_rows(menu, settings, resolved, icons, icon_settings);
         self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, width, row);
+        let rows: Vec<View> = self.row_roots.iter().chain(self.submenu_rows.iter()).cloned().collect();
+        let document = format!("{:?}:{}", row_signature(menu.rows()).collect::<Vec<_>>(), self.submenu_rows.len());
+        drive(
+            &mut self.animation,
+            app,
+            proxy,
+            AnimationSurface::ContextMenu,
+            |token| ShellEvent::ContextMenuExitSettled { token },
+            self.phase,
+            rows,
+            document,
+        );
     }
 
     fn mount_rows(

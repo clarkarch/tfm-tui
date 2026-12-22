@@ -15,7 +15,7 @@
 //! the focus the modal owns.
 
 use super::{
-    FocusTarget, MenuView, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu,
+    FocusTarget, MenuView, OverlayPhase, RestoreFocus, ShellEffect, ShellMode, ShellNotice, ShellState, SuspendedMenu,
     TerminalDrawer, ToolbarMode, WorkspaceRegion,
 };
 use crate::config::schema::SettingsCategory;
@@ -359,6 +359,7 @@ impl ShellState {
                     search_button: menu.search_button,
                     category_hover: menu.category_hover,
                     capture: menu.capture,
+                    phase: OverlayPhase::Open,
                 };
                 FocusTarget::Menu
             }
@@ -369,17 +370,17 @@ impl ShellState {
         match &self.mode {
             ShellMode::Workspace { focus, terminal } => RestoreFocus::Workspace { region: *focus, terminal: *terminal },
             ShellMode::Terminal { return_to } => RestoreFocus::Terminal { return_to: *return_to },
-            ShellMode::Menu { return_to, view, settings, close_button, search_button, category_hover, capture } => {
-                RestoreFocus::Menu(Box::new(SuspendedMenu {
-                    return_to: Box::new(return_to.clone()),
-                    view: view.clone(),
-                    settings: settings.clone(),
-                    close_button: *close_button,
-                    search_button: *search_button,
-                    category_hover: *category_hover,
-                    capture: capture.clone(),
-                }))
-            }
+            ShellMode::Menu {
+                return_to, view, settings, close_button, search_button, category_hover, capture, ..
+            } => RestoreFocus::Menu(Box::new(SuspendedMenu {
+                return_to: Box::new(return_to.clone()),
+                view: view.clone(),
+                settings: settings.clone(),
+                close_button: *close_button,
+                search_button: *search_button,
+                category_hover: *category_hover,
+                capture: capture.clone(),
+            })),
             ShellMode::Toolbar { return_to, .. }
             | ShellMode::ContextMenu { return_to, .. }
             | ShellMode::Dialog { return_to, .. }
@@ -457,7 +458,7 @@ impl ShellState {
             | ShellMode::InlineEdit { return_to, .. } => {
                 repair_restore(return_to, layout);
             }
-            ShellMode::ContextMenu { return_to, menu } => {
+            ShellMode::ContextMenu { return_to, menu, .. } => {
                 repair_restore(return_to, layout);
                 let (column, row) = menu.anchor();
                 menu.set_anchor(column, row, width);
