@@ -302,4 +302,11 @@ mod tests {
         assert_ne!(effects, Vec::new());
         assert!(api.model().toasts().iter().any(|toast| matches!(toast.kind(), ToastKind::Progress { .. })));
     }
+    #[test]
+    fn set_settings_carries_the_animation_toggle_to_the_model() {
+        let mut api = NotificationApi::new(NotificationSettings::new(3000, DesktopNoticePolicy::Auto, true));
+        assert!(api.model.animation(), "motion starts on");
+        api.set_settings(NotificationSettings::new(3000, DesktopNoticePolicy::Auto, false));
+        assert!(!api.model.animation(), "the notification setting reaches the toast model");
+    }
 }

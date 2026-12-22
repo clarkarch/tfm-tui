@@ -322,6 +322,10 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "false" }
     }
 
+    pub(super) fn notification_animation() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     pub(super) fn animation(key: super::AnimationKey) -> Self {
         Self {
             expected: key.field().expected(),

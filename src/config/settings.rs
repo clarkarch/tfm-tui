@@ -671,6 +671,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::NotificationShowIcons(!context.notifications().show_icons()),
             }),
+            SettingsRowId::NotificationAnimation => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::NotificationAnimation(!context.notifications().animation()),
+            }),
             SettingsRowId::ContextEnabled
             | SettingsRowId::ContextShowIcons
             | SettingsRowId::ContextShowShortcuts
@@ -901,7 +905,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 284);
+        assert_eq!(rows.len(), 266);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -980,7 +984,7 @@ mod tests {
             }
         }
         let animation_specs = specs().filter(|spec| matches!(spec.key, ConfigKey::Animation(_))).count();
-        assert_eq!(animation_specs, 108, "every surface field has a spec");
+        assert_eq!(animation_specs, 88, "every surface field has a spec");
         let hidden = specs()
             .filter(|spec| {
                 matches!(
@@ -990,7 +994,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(hidden, 9, "the directory bar's nine fields are hidden aliases");
+        assert_eq!(hidden, 8, "the directory bar's eight fields are hidden aliases");
     }
 
     #[test]
@@ -1656,8 +1660,8 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        // The terminal settings plus the nine surface-prefixed terminal animation rows.
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 17);
+        // The terminal settings plus the eight surface-prefixed terminal animation rows.
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 16);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);
@@ -1972,7 +1976,7 @@ mod notification_tests {
         );
         let model = SettingsModel::new(ThemeSettings::default());
         let rows = model.rows("", &context, Some(SettingsCategory::Notifications));
-        assert_eq!(rows.len(), 6, "every notification row lives in its own category");
+        assert_eq!(rows.len(), 7, "every notification row lives in its own category");
         let duration = rows.iter().find(|row| row.id == SettingsRowId::NotificationDurationMs).expect("duration");
         assert_eq!(duration.value, "3000 ms");
         let verbosity = rows.iter().find(|row| row.id == SettingsRowId::NotificationVerbosity).expect("verbosity");

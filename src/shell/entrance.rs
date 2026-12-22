@@ -796,8 +796,8 @@ mod tests {
     #[test]
     fn cancel_settles_both_spans() {
         let mut entrance = Entrance::new();
-        let toast = spec(AnimationSurface::Toast);
-        let token = entrance.replace(items(&["new"]), items(&["old"]), &toast).expect("runs");
+        let files = enabled(AnimationSurface::Files);
+        let token = entrance.replace(items(&["new"]), items(&["old"]), &files).expect("runs");
         entrance.cancel();
         assert!(!entrance.is_running());
         assert_eq!(entrance.frame(token, 0, linear), None);

@@ -14,8 +14,8 @@
 //!
 //! ## Defaults
 //!
-//! Content surfaces start disabled. Toast starts enabled because its motion
-//! already ships. The terminal surface starts disabled and stays that way.
+//! Content surfaces start disabled. The terminal surface starts disabled and
+//! stays that way. Toast motion is a `[notifications]` setting, not a surface.
 //!
 //! `ms` is the total wait for one replacement, shared by the exit and the
 //! entrance. `exit` defaults on: with the total shared it adds no wait, and it
@@ -43,9 +43,9 @@
 //! - A slide direction and an easing name round-trip through their spelling.
 
 /// The number of animation surfaces.
-pub const SURFACE_COUNT: usize = 12;
+pub const SURFACE_COUNT: usize = 11;
 /// The number of animation fields per surface.
-pub const FIELD_COUNT: usize = 9;
+pub const FIELD_COUNT: usize = 8;
 
 /// The default fade strength in percent.
 pub const FADE_DEFAULT: u8 = 100;
@@ -63,14 +63,12 @@ pub const STAGGER_RANGE: (u8, u8) = (0, 100);
 // The static text forms of the numeric defaults above. `default_text` must
 // return `&'static str`, and the defaults test pins each text to its constant.
 const ENABLED_TEXT: &str = "false";
-const ENABLED_ON_TEXT: &str = "true";
+const EXIT_TEXT: &str = "true";
 const FADE_TEXT: &str = "100";
 const SLIDE_TEXT: &str = "2";
-const SLIDE_DIR_TEXT: &str = "auto";
 const STAGGER_TEXT: &str = "60";
 const EASE_TEXT: &str = "out-quad";
 const MS_TEXT: &str = "160";
-const CONTAINER_TEXT: &str = "false";
 
 /// One UI surface that can animate its items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,8 +91,6 @@ pub enum AnimationSurface {
     ContextMenu,
     /// The dialog rows.
     Dialog,
-    /// The toast cards.
-    Toast,
     /// The preview header and body rows.
     Preview,
     /// The terminal drawer, which never animates.
@@ -113,7 +109,6 @@ impl AnimationSurface {
         Self::Menu,
         Self::ContextMenu,
         Self::Dialog,
-        Self::Toast,
         Self::Preview,
         Self::Terminal,
     ];
@@ -131,7 +126,6 @@ impl AnimationSurface {
             Self::Menu => "menu",
             Self::ContextMenu => "context-menu",
             Self::Dialog => "dialog",
-            Self::Toast => "toast",
             Self::Preview => "preview",
             Self::Terminal => "terminal",
         }
@@ -150,9 +144,24 @@ impl AnimationSurface {
             Self::Menu => "Menu",
             Self::ContextMenu => "Right-click",
             Self::Dialog => "Dialog",
-            Self::Toast => "Toast",
             Self::Preview => "Preview",
             Self::Terminal => "Terminal",
+        }
+    }
+
+    /// The surface's natural slide direction.
+    ///
+    /// This is the concrete default a spec starts with; an explicit
+    /// `slide-dir` in the config still overrides it.
+    #[must_use]
+    pub const fn slide_dir(self) -> SlideDir {
+        match self {
+            Self::Files | Self::StatusBar => SlideDir::Down,
+            // Overlays anchor on the right, so they enter from it: start right
+            // and travel left. The sidebar enters from its left edge.
+            Self::Sidebar | Self::Menu | Self::ContextMenu => SlideDir::Left,
+            Self::TopBar | Self::DirectoryBar | Self::TabStrip | Self::Preview | Self::Terminal => SlideDir::Right,
+            Self::Dialog => SlideDir::Up,
         }
     }
 }
@@ -176,23 +185,12 @@ pub enum AnimationField {
     Ms,
     /// Whether the old document runs the exit half.
     Exit,
-    /// Whether the surface container animates too.
-    Container,
 }
 
 impl AnimationField {
     /// Every field in schema order.
-    pub const ALL: [Self; FIELD_COUNT] = [
-        Self::Enabled,
-        Self::Fade,
-        Self::Slide,
-        Self::SlideDir,
-        Self::Stagger,
-        Self::Ease,
-        Self::Ms,
-        Self::Exit,
-        Self::Container,
-    ];
+    pub const ALL: [Self; FIELD_COUNT] =
+        [Self::Enabled, Self::Fade, Self::Slide, Self::SlideDir, Self::Stagger, Self::Ease, Self::Ms, Self::Exit];
 
     /// The field's TOML key.
     #[must_use]
@@ -206,7 +204,6 @@ impl AnimationField {
             Self::Ease => "ease",
             Self::Ms => "ms",
             Self::Exit => "exit",
-            Self::Container => "container",
         }
     }
 
@@ -222,7 +219,6 @@ impl AnimationField {
             Self::Ease => "Easing",
             Self::Ms => "Animation length",
             Self::Exit => "Exit",
-            Self::Container => "Container",
         }
     }
 
@@ -232,15 +228,14 @@ impl AnimationField {
         match self {
             Self::Enabled => "Animate this surface's items.",
             Self::Fade => "Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.",
-            Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 8.",
-            Self::SlideDir => "Choose auto, left, right, up, or down.",
+            Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 16.",
+            Self::SlideDir => "Choose left, right, up, or down.",
             Self::Stagger => "Spread the item starts over this percent of the duration.",
             Self::Ease => "Pick the easing curve.",
             Self::Ms => {
-                "Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20."
+                "Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 5000 by 100."
             }
             Self::Exit => "Reverse the entrance settings for the old document; off shows the new one at once.",
-            Self::Container => "Also animate the surface container: an overlay's panel and its fill scrim.",
         }
     }
 
@@ -248,10 +243,10 @@ impl AnimationField {
     #[must_use]
     pub const fn expected(self) -> &'static str {
         match self {
-            Self::Enabled | Self::Exit | Self::Container => "true or false",
+            Self::Enabled | Self::Exit => "true or false",
             Self::Fade | Self::Stagger => "an integer from 0 to 100",
             Self::Slide | Self::Ms => "an integer from 0 to 65535",
-            Self::SlideDir => "one of auto, left, right, up, down",
+            Self::SlideDir => "one of left, right, up, down",
             Self::Ease => "a named easing",
         }
     }
@@ -260,12 +255,10 @@ impl AnimationField {
 /// The direction a slide travels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SlideDir {
-    /// Let the surface choose.
-    #[default]
-    Auto,
     /// Travel left.
     Left,
     /// Travel right.
+    #[default]
     Right,
     /// Travel up.
     Up,
@@ -278,7 +271,6 @@ impl SlideDir {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "auto" => Some(Self::Auto),
             "left" => Some(Self::Left),
             "right" => Some(Self::Right),
             "up" => Some(Self::Up),
@@ -291,7 +283,6 @@ impl SlideDir {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
             Self::Left => "left",
             Self::Right => "right",
             Self::Up => "up",
@@ -393,26 +384,19 @@ impl Ease {
 #[must_use]
 pub const fn default_text(surface: AnimationSurface, field: AnimationField) -> &'static str {
     match field {
-        AnimationField::Enabled => {
-            if matches!(surface, AnimationSurface::Toast) {
-                ENABLED_ON_TEXT
-            } else {
-                ENABLED_TEXT
-            }
-        }
+        AnimationField::Enabled => ENABLED_TEXT,
         AnimationField::Fade => FADE_TEXT,
         AnimationField::Slide => SLIDE_TEXT,
-        AnimationField::SlideDir => SLIDE_DIR_TEXT,
+        AnimationField::SlideDir => surface.slide_dir().as_str(),
         AnimationField::Stagger => STAGGER_TEXT,
         AnimationField::Ease => EASE_TEXT,
         AnimationField::Ms => MS_TEXT,
-        AnimationField::Exit => ENABLED_ON_TEXT,
-        AnimationField::Container => CONTAINER_TEXT,
+        AnimationField::Exit => EXIT_TEXT,
     }
 }
 
 /// One surface's validated animation settings.
-#[allow(clippy::struct_excessive_bools, reason = "enabled and container are independent switches")]
+#[allow(clippy::struct_excessive_bools, reason = "enabled and exit are independent switches")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnimationSpec {
     enabled: bool,
@@ -423,24 +407,21 @@ pub struct AnimationSpec {
     ease: Ease,
     ms: u16,
     exit: bool,
-    container: bool,
 }
 
 impl AnimationSpec {
     /// The default spec for one surface, with every clamp applied.
     #[must_use]
     pub const fn for_surface(surface: AnimationSurface) -> Self {
-        let toast = matches!(surface, AnimationSurface::Toast);
         Self {
-            enabled: toast,
+            enabled: false,
             fade: FADE_DEFAULT,
             slide: SLIDE_DEFAULT,
-            slide_dir: SlideDir::Auto,
+            slide_dir: surface.slide_dir(),
             stagger: STAGGER_DEFAULT,
             ease: Ease::OutQuad,
             ms: MS_DEFAULT,
             exit: true,
-            container: false,
         }
     }
 
@@ -492,12 +473,6 @@ impl AnimationSpec {
         self.exit
     }
 
-    /// Whether the surface container also animates.
-    #[must_use]
-    pub const fn container(self) -> bool {
-        self.container
-    }
-
     /// The same spec with a different stagger spread.
     ///
     /// The container is one item, so its adapter runs it with stagger 0 rather
@@ -529,7 +504,6 @@ impl AnimationSpec {
             AnimationField::Ease => AnimationValue::Ease(self.ease),
             AnimationField::Ms => AnimationValue::Ms(self.ms),
             AnimationField::Exit => AnimationValue::Exit(self.exit),
-            AnimationField::Container => AnimationValue::Container(self.container),
         }
     }
 }
@@ -553,8 +527,6 @@ pub enum AnimationValue {
     Ms(u16),
     /// Whether the old document runs the exit half.
     Exit(bool),
-    /// Whether the surface container also animates.
-    Container(bool),
 }
 
 impl AnimationValue {
@@ -570,7 +542,6 @@ impl AnimationValue {
             Self::Ease(_) => AnimationField::Ease,
             Self::Ms(_) => AnimationField::Ms,
             Self::Exit(_) => AnimationField::Exit,
-            Self::Container(_) => AnimationField::Container,
         }
     }
 }
@@ -613,7 +584,6 @@ pub struct AnimationSettings {
     menu: AnimationSpec,
     context_menu: AnimationSpec,
     dialog: AnimationSpec,
-    toast: AnimationSpec,
     preview: AnimationSpec,
     terminal: AnimationSpec,
 }
@@ -629,7 +599,6 @@ impl Default for AnimationSettings {
             menu: AnimationSpec::for_surface(AnimationSurface::Menu),
             context_menu: AnimationSpec::for_surface(AnimationSurface::ContextMenu),
             dialog: AnimationSpec::for_surface(AnimationSurface::Dialog),
-            toast: AnimationSpec::for_surface(AnimationSurface::Toast),
             preview: AnimationSpec::for_surface(AnimationSurface::Preview),
             terminal: AnimationSpec::for_surface(AnimationSurface::Terminal),
         }
@@ -649,7 +618,6 @@ impl AnimationSettings {
             AnimationSurface::Menu => self.menu,
             AnimationSurface::ContextMenu => self.context_menu,
             AnimationSurface::Dialog => self.dialog,
-            AnimationSurface::Toast => self.toast,
             AnimationSurface::Preview => self.preview,
             AnimationSurface::Terminal => self.terminal,
         }
@@ -667,7 +635,6 @@ impl AnimationSettings {
             AnimationValue::Ease(ease) => spec.ease = ease,
             AnimationValue::Ms(ms) => spec.ms = ms,
             AnimationValue::Exit(exit) => spec.exit = exit,
-            AnimationValue::Container(container) => spec.container = container,
         }
         if matches!(surface, AnimationSurface::Terminal) {
             spec.enabled = false;
@@ -691,7 +658,6 @@ impl AnimationSettings {
             AnimationSurface::Menu => &mut self.menu,
             AnimationSurface::ContextMenu => &mut self.context_menu,
             AnimationSurface::Dialog => &mut self.dialog,
-            AnimationSurface::Toast => &mut self.toast,
             AnimationSurface::Preview => &mut self.preview,
             AnimationSurface::Terminal => &mut self.terminal,
         }
@@ -706,15 +672,10 @@ mod tests {
     };
 
     #[test]
-    fn content_surfaces_start_off_and_toast_starts_on() {
+    fn content_surfaces_start_off() {
         let settings = AnimationSettings::default();
         for surface in AnimationSurface::ALL {
-            let spec = settings.spec(surface);
-            if surface == AnimationSurface::Toast {
-                assert!(spec.enabled(), "toast keeps its shipped motion");
-            } else {
-                assert!(!spec.enabled(), "{surface:?} starts off");
-            }
+            assert!(!settings.spec(surface).enabled(), "{surface:?} starts off");
         }
     }
 
@@ -738,7 +699,6 @@ mod tests {
                     AnimationValue::Enabled(value) | AnimationValue::Exit(value) => value.to_string(),
                     AnimationValue::Fade(value) | AnimationValue::Stagger(value) => value.to_string(),
                     AnimationValue::Slide(value) | AnimationValue::Ms(value) => value.to_string(),
-                    AnimationValue::Container(value) => value.to_string(),
                     AnimationValue::SlideDir(value) => value.as_str().to_owned(),
                     AnimationValue::Ease(value) => value.as_str().to_owned(),
                 };
@@ -768,12 +728,12 @@ mod tests {
     #[test]
     fn a_reset_restores_the_surface_default() {
         let mut settings = AnimationSettings::default();
-        let toast = AnimationSurface::Toast;
-        let key = AnimationKey::new(toast, AnimationField::Enabled);
-        settings.set(toast, AnimationValue::Enabled(false));
-        assert!(!settings.spec(toast).enabled());
+        let files_surface = AnimationSurface::Files;
+        let key = AnimationKey::new(files_surface, AnimationField::Enabled);
+        settings.set(files_surface, AnimationValue::Enabled(true));
+        assert!(settings.spec(files_surface).enabled());
         settings.reset(key);
-        assert!(settings.spec(toast).enabled());
+        assert!(!settings.spec(files_surface).enabled());
         let files = AnimationKey::new(AnimationSurface::Files, AnimationField::Fade);
         settings.set(AnimationSurface::Files, AnimationValue::Fade(10));
         settings.reset(files);
@@ -782,11 +742,11 @@ mod tests {
 
     #[test]
     fn directions_and_easings_round_trip() {
-        for direction in [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down] {
+        for direction in [SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down] {
             assert_eq!(SlideDir::parse(direction.as_str()), Some(direction));
         }
         assert_eq!(SlideDir::parse("sideways"), None);
-        assert_eq!(SlideDir::default(), SlideDir::Auto);
+        assert_eq!(SlideDir::default(), SlideDir::Right);
         for ease in Ease::ALL {
             assert_eq!(Ease::parse(ease.as_str()), Some(ease), "{ease:?}");
         }

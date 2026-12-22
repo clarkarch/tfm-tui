@@ -1,8 +1,9 @@
 //! The modal dialog view.
 //!
 //! A full-screen scrim and one centered panel. The command editor mounts native
-//! `Input` fields and a live preview. While the shell reports `Closing` the body
-//! rows run their exit, and the panel stays painted and inert until `Closed`.
+//! `Input` fields and a live preview. While the shell reports `Closing` the
+//! panel container runs its exit and the panel stays painted and inert until
+//! `Closed`; the body rows never animate.
 
 mod action_bar;
 mod body;
@@ -533,7 +534,6 @@ impl DialogView {
             dialog.title(),
             body_rows(dialog).iter().map(|row| (&row.role, &row.text)).collect::<Vec<_>>()
         );
-        let rows = self.body_rows.clone();
         let container = crate::shell::overlay_entrance::ContainerPaint {
             panel: Some(self.panel.clone()),
             scrim: self.scrim_fades.then(|| self.scrim.clone()),
@@ -543,8 +543,8 @@ impl DialogView {
             animation.set_spec(self.animation_spec);
             animation.set_max_items(self.animation_max_items);
             match self.phase {
-                OverlayPhase::Closing { token } => animation.exit(token, rows, container),
-                OverlayPhase::Open => animation.enter(rows, document, container),
+                OverlayPhase::Closing { token } => animation.exit(token, container),
+                OverlayPhase::Open => animation.enter(document, container),
             }
         };
         if arm {

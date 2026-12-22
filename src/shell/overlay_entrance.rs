@@ -1,29 +1,35 @@
-//! Shared per-row entrance and exit paint for the overlay views.
+//! Shared container entrance and exit paint for the overlay views.
 //!
-//! The menu, context menu, and dialog all animate the rows they mount with one
-//! [`Entrance`](crate::shell::entrance::Entrance) each. This adapter owns the
-//! widget-facing half: it keeps the mounting row roots, arms one animation
-//! ticker, paints each frame onto those roots, and reports the settling exit
-//! token back to the shell state.
+//! The menu, context menu, and dialog animate only their container: the panel
+//! root with the full axes and the fill scrim with fade only. Their inside rows
+//! never animate, so there is no per-row span and no stagger. This adapter owns
+//! the widget-facing half: it keeps the container roots, arms one animation
+//! ticker, paints each frame, and reports the settling exit token back to the
+//! shell state.
+//!
+//! `stagger` is ignored on these surfaces: the container is one item and always
+//! runs with stagger 0.
 //!
 //! ## States
 //!
-//! - `Stable`: no transition. The rows paint at rest.
-//! - `Running`: one [`Entrance`] transition under a token, either an entrance
-//!   for a replaced document or an exit for a closing overlay.
+//! - `Stable`: no transition. The container paints at rest.
+//! - `Running`: one [`Entrance`](crate::shell::entrance::Entrance) transition
+//!   under a token, either an entrance for a replaced document or an exit for a
+//!   closing overlay.
 //!
 //! ## Events
 //!
-//! - `enter(rows, document)`: the document changed, so start an entrance.
-//! - `exit(token, rows)`: the shell entered `Closing`, so start the exit once.
-//! - `sync(rows)`: a rebuild during a transition, re-applying the frame.
+//! - `enter(document, container)`: the document changed, so start an entrance.
+//! - `exit(token, container)`: the shell entered `Closing`, so start the exit
+//!   once.
 //! - `tick`: one 60 Hz frame. It settles the state and drops the ticker.
 //!
 //! ## Invariants
 //!
 //! - At most one ticker runs, and it is dropped on the tick that settles.
 //! - A cursor move keeps the document key, so it never starts a transition.
-//! - Only the item roots are painted; the scrim and panel background never are.
+//! - Only the panel and the fill scrim are painted. The panel keeps every
+//!   axis; the scrim fades and never slides.
 //! - A settling exit sends exactly one token event, and a stale token is
 //!   ignored by the shell state.
 
@@ -49,17 +55,13 @@ pub(crate) struct ContainerPaint {
     pub(crate) scrim: Option<View>,
 }
 
-/// One overlay's row and container animation.
+/// One overlay container's animation.
 #[derive(Debug)]
 pub(crate) struct OverlayEntrance {
     entrance: Entrance<usize>,
-    /// The one-item container entrance, always run with stagger 0.
-    container: Entrance<usize>,
-    container_token: Option<u64>,
     started: Instant,
     document: String,
     exit_token: Option<u64>,
-    rows: Vec<View>,
     panel: Option<View>,
     scrim: Option<View>,
     ticker: Option<AnimationTick>,
@@ -72,16 +74,13 @@ pub(crate) struct OverlayEntrance {
 }
 
 impl OverlayEntrance {
-    /// Build a stable animation for one surface.
+    /// Build a stable container animation for one surface.
     pub(crate) fn new(app: &App, proxy: &AppProxy, spec: AnimationSpec, settle_event: fn(u64) -> ShellEvent) -> Self {
         Self {
             entrance: Entrance::new(),
-            container: Entrance::new(),
-            container_token: None,
             started: app.now(),
             document: String::new(),
             exit_token: None,
-            rows: Vec::new(),
             panel: None,
             scrim: None,
             ticker: None,
@@ -104,109 +103,76 @@ impl OverlayEntrance {
     }
 
     /// Start an entrance for a replaced document. Returns whether to arm.
-    pub(crate) fn enter(&mut self, rows: Vec<View>, document: String, container: ContainerPaint) -> bool {
-        self.rows = rows;
+    pub(crate) fn enter(&mut self, document: String, container: ContainerPaint) -> bool {
         self.panel = container.panel;
         self.scrim = container.scrim;
         if self.document == document {
-            let ids: Vec<usize> = (0..self.rows.len()).collect();
-            self.entrance.sync(ids);
             return false;
         }
         self.document = document;
         self.exit_token = None;
-        let ids: Vec<usize> = (0..self.rows.len()).collect();
-        let rows_run = if self.spec.runs_for(ids.len(), self.max_items) {
-            self.entrance.replace(ids, Vec::new(), &self.spec).is_some()
-        } else {
-            self.entrance.cancel();
-            false
-        };
-        let container_run = self.start_container(true);
-        if rows_run || container_run {
-            self.started = self.app.now();
-            true
-        } else {
-            false
-        }
+        self.start(true)
     }
 
     /// Start the exit for one closing token, once. Returns whether to arm.
-    pub(crate) fn exit(&mut self, token: u64, rows: Vec<View>, container: ContainerPaint) -> bool {
-        self.rows = rows;
+    pub(crate) fn exit(&mut self, token: u64, container: ContainerPaint) -> bool {
         self.panel = container.panel;
         self.scrim = container.scrim;
         if self.exit_token == Some(token) {
-            let ids: Vec<usize> = (0..self.rows.len()).collect();
-            self.entrance.sync(ids);
             return false;
         }
         self.exit_token = Some(token);
         if !self.spec.exit() {
             // Exit off: the overlay closes at once instead of running the
             // reversed half.
-            self.entrance.cancel();
-            self.container.cancel();
-            self.container_token = None;
-            let _ = self.proxy.send(crate::shell::runtime::RuntimeEvent::State((self.settle_event)(token)));
-            self.exit_token = None;
+            self.settle_now(token);
             return false;
         }
-        let ids: Vec<usize> = (0..self.rows.len()).collect();
-        let rows_run = if self.spec.runs_for(ids.len(), self.max_items) {
-            self.entrance.replace(Vec::new(), ids, &self.spec).is_some()
-        } else {
-            self.entrance.cancel();
-            false
-        };
-        let container_run = self.start_container(false);
-        if rows_run || container_run {
-            self.started = self.app.now();
-            true
-        } else {
-            // Nothing to paint: settle at once through the same event path.
-            let _ = self.proxy.send(crate::shell::runtime::RuntimeEvent::State((self.settle_event)(token)));
-            self.exit_token = None;
-            false
+        let armed = self.start(false);
+        if !armed {
+            self.settle_now(token);
         }
+        armed
     }
 
-    /// Start the one-item container entrance with stagger 0.
-    fn start_container(&mut self, entering: bool) -> bool {
-        if !self.spec.container() || !self.spec.runs_for(1, self.max_items) {
-            self.container.cancel();
-            self.container_token = None;
+    /// Start the one-item span with stagger 0. Returns whether it runs.
+    fn start(&mut self, entering: bool) -> bool {
+        let spec = self.spec.with_stagger(0);
+        if !spec.runs_for(1, self.max_items) {
+            self.entrance.cancel();
             return false;
         }
-        let spec = self.spec.with_stagger(0);
         let ids = vec![0usize];
         let token = if entering {
-            self.container.replace(ids, Vec::new(), &spec)
+            self.entrance.replace(ids, Vec::new(), &spec)
         } else {
-            self.container.replace(Vec::new(), ids, &spec)
+            self.entrance.replace(Vec::new(), ids, &spec)
         };
-        self.container_token = token;
+        if token.is_some() {
+            self.started = self.app.now();
+        }
         token.is_some()
     }
 
-    /// Drop the transition and repaint every row and container at rest.
+    /// Finish one closing run through the shell event path.
+    fn settle_now(&mut self, token: u64) {
+        self.entrance.cancel();
+        let _ = self.proxy.send(crate::shell::runtime::RuntimeEvent::State((self.settle_event)(token)));
+        self.exit_token = None;
+    }
+
+    /// Drop the transition and repaint the container at rest.
     pub(crate) fn clear(&mut self) {
         self.entrance.cancel();
-        self.container.cancel();
-        self.container_token = None;
         self.document.clear();
         self.exit_token = None;
         self.ticker = None;
-        for row in &self.rows {
-            row.opacity(1.0).translate(0.0, 0.0);
-        }
         if let Some(panel) = &self.panel {
             panel.opacity(1.0).translate(0.0, 0.0);
         }
         if let Some(scrim) = &self.scrim {
             scrim.opacity(1.0);
         }
-        self.rows.clear();
         self.panel = None;
         self.scrim = None;
     }
@@ -214,30 +180,10 @@ impl OverlayEntrance {
 
 /// The travel for one half of the transition.
 ///
-/// `Auto` keeps the overlay's anchored-from-the-right feel by resolving to
-/// `Left`, whose offset starts on the right edge. The half never flips the
-/// side: an exit retraces the entrance.
+/// The half never flips the side: an exit retraces the entrance.
 fn slide_offset(direction: SlideDir, travel: f64, leaving: bool) -> (f64, f64) {
-    let direction = match direction {
-        SlideDir::Auto => SlideDir::Left,
-        explicit => explicit,
-    };
     let half = if leaving { crate::shell::motion::Half::Leaving } else { crate::shell::motion::Half::Entering };
     crate::shell::motion::travel_offset(direction, travel, half)
-}
-
-/// Paint one frame onto the mounted row roots.
-fn paint_rows(rows: &[View], frame: &Frame, direction: SlideDir) {
-    for (row, paint) in rows.iter().zip(frame.entering()) {
-        row.opacity(f32::from(paint.opacity()) / 100.0);
-        let (x, y) = slide_offset(direction, f64::from(paint.translate()), false);
-        row.translate(x, y);
-    }
-    for (row, paint) in rows.iter().zip(frame.leaving()) {
-        row.opacity(f32::from(paint.opacity()) / 100.0);
-        let (x, y) = slide_offset(direction, f64::from(paint.translate()), true);
-        row.translate(x, y);
-    }
 }
 
 /// Paint one container frame: the panel keeps every axis, the fill scrim only
@@ -263,8 +209,8 @@ fn paint_container(panel: Option<&View>, scrim: Option<&View>, frame: &Frame, di
     }
 }
 
-/// Drive one overlay's entrance or exit for a sync pass.
-#[allow(clippy::too_many_arguments, reason = "one sync pass carries the slot, sink, surface, phase, and rows")]
+/// Drive one overlay's container entrance or exit for a sync pass.
+#[allow(clippy::too_many_arguments, reason = "one sync pass carries the slot, sink, surface, phase, and container")]
 pub(crate) fn drive(
     slot: &mut Option<Rc<RefCell<OverlayEntrance>>>,
     app: &App,
@@ -273,7 +219,6 @@ pub(crate) fn drive(
     max_items: u32,
     settle: fn(u64) -> ShellEvent,
     phase: crate::shell::state::OverlayPhase,
-    rows: Vec<View>,
     document: String,
     container: ContainerPaint,
 ) {
@@ -283,8 +228,8 @@ pub(crate) fn drive(
     let arm = {
         let mut animation = shared.borrow_mut();
         match phase {
-            crate::shell::state::OverlayPhase::Closing { token } => animation.exit(token, rows, container),
-            crate::shell::state::OverlayPhase::Open => animation.enter(rows, document, container),
+            crate::shell::state::OverlayPhase::Closing { token } => animation.exit(token, container),
+            crate::shell::state::OverlayPhase::Open => animation.enter(document, container),
         }
     };
     if arm {
@@ -297,42 +242,31 @@ pub(crate) fn arm_ticker(shared: &Rc<RefCell<OverlayEntrance>>) {
     {
         let mut animation = shared.borrow_mut();
         animation.ticker = None;
-        if !animation.entrance.is_running() && !animation.container.is_running() {
+        if !animation.entrance.is_running() {
             return;
         }
     }
     let inside = Rc::clone(shared);
     let handle = shared.borrow().app.on_animation_tick(60.0, move |_cx, _tick| {
         let mut animation = inside.borrow_mut();
+        let Some(token) = animation.entrance.token() else {
+            animation.ticker = None;
+            return;
+        };
         let elapsed = u32::try_from(animation.app.now().saturating_duration_since(animation.started).as_millis())
             .unwrap_or(u32::MAX);
         let ease = animation.spec.ease();
         let direction = animation.spec.slide_dir();
-        let mut running = false;
-
-        if let Some(token) = animation.entrance.token()
-            && let Some(frame) = animation.entrance.frame(token, elapsed, |progress| ease::milli(ease, progress))
-        {
-            paint_rows(&animation.rows, &frame, direction);
-            running |= frame.running();
-        }
-
-        if let Some(token) = animation.container_token
-            && let Some(frame) = animation.container.frame(token, elapsed, |progress| ease::milli(ease, progress))
-        {
-            paint_container(animation.panel.as_ref(), animation.scrim.as_ref(), &frame, direction);
-            running |= frame.running();
-            if !frame.running() {
-                animation.container_token = None;
-            }
-        }
-
-        if !running {
+        let Some(frame) = animation.entrance.frame(token, elapsed, |progress| ease::milli(ease, progress)) else {
+            animation.ticker = None;
+            return;
+        };
+        paint_container(animation.panel.as_ref(), animation.scrim.as_ref(), &frame, direction);
+        if !frame.running() {
             if let Some(token) = animation.exit_token.take() {
                 let event = (animation.settle_event)(token);
                 let _ = animation.proxy.send(crate::shell::runtime::RuntimeEvent::State(event));
                 // The closed overlay keeps no widget handles alive.
-                animation.rows.clear();
                 animation.panel = None;
                 animation.scrim = None;
             }
@@ -361,59 +295,24 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_document_replacement_enters_and_exits_but_a_cursor_move_does_not() {
+    fn a_document_replacement_enters_and_exits_but_a_cursor_move_does_not() {
         let app = TestApp::new(80, 24);
         let proxy = app.proxy();
         let shared = Rc::new(RefCell::new(OverlayEntrance::new(&app, &proxy, enabled(), |token| {
             ShellEvent::MenuExitSettled { token }
         })));
-        let rows = vec![View::new(&app), View::new(&app)];
+        let paint = ContainerPaint { panel: Some(View::new(&app)), scrim: None };
 
         {
             let mut animation = shared.borrow_mut();
-            let paint = ContainerPaint::default();
-            assert!(animation.enter(rows.clone(), "menu:root".to_owned(), paint.clone()), "the first document enters");
-            assert!(
-                !animation.enter(rows.clone(), "menu:root".to_owned(), paint.clone()),
-                "a cursor move keeps the document"
-            );
-            assert!(
-                animation.enter(rows.clone(), "menu:settings".to_owned(), paint.clone()),
-                "a replacement enters again"
-            );
-            assert!(animation.exit(1, rows.clone(), paint.clone()), "closing runs the exit");
-            assert!(!animation.exit(1, rows, paint), "one exit per token");
+            assert!(animation.enter("menu:root".to_owned(), paint.clone()), "the first document enters");
+            assert!(!animation.enter("menu:root".to_owned(), paint.clone()), "a cursor move keeps the document");
+            assert!(animation.enter("menu:settings".to_owned(), paint.clone()), "a replacement enters again");
+            assert!(animation.exit(1, paint.clone()), "closing runs the exit");
+            assert!(!animation.exit(1, paint), "one exit per token");
         }
 
         arm_ticker(&shared);
         assert!(shared.borrow().ticker.is_some(), "one ticker while it runs");
-    }
-
-    #[test]
-    fn the_container_runs_only_when_the_spec_asks() {
-        let app = TestApp::new(80, 24);
-        let proxy = app.proxy();
-        let shared = Rc::new(RefCell::new(OverlayEntrance::new(&app, &proxy, enabled(), |token| {
-            ShellEvent::MenuExitSettled { token }
-        })));
-        let rows = vec![View::new(&app)];
-        let paint = ContainerPaint::default();
-
-        {
-            let mut animation = shared.borrow_mut();
-            animation.enter(rows.clone(), "menu:root".to_owned(), paint.clone());
-            assert!(!animation.container.is_running(), "container defaults off");
-        }
-
-        let mut settings = AnimationSettings::default();
-        let surface = AnimationSurface::Menu;
-        settings.set(surface, AnimationValue::Enabled(true));
-        settings.set(surface, AnimationValue::Container(true));
-        {
-            let mut animation = shared.borrow_mut();
-            animation.set_spec(settings.spec(surface));
-            animation.enter(rows, "menu:settings".to_owned(), paint);
-            assert!(animation.container.is_running(), "the panel enters with the rows");
-        }
     }
 }

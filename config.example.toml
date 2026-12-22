@@ -164,6 +164,7 @@ desktop = "auto"                           # Send a desktop notice when the term
 position = "top-right"                     # Anchor the toast stack in a corner: top or bottom, left or right.
 bar-style = "blocks"                       # Pick the progress bar glyphs; the percent shows whenever the total is known.
 show-icons = false                         # Show a level icon on each toast; off colors the sentence by level.
+animation = true                           # Slide a new toast in and fade it out; off applies every final position at once.
 
 [keys]
 # Keybinding settings.
@@ -285,143 +286,120 @@ log-console = false                        # Show the log console.
 # Entrance and exit settings for the files surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "down"                         # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.sidebar]
 # Entrance and exit settings for the sidebar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "left"                         # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.top-bar]
 # Entrance and exit settings for the top-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "right"                        # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.directory-bar]
 # Entrance and exit settings for the directory-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "right"                        # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.tab-strip]
 # Entrance and exit settings for the tab-strip surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "right"                        # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.status-bar]
 # Entrance and exit settings for the status-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "down"                         # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.menu]
 # Entrance and exit settings for the menu surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "left"                         # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.context-menu]
 # Entrance and exit settings for the context-menu surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "left"                         # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.dialog]
 # Entrance and exit settings for the dialog surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "up"                           # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
-
-[animations.toast]
-# Entrance and exit settings for the toast surface.
-enabled = true                             # Animate this surface's items.
-fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
-ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
-exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.preview]
 # Entrance and exit settings for the preview surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 8.
-slide-dir = "auto"                         # Choose auto, left, right, up, or down.
+slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide-dir = "right"                        # Choose left, right, up, or down.
 stagger = 60                               # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
-container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.terminal]
 # The terminal keeps this spec for shape consistency but never animates its output.
 enabled = false                            # Terminal output is not animated; this setting is ignored.
 fade = 100                                 # Terminal output is not animated; this setting is ignored.
 slide = 2                                  # Terminal output is not animated; this setting is ignored.
-slide-dir = "auto"                         # Terminal output is not animated; this setting is ignored.
+slide-dir = "right"                        # Terminal output is not animated; this setting is ignored.
 stagger = 60                               # Terminal output is not animated; this setting is ignored.
 ease = "out-quad"                          # Terminal output is not animated; this setting is ignored.
 ms = 160                                   # Terminal output is not animated; this setting is ignored.
 exit = true                                # Terminal output is not animated; this setting is ignored.
-container = false                          # Terminal output is not animated; this setting is ignored.
 

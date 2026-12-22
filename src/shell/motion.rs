@@ -3,7 +3,7 @@
 //! `slide-dir` names the direction the item travels. An entering item starts
 //! on the opposite side and moves toward its cell, and a leaving item travels
 //! back out the same side, so both halves use the same sign; only the paint
-//! magnitude changes. `Auto` is resolved by each adapter before it gets here.
+//! magnitude changes. Every adapter passes a concrete direction.
 //!
 //! ## Invariants
 //!
@@ -26,7 +26,7 @@ pub(crate) enum Half {
 #[must_use]
 pub(crate) fn travel_offset(direction: SlideDir, magnitude: f64, half: Half) -> (f64, f64) {
     let (x, y) = match direction {
-        SlideDir::Auto | SlideDir::Right => (-1.0, 0.0),
+        SlideDir::Right => (-1.0, 0.0),
         SlideDir::Left => (1.0, 0.0),
         SlideDir::Up => (0.0, 1.0),
         SlideDir::Down => (0.0, -1.0),
@@ -54,7 +54,5 @@ mod tests {
                 assert_eq!(travel_offset(direction, 2.0, half), offset, "{direction:?} {half:?}");
             }
         }
-        // Auto is Right until an adapter resolves it.
-        assert_eq!(travel_offset(SlideDir::Auto, 2.0, Half::Entering), (-2.0, 0.0));
     }
 }

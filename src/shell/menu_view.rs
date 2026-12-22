@@ -1,9 +1,9 @@
 //! The `OpenTUI` floating menu and Settings panel.
 //!
-//! The panel's rows animate through one shared entrance: a document
+//! The panel container animates through one shared entrance: a document
 //! replacement enters, the `Closing` phase exits, and a cursor move does
-//! neither. The scrim and panel background never animate, and only `Closed`
-//! hides the layer.
+//! neither. The panel takes the full axes and the fill scrim fades only; the
+//! inside rows never animate, and only `Closed` hides the layer.
 
 use super::layout::floating_panel_layout;
 use super::runtime::RuntimeEvent;

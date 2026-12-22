@@ -343,10 +343,9 @@ impl ConfigChange {
             Self::NotificationShowIcons(_) => {
                 ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons)
             }
-            Self::NotificationAnimation(_) => ConfigKey::Animation(crate::config::schema::AnimationKey::new(
-                crate::config::AnimationSurface::Toast,
-                crate::config::AnimationField::Enabled,
-            )),
+            Self::NotificationAnimation(_) => {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::Animation)
+            }
             Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(crate::config::schema::ContextMenuKey::Enabled),
             Self::Animation(key, _) => ConfigKey::Animation(*key),
         }
@@ -572,9 +571,7 @@ impl ConfigChange {
 fn animation_value(value: crate::config::AnimationValue) -> Value {
     use crate::config::AnimationValue;
     match value {
-        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) | AnimationValue::Container(enabled) => {
-            Value::Boolean(enabled)
-        }
+        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) => Value::Boolean(enabled),
         AnimationValue::Fade(spread) | AnimationValue::Stagger(spread) => Value::Integer(i64::from(spread)),
         AnimationValue::Slide(travel) | AnimationValue::Ms(travel) => Value::Integer(i64::from(travel)),
         AnimationValue::SlideDir(direction) => Value::String(direction.as_str().to_owned()),

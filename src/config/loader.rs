@@ -632,7 +632,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
             notifications: super::notification::NotificationSettings::new(
                 notifications.duration_ms.unwrap_or(crate::config::NOTIFICATION_DURATION_DEFAULT),
                 notifications.desktop.unwrap_or_default(),
-                animations.spec(super::animation::AnimationSurface::Toast).enabled(),
+                notifications.animation.unwrap_or(crate::config::NOTIFICATION_ANIMATION_DEFAULT),
             )
             .with_presentation(
                 notifications.verbosity.unwrap_or(super::notification::NOTIFICATION_VERBOSITY_DEFAULT),
@@ -1369,12 +1369,7 @@ mod tests {
         assert_eq!(loaded.config.notifications.position(), crate::config::notification::ToastPosition::BottomLeft);
         assert_eq!(loaded.config.notifications.bar_style(), crate::config::notification::BarStyle::Pipes);
         assert!(loaded.config.notifications.show_icons());
-        assert!(!loaded.config.animations.spec(crate::config::AnimationSurface::Toast).enabled());
-        assert_eq!(loaded.warnings.len(), 1);
-        assert_eq!(
-            loaded.warnings[0].to_string(),
-            "Settings warning: 'notifications.animation' moved to 'animations.toast.enabled'; save to update the file."
-        );
+        assert!(loaded.warnings.is_empty(), "animation is a first-class notification key");
 
         let legacy = TestPath::new("notifications-legacy");
         let loaded = load_text(&legacy, "[ui]\ntoast-duration-ms = 1400\n").expect("the legacy duration should load");

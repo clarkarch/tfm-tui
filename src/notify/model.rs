@@ -443,6 +443,12 @@ impl ToastModel {
         self.animation = animation;
     }
 
+    /// The live motion setting, for tests.
+    #[cfg(test)]
+    pub(super) const fn animation(&self) -> bool {
+        self.animation
+    }
+
     /// Replace the focus state.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;

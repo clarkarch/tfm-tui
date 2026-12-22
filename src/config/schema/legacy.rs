@@ -38,7 +38,6 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui" | "appearance", "thumbnail-fit") => return key("file-view", "thumbnail-fit"),
         ("theme" | "ui" | "appearance", "forced-glyphs") => return key("appearance", "icon-mode"),
         ("browser", "double-click-ms") => "behavior",
-        ("notifications", "animation") => return key("animations.toast", "enabled"),
         ("theme" | "ui", _) => return moved_ui_or_theme_key(toml_key),
         ("browser", _) => "file-view",
         _ => return None,

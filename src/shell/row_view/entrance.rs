@@ -152,13 +152,8 @@ impl RowEntrance {
 
 /// The signed cell offset for one paint value.
 ///
-/// Files slide down on the first paint (`Auto`); a later navigation direction
-/// is not visible from inside the row adapter.
+/// The direction comes from the live spec; the row adapter does not resolve it.
 fn offset(dir: SlideDir, travel: f64, leaving: bool) -> (f64, f64) {
-    let dir = match dir {
-        SlideDir::Auto => SlideDir::Down,
-        explicit => explicit,
-    };
     let half = if leaving { crate::shell::motion::Half::Leaving } else { crate::shell::motion::Half::Entering };
     crate::shell::motion::travel_offset(dir, travel, half)
 }
@@ -819,12 +814,7 @@ mod tests {
     fn above_max_items_nothing_runs() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(
-            spec(|settings| {
-                settings.set(AnimationSurface::Files, AnimationValue::Container(true));
-            }),
-            2,
-        );
+        rows.set_animation(enabled(), 2);
         rows.drive_entrance_paths(&paths(&["a", "b", "c"]), 1);
         assert!(!rows.entrance_running(), "over the ceiling no span starts");
         assert!(rows.ticker.is_none());

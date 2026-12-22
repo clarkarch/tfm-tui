@@ -17,6 +17,7 @@ pub(super) struct NotificationLoading {
     pub(super) position: Option<crate::config::notification::ToastPosition>,
     pub(super) bar_style: Option<crate::config::notification::BarStyle>,
     pub(super) show_icons: Option<bool>,
+    pub(super) animation: Option<bool>,
 }
 
 pub(super) fn apply(
@@ -27,11 +28,15 @@ pub(super) fn apply(
     for (config_key, setting, value) in entries {
         let setting = setting.clone();
         match validate(*config_key, value) {
-            Ok(SettingValue::Boolean(enabled)) => {
-                if let ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons) = config_key {
+            Ok(SettingValue::Boolean(enabled)) => match config_key {
+                ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons) => {
                     notification.show_icons = Some(enabled);
                 }
-            }
+                ConfigKey::Notification(crate::config::schema::NotificationKey::Animation) => {
+                    notification.animation = Some(enabled);
+                }
+                _ => {}
+            },
             Ok(SettingValue::Integer(number)) => {
                 if let Ok(size) = u16::try_from(number) {
                     notification.duration_ms = Some(crate::config::notification::NotificationDuration::new(size).get());
@@ -67,6 +72,9 @@ pub(super) fn apply(
                     }
                     ConfigKey::Notification(crate::config::schema::NotificationKey::ShowIcons) => {
                         notification.show_icons = Some(crate::config::notification::SHOW_ICONS_DEFAULT);
+                    }
+                    ConfigKey::Notification(crate::config::schema::NotificationKey::Animation) => {
+                        notification.animation = Some(crate::config::NOTIFICATION_ANIMATION_DEFAULT);
                     }
                     _ => {}
                 }

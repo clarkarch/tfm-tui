@@ -49,6 +49,7 @@ impl SettingsModel {
                 NotificationKey::Position => SettingsRowId::NotificationPosition,
                 NotificationKey::BarStyle => SettingsRowId::NotificationBarStyle,
                 NotificationKey::ShowIcons => SettingsRowId::NotificationShowIcons,
+                NotificationKey::Animation => SettingsRowId::NotificationAnimation,
             },
             ConfigKey::KeymapPreset => SettingsRowId::KeymapPreset,
             ConfigKey::FileView(browser_key) => match browser_key {
@@ -292,6 +293,7 @@ impl SettingsModel {
             SettingsRowId::NotificationPosition => context.notifications().position().label().to_owned(),
             SettingsRowId::NotificationBarStyle => context.notifications().bar_style().label().to_owned(),
             SettingsRowId::NotificationShowIcons => on_off(context.notifications().show_icons()),
+            SettingsRowId::NotificationAnimation => on_off(context.notifications().animation()),
             SettingsRowId::ContextEnabled => on_off(context.context_menu().enabled()),
             SettingsRowId::ContextShowIcons => on_off(context.context_menu().show_icons()),
             SettingsRowId::ContextShowShortcuts => on_off(context.context_menu().show_shortcuts()),
@@ -316,9 +318,7 @@ impl SettingsModel {
 /// One animation field's display text.
 fn animation_text(value: AnimationValue) -> String {
     match value {
-        AnimationValue::Enabled(value) | AnimationValue::Exit(value) | AnimationValue::Container(value) => {
-            on_off(value)
-        }
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) => on_off(value),
         AnimationValue::Fade(value) | AnimationValue::Stagger(value) => format!("{value}%"),
         AnimationValue::Slide(value) => format!("{value} cells"),
         AnimationValue::Ms(value) => format!("{value} ms"),
@@ -362,18 +362,17 @@ fn adjust_animation(
         AnimationField::Stagger => AnimationValue::Stagger(
             u8::try_from(step_size(u16::from(spec.stagger()), (0, 100), 10, direction)).unwrap_or(0),
         ),
-        AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 8), 1, direction)),
-        AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 1000), 20, direction)),
+        AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 16), 1, direction)),
+        AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 5000), 100, direction)),
         AnimationField::Exit => AnimationValue::Exit(!spec.exit()),
-        AnimationField::Container => AnimationValue::Container(!spec.container()),
         AnimationField::SlideDir => {
-            let choices = [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];
+            let choices = [SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];
             let index = choices.iter().position(|choice| *choice == spec.slide_dir()).unwrap_or(0);
             AnimationValue::SlideDir(
                 choices
                     .get(next_index(index, choices.len(), direction).unwrap_or(0))
                     .copied()
-                    .unwrap_or(SlideDir::Auto),
+                    .unwrap_or(SlideDir::Right),
             )
         }
         AnimationField::Ease => {
@@ -575,6 +574,8 @@ pub(crate) enum SettingsRowId {
     NotificationBarStyle,
     /// Whether the level icon column is shown.
     NotificationShowIcons,
+    /// Whether toast motion is enabled.
+    NotificationAnimation,
     /// Whether thumbnails are generated.
     Thumbnails,
     /// The largest thumbnail source in MiB.

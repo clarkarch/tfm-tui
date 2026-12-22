@@ -834,7 +834,7 @@ mod tests {
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["notifications"]["duration-ms"].as_integer(), Some(2500));
         assert_eq!(table["notifications"]["desktop"].as_str(), Some("off"));
-        assert_eq!(table["animations"]["toast"]["enabled"].as_bool(), Some(false));
+        assert_eq!(table["notifications"]["animation"].as_bool(), Some(false));
         assert_eq!(table["notifications"]["verbosity"].as_str(), Some("errors"));
         assert_eq!(table["notifications"]["position"].as_str(), Some("bottom-left"));
         assert_eq!(table["notifications"]["bar-style"].as_str(), Some("chevrons"));

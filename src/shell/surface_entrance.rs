@@ -54,8 +54,6 @@ use std::time::Instant;
 /// - `Settle`: the final frame drops the ticker and hides the leaving roots.
 pub(crate) struct SurfaceEntrance<I> {
     entrance: Entrance<I>,
-    /// The surface, so `Auto` resolves to its documented default direction.
-    surface: AnimationSurface,
     spec: AnimationSpec,
     /// The one global item ceiling.
     max_items: u32,
@@ -70,7 +68,6 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
     pub(crate) fn new(surface: AnimationSurface) -> Self {
         Self {
             entrance: Entrance::new(),
-            surface,
             spec: AnimationSpec::for_surface(surface),
             max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
             started: None,
@@ -164,12 +161,9 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         true
     }
 
-    /// The travel direction, resolving `Auto` to the surface's default.
+    /// The travel direction.
     fn direction(&self) -> SlideDir {
-        match self.spec.slide_dir() {
-            SlideDir::Auto => default_direction(self.surface),
-            explicit => explicit,
-        }
+        self.spec.slide_dir()
     }
 
     fn paint(&self, frame: &Frame) {
@@ -273,26 +267,4 @@ pub(crate) fn apply_paint(root: &View, paint: Paint, direction: SlideDir, half: 
     let opacity = f32::from(paint.opacity()) / 100.0;
     let (x, y) = crate::shell::motion::travel_offset(direction, f64::from(paint.translate()), half);
     root.opacity(opacity).translate(x, y);
-}
-
-/// The direction a surface travels when the config says `Auto`.
-///
-/// This mirrors the plan's resolved-direction table. A surface whose direction
-/// depends on live geometry (files navigation, a menu anchor, a toast side)
-/// still picks it in its own adapter; this is only the resting default.
-pub(crate) fn default_direction(surface: AnimationSurface) -> SlideDir {
-    match surface {
-        AnimationSurface::Sidebar => SlideDir::Left,
-        AnimationSurface::StatusBar => SlideDir::Down,
-        AnimationSurface::Dialog => SlideDir::Up,
-        AnimationSurface::Files
-        | AnimationSurface::TopBar
-        | AnimationSurface::DirectoryBar
-        | AnimationSurface::TabStrip
-        | AnimationSurface::Menu
-        | AnimationSurface::ContextMenu
-        | AnimationSurface::Toast
-        | AnimationSurface::Preview
-        | AnimationSurface::Terminal => SlideDir::Right,
-    }
 }

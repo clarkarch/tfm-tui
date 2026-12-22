@@ -57,7 +57,6 @@ const fn section(surface: AnimationSurface) -> &'static str {
         AnimationSurface::Menu => "animations.menu",
         AnimationSurface::ContextMenu => "animations.context-menu",
         AnimationSurface::Dialog => "animations.dialog",
-        AnimationSurface::Toast => "animations.toast",
         AnimationSurface::Preview => "animations.preview",
         AnimationSurface::Terminal => "animations.terminal",
     }
@@ -66,7 +65,7 @@ const fn section(surface: AnimationSurface) -> &'static str {
 /// The accepted value kind for one field.
 const fn kind(field: AnimationField) -> SettingKind {
     match field {
-        AnimationField::Enabled | AnimationField::Exit | AnimationField::Container => SettingKind::Boolean,
+        AnimationField::Enabled | AnimationField::Exit => SettingKind::Boolean,
         AnimationField::Fade | AnimationField::Slide | AnimationField::Stagger | AnimationField::Ms => {
             SettingKind::Integer
         }
@@ -81,7 +80,6 @@ pub(super) fn validate(key: AnimationKey, value: &Value) -> Result<SettingValue,
     let parsed = match key.field() {
         AnimationField::Enabled => AnimationValue::Enabled(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Exit => AnimationValue::Exit(value.as_bool().ok_or_else(invalid)?),
-        AnimationField::Container => AnimationValue::Container(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Fade => {
             let number = u8::try_from(value.as_integer().ok_or_else(invalid)?).map_err(|_| invalid())?;
             if !(FADE_RANGE.0..=FADE_RANGE.1).contains(&number) {
@@ -124,11 +122,11 @@ mod tests {
     #[test]
     fn every_surface_field_has_one_row_and_the_directory_bar_is_hidden() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 108);
+        assert_eq!(rows.len(), 88);
         assert!(rows.iter().all(|row| row.category == SettingsCategory::Animations));
         let visible: Vec<_> =
             rows.iter().filter(|row| row.presentation == crate::config::schema::SettingsPresentation::Choice).collect();
-        assert_eq!(visible.len(), 99, "the nine directory-bar rows stay hidden aliases");
+        assert_eq!(visible.len(), 80, "the eight directory-bar rows stay hidden aliases");
         assert!(
             rows.iter()
                 .filter(|row| row.section == "animations.directory-bar")
@@ -141,16 +139,16 @@ mod tests {
         assert_eq!(first.default_text, "false");
         let last = rows.last().copied().expect("a row");
         assert_eq!(last.section, "animations.terminal");
-        assert_eq!(last.toml_key, "container");
+        assert_eq!(last.toml_key, "exit");
         assert_eq!(last.kind, SettingKind::Boolean);
     }
 
     #[test]
-    fn the_key_finds_the_toast_enabled_row() {
-        let found = crate::config::schema::key("animations.toast", "enabled");
+    fn the_key_finds_the_files_enabled_row() {
+        let found = crate::config::schema::key("animations.files", "enabled");
         assert_eq!(
             found,
-            Some(ConfigKey::Animation(AnimationKey::new(AnimationSurface::Toast, AnimationField::Enabled)))
+            Some(ConfigKey::Animation(AnimationKey::new(AnimationSurface::Files, AnimationField::Enabled)))
         );
     }
 
@@ -175,8 +173,8 @@ mod tests {
             Ok(SettingValue::Animation(AnimationValue::Ease(Ease::InOutSine)))
         );
         assert_eq!(
-            validate(AnimationKey::new(AnimationSurface::Files, AnimationField::Container), &Value::Boolean(true)),
-            Ok(SettingValue::Animation(AnimationValue::Container(true)))
+            validate(AnimationKey::new(AnimationSurface::Files, AnimationField::Exit), &Value::Boolean(true)),
+            Ok(SettingValue::Animation(AnimationValue::Exit(true)))
         );
     }
 }

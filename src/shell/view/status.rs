@@ -25,7 +25,7 @@ use super::{
     Alignment, BarPosition, Container, MousePointer, OpenColor, PaneSide, ShellView, StatusBarSettings, StatusTone,
     TransparentBg, UiStyle, Widget,
 };
-use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
+use crate::config::animation::{AnimationSpec, AnimationSurface};
 use crate::shell::ease;
 use crate::shell::entrance::Entrance;
 use opentui::app::AnimationTick;
@@ -72,18 +72,10 @@ impl StatusEntrance {
         self.started.map_or(0, |started| u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX))
     }
 
-    /// The travel direction, resolving `Auto` to the surface default.
-    fn direction(&self) -> SlideDir {
-        match self.spec.slide_dir() {
-            SlideDir::Auto => crate::shell::surface_entrance::default_direction(AnimationSurface::StatusBar),
-            explicit => explicit,
-        }
-    }
-
     /// Paint one frame on the text only.
     fn paint(&self, opacity: u8, translate: u16) {
         let (x, y) = crate::shell::motion::travel_offset(
-            self.direction(),
+            self.spec.slide_dir(),
             f64::from(translate),
             crate::shell::motion::Half::Entering,
         );

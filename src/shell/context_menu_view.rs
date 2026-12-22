@@ -277,7 +277,6 @@ impl ContextMenuView {
         }
         self.paint_rows(menu, settings, resolved, icons, icon_settings);
         self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, width, row);
-        let rows: Vec<View> = self.row_roots.iter().chain(self.submenu_rows.iter()).cloned().collect();
         let document = format!("{:?}:{}", row_signature(menu.rows()).collect::<Vec<_>>(), self.submenu_rows.len());
         drive(
             &mut self.animation,
@@ -287,7 +286,6 @@ impl ContextMenuView {
             self.max_items,
             |token| ShellEvent::ContextMenuExitSettled { token },
             self.phase,
-            rows,
             document,
             crate::shell::overlay_entrance::ContainerPaint { panel: Some(self.panel.clone()), scrim: None },
         );
