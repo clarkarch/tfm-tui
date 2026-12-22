@@ -12,12 +12,15 @@
 //! - `Shown` with one chip per tab in the strip window and the new-tab button.
 //!   Each chip is `Resting`, `Hovered`, or `Active`.
 //! - A chip pointer is `Idle` or `Dragging`, which tracks the insertion target.
+//! - The chip entrance is `Stable`, or `Transition` while the chips added or
+//!   closed by the last projection run their spans under one token.
 //!
 //! ## Events
 //!
-//! `sync` diffs the live tab titles, active index, and available width against
-//! the mounted chips. Pointer input arrives from the widgets and leaves as
-//! [`TabInput`].
+//! `sync` diffs the live tab ids, titles, active index, and available width
+//! against the mounted chips. Pointer input arrives from the widgets and leaves
+//! as [`TabInput`]. The entrance sees `Replace` when a chip is added or closed
+//! and `Sync` when a rebuild re-mounts chips mid-transition; a tick advances it.
 //!
 //! ## Invariants
 //!
@@ -30,10 +33,20 @@
 //!   sit on; the plus is centered in the new-tab button.
 //! - A chip never edits a tab; every input is a typed event to the runtime. A
 //!   drag only computes a target and reports it on release.
+//! - Only a chip added or closed starts the entrance. A reorder, a window
+//!   scroll, a hover, an active change, a theme change, and a resize never do;
+//!   a reorder keeps every id, so it is never an add or a close.
+//! - A leaving chip stays mounted until its span settles, then it is hidden.
+//!   It is never a pointer target: [`TabStripView::chip_at`] reads only the
+//!   live chips.
+//! - One ticker is armed while the entrance runs and dropped on settle. A tick
+//!   whose token is stale paints nothing and changes nothing.
 
 use super::layout::point_inside;
 use super::runtime::RuntimeEvent;
+use super::surface_entrance::{SurfaceEntrance, arm_entrance};
 use super::surfaces::{Emphasis, selected_colors, surfaces};
+use crate::config::animation::AnimationSurface;
 use crate::icons::IconSettings;
 use crate::icons::catalog::{CLOSE_ROLE, PLUS_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
@@ -43,7 +56,7 @@ use crate::theme::ResolvedTheme;
 use opentui::prelude::{
     Align, App, AppProxy, Container, Edge, Justify, MouseButton, MouseEventKind, MousePointer, Text, View, Widget,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The roomy chip width, kept whenever the strip fits.
@@ -62,6 +75,10 @@ const CHIP_PAD: u16 = 1;
 const CLOSE_ICON_SLOT: IconSlotSize = IconSlotSize::new(CLOSE_SLOT_W, 1);
 /// The plus icon's slot, matching the standard two-cell semantic marker.
 const PLUS_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
+
+/// The last rebuilt shape: chip identities with titles, the active index, the
+/// chip widths, and the first shown tab. A hover changes none of it.
+type StripSignature = (Vec<(u64, String)>, usize, Vec<u16>, usize);
 
 /// One pointer input from the strip, resolved against real tab indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,8 +172,21 @@ pub(crate) struct TabStripPaint<'a> {
     pub(crate) background: crate::theme::Color,
 }
 
+/// What one mounted chip's pointer handlers may report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChipTarget {
+    /// A leaving chip: it reports nothing, but still swallows the press.
+    Inert,
+    /// The live flat tab index this chip shows.
+    Tab(usize),
+}
+
 /// One mounted chip.
 struct ChipWidgets {
+    /// The tab identity this chip paints, stable across a reorder.
+    id: u64,
+    /// The target every pointer handler on this chip reads.
+    target: Rc<Cell<ChipTarget>>,
     root: View,
     label: Text,
     close: IconView,
@@ -220,8 +250,13 @@ pub(crate) struct TabStripView {
     /// Whether the strip currently takes a row. Hidden chips keep their hit
     /// rects, so hit-testing must check this.
     shown: bool,
+    /// The chip entrance: one transition machine, its clock, and its ticker.
+    animation: Rc<RefCell<SurfaceEntrance<u64>>>,
+    /// Every tab id at the last projection, so a close is told from a window
+    /// scroll: a scrolled-out chip is still in this list, a closed one is not.
+    last_ids: Vec<u64>,
     /// The last rebuilt shape, so hover alone never rebuilds chips.
-    signature: Option<(Vec<String>, usize, Vec<u16>, usize)>,
+    signature: Option<StripSignature>,
     /// One flatten color per mounted chip, for the paint tests.
     #[cfg(test)]
     close_flatten: Vec<crate::theme::Color>,
@@ -244,6 +279,8 @@ impl TabStripView {
             active: 0,
             drag: Rc::new(Cell::new(None)),
             shown: false,
+            animation: Rc::new(RefCell::new(SurfaceEntrance::new(AnimationSurface::TabStrip))),
+            last_ids: Vec::new(),
             signature: None,
             #[cfg(test)]
             close_flatten: Vec::new(),
@@ -262,21 +299,41 @@ impl TabStripView {
         self.side.set(side);
     }
 
-    /// Project one tab set into the mounted chips.
+    /// Project one tab set into the mounted chips without chip identities.
+    ///
+    /// A test-only shape sync: with no ids there is nothing to tell an add from
+    /// a reorder, so the entrance never starts.
+    #[cfg(test)]
     pub(crate) fn sync(&mut self, model: &TabStripModel<'_>, paint: &mut TabStripPaint<'_>) {
+        self.sync_with_ids(model, &[], paint);
+    }
+
+    /// Project one tab set into the mounted chips.
+    ///
+    /// `ids` holds one stable identity per tab in strip order. A reorder keeps
+    /// every id, so only a real add or close starts the entrance.
+    pub(crate) fn sync_with_ids(&mut self, model: &TabStripModel<'_>, ids: &[u64], paint: &mut TabStripPaint<'_>) {
         let visible = model.forced || model.titles.len() > 1;
         self.root.visible(visible);
         self.shown = visible;
         if !visible {
+            // Nothing is shown, so a set change now must not animate when the
+            // strip comes back: remember the ids as already projected.
             self.hovered = None;
+            self.last_ids = ids.to_vec();
             return;
         }
         self.hovered = model.hovered;
         self.active = model.active;
         let layout = tab_strip_layout(model.avail, model.titles.len(), model.active);
-        let signature = (model.titles.to_vec(), model.active, layout.widths.clone(), layout.start);
+        let signature = (
+            ids.iter().zip(model.titles).map(|(id, title)| (*id, title.clone())).collect(),
+            model.active,
+            layout.widths.clone(),
+            layout.start,
+        );
         if self.signature.as_ref() != Some(&signature) {
-            self.rebuild(model, &layout, paint);
+            self.rebuild(model, ids, &layout, paint);
             self.signature = Some(signature);
         }
         self.apply_hover(paint);
@@ -294,23 +351,85 @@ impl TabStripView {
             .map(|(shown, _)| self.signature.as_ref().map_or(shown, |(_, _, _, start)| start.saturating_add(shown)))
     }
 
-    fn rebuild(&mut self, model: &TabStripModel<'_>, layout: &TabStripLayout, paint: &mut TabStripPaint<'_>) {
+    fn rebuild(
+        &mut self,
+        model: &TabStripModel<'_>,
+        ids: &[u64],
+        layout: &TabStripLayout,
+        paint: &mut TabStripPaint<'_>,
+    ) {
+        let old_chips = std::mem::take(&mut self.chips);
         self.root.clear();
-        self.chips.clear();
         self.plus = None;
         let count = model.titles.len();
         for index in layout.start..layout.end {
             let Some(title) = model.titles.get(index) else {
                 continue;
             };
+            // Without identities the chip still mounts; its index stands in.
+            let id = ids.get(index).copied().unwrap_or_else(|| u64::try_from(index).unwrap_or(u64::MAX));
             let width = layout.widths.get(index).copied().unwrap_or(TAB_CHIP_MIN_W);
-            self.mount_chip(paint, index, title, width, count);
+            self.mount_chip(paint, id, index, title, width, count);
         }
         self.mount_plus(paint);
+
+        // A chip is added or closed only when its id enters or leaves the whole
+        // set. A window scroll keeps every id, and a reorder keeps the set.
+        let old_ids = std::mem::take(&mut self.last_ids);
+        let new_ids: Vec<u64> = ids.to_vec();
+        let added: Vec<u64> = new_ids.iter().copied().filter(|id| !old_ids.contains(id)).collect();
+        let closed: Vec<u64> = old_ids.iter().copied().filter(|id| !new_ids.contains(id)).collect();
+        self.last_ids = new_ids;
+
+        if added.is_empty() && closed.is_empty() {
+            let chips: Vec<(u64, View)> = self.chips.iter().map(|chip| (chip.id, chip.root.clone())).collect();
+            self.animation.borrow_mut().resync(&chips);
+            // A rebuild detached the leaving chips; keep them mounted while a
+            // running exit still paints them.
+            let leaving_roots = self.animation.borrow().leaving_roots();
+            for root in leaving_roots {
+                self.root.add(&root);
+            }
+            return;
+        }
+        let entering = self
+            .chips
+            .iter()
+            .filter(|chip| added.contains(&chip.id))
+            .map(|chip| (chip.id, chip.root.clone()))
+            .collect();
+        // A closed chip keeps its handlers while it exits, so its shared target
+        // flips to `Inert` first: a click can paint but never reports an index.
+        for chip in &old_chips {
+            if closed.contains(&chip.id) {
+                chip.target.set(ChipTarget::Inert);
+            }
+        }
+        let leaving = old_chips
+            .iter()
+            .filter(|chip| closed.contains(&chip.id))
+            .map(|chip| (chip.id, chip.root.clone()))
+            .collect();
+        self.begin_chip_entrance(paint.app, entering, leaving);
+        // The leaving chips stay in the row, after the live ones, until the
+        // exit settles; their hit rects are never read because `chip_at` only
+        // walks the live chips.
+        let leaving_roots = self.animation.borrow().leaving_roots();
+        for root in leaving_roots {
+            self.root.add(&root);
+        }
+    }
+
+    /// Start the chip entrance and arm its one ticker.
+    fn begin_chip_entrance(&mut self, app: &App, entering: Vec<(u64, View)>, leaving: Vec<(u64, View)>) {
+        let Some(token) = self.animation.borrow_mut().begin(entering, leaving) else {
+            return;
+        };
+        arm_entrance(app, &self.animation, token);
     }
 
     /// Mount one chip: close slot, label, and its pointer wiring.
-    fn mount_chip(&mut self, paint: &TabStripPaint<'_>, index: usize, title: &str, width: u16, count: usize) {
+    fn mount_chip(&mut self, paint: &TabStripPaint<'_>, id: u64, index: usize, title: &str, width: u16, count: usize) {
         let title_width = width.saturating_sub(CHIP_PAD).saturating_sub(CLOSE_SLOT_W);
         let label = Text::new(paint.app, label::truncate_right(paint.app, title, title_width))
             .truncate(true)
@@ -336,6 +455,7 @@ impl TabStripView {
             .mouse_pointer(MousePointer::POINTER);
         chip.child(&label).child(&close_wrap);
 
+        let target = Rc::new(Cell::new(ChipTarget::Tab(index)));
         let close_shown = Rc::new(Cell::new(false));
         let suppress_click = Rc::new(Cell::new(false));
         wire_chip_pointer(
@@ -345,7 +465,7 @@ impl TabStripView {
                 proxy: self.proxy.clone(),
                 drag: Rc::clone(&self.drag),
                 side: Rc::clone(&self.side),
-                index,
+                target: Rc::clone(&target),
                 width,
                 count,
                 close_shown: Rc::clone(&close_shown),
@@ -354,25 +474,34 @@ impl TabStripView {
         );
         let activate_proxy = self.proxy.clone();
         let activate_side = Rc::clone(&self.side);
+        let activate_target = Rc::clone(&target);
         chip.on_click(move |cx, _| {
             // A drag that ended on a different chip already reported its
             // reorder; the release must not also activate the old index.
             if suppress_click.replace(false) {
                 return;
             }
+            let ChipTarget::Tab(index) = activate_target.get() else {
+                cx.stop_propagation();
+                return;
+            };
             cx.stop_propagation();
             let _ = activate_proxy
                 .send(RuntimeEvent::Tab { side: activate_side.get(), input: TabInput::Activate { index } });
         });
         let hover_proxy = self.proxy.clone();
         let hover_side = Rc::clone(&self.side);
+        let hover_target = Rc::clone(&target);
         chip.on_hover(move |_, hovered| {
+            let ChipTarget::Tab(index) = hover_target.get() else {
+                return;
+            };
             let _ = hover_proxy
                 .send(RuntimeEvent::Tab { side: hover_side.get(), input: TabInput::Hover { index, hovered } });
         });
 
         self.root.child(&chip);
-        self.chips.push(ChipWidgets { root: chip, label, close, close_shown });
+        self.chips.push(ChipWidgets { id, target, root: chip, label, close, close_shown });
     }
 
     /// Mount the new-tab button and keep its icon for the next paint.
@@ -447,7 +576,7 @@ struct ChipWire {
     proxy: AppProxy,
     drag: Rc<Cell<Option<DragState>>>,
     side: Rc<Cell<crate::panes::layout::PaneSide>>,
-    index: usize,
+    target: Rc<Cell<ChipTarget>>,
     width: u16,
     count: usize,
     close_shown: Rc<Cell<bool>>,
@@ -456,12 +585,20 @@ struct ChipWire {
 
 /// Wire a chip's pointer: middle-click close, left-drag reorder, and the close
 /// control's own click.
+///
+/// Every handler reads the shared target first. A leaving chip reads `Inert`,
+/// swallows the press, and reports nothing.
 fn wire_chip_pointer(chip: &View, close_wrap: &View, wire: ChipWire) {
-    let ChipWire { proxy, drag, side, index, width, count, close_shown, suppress_click } = wire;
+    let ChipWire { proxy, drag, side, target, width, count, close_shown, suppress_click } = wire;
     let close_proxy = proxy.clone();
     let close_drag = Rc::clone(&drag);
     let close_side = Rc::clone(&side);
+    let close_target = Rc::clone(&target);
     close_wrap.on_click(move |cx, _| {
+        let ChipTarget::Tab(index) = close_target.get() else {
+            cx.stop_propagation();
+            return;
+        };
         // The slot keeps its cells while the icon is hidden; an invisible X is
         // not a close target, so let the click reach the chip and activate it.
         if !close_shown.get() {
@@ -478,6 +615,16 @@ fn wire_chip_pointer(chip: &View, close_wrap: &View, wire: ChipWire) {
         let _ = close_proxy.send(RuntimeEvent::Tab { side, input: TabInput::Close { index } });
     });
     chip.on_mouse(move |cx, event| {
+        let ChipTarget::Tab(index) = target.get() else {
+            if matches!(
+                event.kind,
+                MouseEventKind::Down(MouseButton::Left | MouseButton::Right | MouseButton::Middle)
+                    | MouseEventKind::Up(MouseButton::Left)
+            ) {
+                cx.stop_propagation();
+            }
+            return;
+        };
         let side = side.get();
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -586,11 +733,13 @@ mod tests {
         let mut strip = TabStripView::new(app, &app.proxy(), PaneSide::First);
         app.root().add(strip.widget());
         let titles: Vec<String> = titles.iter().map(|title| (*title).to_owned()).collect();
+        let ids: Vec<u64> = titles.iter().map(|title| id(title)).collect();
         let resolved = resolved();
         let canvas = resolved.surface_base.bumped();
         let mut runtime = settled_runtime();
-        strip.sync(
+        strip.sync_with_ids(
             &TabStripModel { titles: &titles, active: 0, forced: false, hovered, avail: 80 },
+            &ids,
             &mut TabStripPaint {
                 app,
                 resolved: &resolved,
@@ -601,6 +750,206 @@ mod tests {
         );
         let _ = app.render();
         (strip, canvas)
+    }
+
+    /// A stable chip id derived from a title, so a test can drop one chip and
+    /// keep the others' identities.
+    fn id(title: &str) -> u64 {
+        u64::from(title.as_bytes().first().copied().unwrap_or(0))
+    }
+
+    /// Re-project a strip with title-derived ids and no hover.
+    fn sync_strip(strip: &mut TabStripView, app: &TestApp, titles: &[&str], avail: u16) {
+        sync_strip_hovered(strip, app, titles, avail, None);
+    }
+
+    /// Re-project a strip with title-derived ids and an optional hover.
+    fn sync_strip_hovered(
+        strip: &mut TabStripView,
+        app: &TestApp,
+        titles: &[&str],
+        avail: u16,
+        hovered: Option<usize>,
+    ) {
+        let titles: Vec<String> = titles.iter().map(|title| (*title).to_owned()).collect();
+        let ids: Vec<u64> = titles.iter().map(|title| id(title)).collect();
+        let resolved = resolved();
+        let mut runtime = settled_runtime();
+        strip.sync_with_ids(
+            &TabStripModel { titles: &titles, active: 0, forced: true, hovered, avail },
+            &ids,
+            &mut TabStripPaint {
+                app,
+                resolved: &resolved,
+                icons: IconSettings::default(),
+                icon_runtime: &mut runtime,
+                background: resolved.surface_base.bumped(),
+            },
+        );
+    }
+
+    /// An enabled tab-strip spec with a short run so a manual tick settles it.
+    fn enabled_spec() -> crate::config::AnimationSpec {
+        use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
+        let mut settings = AnimationSettings::default();
+        let surface = AnimationSurface::TabStrip;
+        settings.set(surface, AnimationValue::Enabled(true));
+        settings.set(surface, AnimationValue::Exit(true));
+        // Long enough that a real render in a test never settles a run; the
+        // manual settle tick jumps past it.
+        settings.set(surface, AnimationValue::Ms(5_000));
+        settings.set(surface, AnimationValue::ExitMs(5_000));
+        settings.spec(surface)
+    }
+
+    /// One strip with the entrance enabled and one chip mounted.
+    fn animated_strip(app: &TestApp) -> TabStripView {
+        let mut strip = TabStripView::new(app, &app.proxy(), PaneSide::First);
+        app.root().add(strip.widget());
+        strip.animation.borrow_mut().set_spec(enabled_spec());
+        sync_strip(&mut strip, app, &["a"], 80);
+        strip
+    }
+
+    /// The running token, settled by one long manual tick.
+    fn settle(strip: &TabStripView) {
+        let token = strip.animation.borrow().token();
+        if let Some(token) = token {
+            strip.animation.borrow_mut().advance(token, 10_000);
+        }
+    }
+
+    #[test]
+    fn an_added_chip_enters_and_a_closed_chip_exits() {
+        let app = TestApp::new(80, 10);
+        let mut strip = animated_strip(&app);
+        settle(&strip);
+        assert!(!strip.animation.borrow().is_running());
+
+        // A second chip is added: it is the only entering item.
+        sync_strip(&mut strip, &app, &["a", "b"], 80);
+        {
+            let animation = strip.animation.borrow();
+            assert!(animation.is_running(), "the add starts the entrance");
+            assert_eq!(animation.entering_ids().len(), 1, "only the added chip enters");
+            assert_eq!(animation.entering_ids().first().copied(), Some(id("b")));
+            assert!(animation.leaving_ids().is_empty(), "an add closes nothing");
+        }
+        settle(&strip);
+
+        // Closing the first chip leaves it mounted as the leaving item.
+        sync_strip(&mut strip, &app, &["b"], 80);
+        {
+            let animation = strip.animation.borrow();
+            assert!(animation.is_running(), "the close starts the exit");
+            assert!(animation.entering_ids().is_empty(), "a close adds nothing");
+            assert_eq!(animation.leaving_ids().len(), 1, "the closed chip leaves");
+            assert_eq!(animation.leaving_ids().first().copied(), Some(id("a")));
+        }
+        settle(&strip);
+        assert!(!strip.animation.borrow().is_running(), "the transition settles");
+        assert!(strip.animation.borrow().leaving_ids().is_empty(), "the leaving chip is dropped after settle");
+    }
+
+    #[test]
+    fn hover_theme_and_resize_repaints_never_start_a_transition() {
+        let app = TestApp::new(80, 10);
+        let mut strip = animated_strip(&app);
+        settle(&strip);
+
+        // Hover moves neither the ids nor the shape.
+        sync_strip_hovered(&mut strip, &app, &["a"], 80, Some(0));
+        assert!(!strip.animation.borrow().is_running(), "hover never animates");
+
+        // A resize rebuilds with new widths but the same ids.
+        sync_strip(&mut strip, &app, &["a"], 20);
+        assert!(!strip.animation.borrow().is_running(), "a resize never animates");
+    }
+
+    #[test]
+    fn a_reorder_keeps_every_id_and_never_animates() {
+        let app = TestApp::new(80, 10);
+        let mut strip = TabStripView::new(&app, &app.proxy(), PaneSide::First);
+        app.root().add(strip.widget());
+        strip.animation.borrow_mut().set_spec(enabled_spec());
+        sync_strip(&mut strip, &app, &["a", "b"], 80);
+        settle(&strip);
+
+        // The same two ids in the other order is a reorder, not an add or close.
+        let titles = vec!["b".to_owned(), "a".to_owned()];
+        let ids = vec![id("b"), id("a")];
+        let resolved = resolved();
+        let mut runtime = settled_runtime();
+        strip.sync_with_ids(
+            &TabStripModel { titles: &titles, active: 0, forced: false, hovered: None, avail: 80 },
+            &ids,
+            &mut TabStripPaint {
+                app: &app,
+                resolved: &resolved,
+                icons: IconSettings::default(),
+                icon_runtime: &mut runtime,
+                background: resolved.surface_base.bumped(),
+            },
+        );
+        assert!(!strip.animation.borrow().is_running(), "a reorder never animates");
+        assert!(!strip.animation.borrow().ticker_armed(), "a reorder arms no ticker");
+    }
+
+    #[test]
+    fn a_stale_token_is_ignored() {
+        let app = TestApp::new(80, 10);
+        let mut strip = animated_strip(&app);
+        let first = strip.animation.borrow().token().expect("the first run");
+        sync_strip(&mut strip, &app, &["a", "b"], 80);
+        let second = strip.animation.borrow().token().expect("the second run");
+        assert_ne!(first, second, "a replacement starts a new token");
+
+        strip.animation.borrow_mut().advance(first, 10_000);
+        assert!(strip.animation.borrow().is_running(), "the stale tick settles nothing");
+        assert_eq!(strip.animation.borrow().token(), Some(second));
+    }
+
+    #[test]
+    fn a_click_on_a_leaving_chip_sends_nothing() {
+        let app = TestApp::new(80, 10);
+        let inputs = collect_inputs(&app);
+        let mut strip = animated_strip(&app);
+        sync_strip(&mut strip, &app, &["a", "b"], 80);
+        settle(&strip);
+        sync_strip(&mut strip, &app, &["b"], 80);
+        let _ = app.render();
+
+        let leaving = strip.animation.borrow().leaving_roots();
+        assert!(!leaving.is_empty(), "the closed chip is leaving");
+        inputs.borrow_mut().clear();
+        for root in &leaving {
+            let rect = root.rect();
+            let x = crate::shell::layout::screen_cell(rect.screen_x + f64::from(rect.width) / 2.0);
+            let y = crate::shell::layout::screen_cell(rect.screen_y);
+            app.click(x, y);
+        }
+        assert!(inputs.borrow().is_empty(), "a leaving chip reports nothing: {:?}", inputs.borrow());
+
+        // Positive control: the same click on a live chip still activates.
+        let live = strip.chips.first().expect("a live chip").root.rect();
+        let x = crate::shell::layout::screen_cell(live.screen_x + f64::from(live.width) / 2.0);
+        let y = crate::shell::layout::screen_cell(live.screen_y);
+        app.click(x, y);
+        assert!(
+            inputs.borrow().iter().any(|input| matches!(input, TabInput::Activate { .. })),
+            "a live chip activates: {:?}",
+            inputs.borrow()
+        );
+    }
+
+    #[test]
+    fn the_ticker_is_dropped_after_settle() {
+        let app = TestApp::new(80, 10);
+        let strip = animated_strip(&app);
+        assert!(strip.animation.borrow().ticker_armed(), "the running entrance arms one ticker");
+        settle(&strip);
+        assert!(!strip.animation.borrow().is_running());
+        assert!(!strip.animation.borrow().ticker_armed(), "the settled entrance drops its ticker");
     }
 
     #[test]

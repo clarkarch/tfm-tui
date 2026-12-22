@@ -50,6 +50,7 @@ impl TopBarView {
             });
             root.mouse_pointer(MousePointer::POINTER);
             self.crumbs.push(CrumbWidgets {
+                id: format!("{}:{}", crumb.label, crumb.target.label()),
                 root,
                 label,
                 target: crumb.target.clone(),

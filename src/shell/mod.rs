@@ -103,6 +103,7 @@ mod sidebar;
 mod sidebar_title;
 mod state;
 mod status;
+mod surface_entrance;
 mod surfaces;
 mod tab_strip_view;
 mod theme_adapter;

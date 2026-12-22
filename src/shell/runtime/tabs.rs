@@ -81,6 +81,9 @@ impl ShellRuntime {
         let pane = &mut self.panes[index];
         let titles: Vec<String> =
             pane.tabs.iter().map(|tab| super::files::location_name(tab.browser().location())).collect();
+        // Stable per-tab identities: a reorder keeps every id, so only a real
+        // add or close starts the chip entrance.
+        let ids: Vec<u64> = pane.tabs.iter().map(|tab| tab.id().value()).collect();
         let model = TabStripModel {
             titles: &titles,
             active: pane.tabs.active_index(),
@@ -90,7 +93,7 @@ impl ShellRuntime {
         };
         let mut paint =
             TabStripPaint { app, resolved: &resolved, icons, icon_runtime: &mut self.icon_runtime, background: canvas };
-        pane.tab_strip.sync(&model, &mut paint);
+        pane.tab_strip.sync_with_ids(&model, &ids, &mut paint);
     }
 
     /// Project the active pane's tab set into its mounted strip.

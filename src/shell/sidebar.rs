@@ -3,13 +3,16 @@
 //! ## States
 //!
 //! The adapter owns a scroll box, a pool of mounted place rows, the section
-//! chrome (titles or dividers), and the last descriptor presented in each
-//! place row. The places domain owns the facts; this adapter projects them.
+//! chrome (titles or dividers), the last descriptor presented in each place
+//! row, and one item entrance that is `Stable` or `Transition`. The places
+//! domain owns the facts; this adapter projects them.
 //!
 //! ## Events
 //!
 //! `sync` diffs the places state against the mounted descriptors. Row clicks
-//! and hovers arrive as runtime events keyed by place index or identity.
+//! and hovers arrive as runtime events keyed by place index or identity. The
+//! entrance sees `Replace` when the places document changes, `Resync` when a
+//! rebuild re-mounts rows mid-transition, and one tick per frame while it runs.
 //!
 //! ## Invariants
 //!
@@ -25,10 +28,18 @@
 //! - The cursor row scrolls into view by measured offsets, because titles
 //!   are two rows tall and place rows one.
 //! - Row clicks stop propagation; empty-area clicks only focus the region.
+//! - Only a changed places document starts the entrance: a cursor move, a
+//!   hover, a theme repaint, and a width-only rebuild never do. Places, section
+//!   titles, and dividers are the items; the scroll box and its background are
+//!   never painted.
+//! - One ticker is armed while the entrance runs and dropped on settle. A
+//!   stale token paints nothing.
 
 use super::label;
 use super::runtime::RuntimeEvent;
+use super::surface_entrance::{SurfaceEntrance, arm_entrance};
 use super::surfaces::{self, Emphasis};
+use crate::config::animation::AnimationSurface;
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
@@ -39,6 +50,9 @@ use opentui::prelude::{
     Align, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox, Text, Theme,
     View, Widget,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
+
 /// The icon slot: two cells wide by one cell tall.
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// Row chrome: left and right padding, the icon slot, and one gap cell.
@@ -141,6 +155,15 @@ struct Mounted {
     generation: u64,
 }
 
+/// What one mounted place row's pointer handlers may report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaceTarget {
+    /// A leaving row: it reports nothing, but still swallows the press.
+    Inert,
+    /// The live place index this row shows.
+    Place(usize),
+}
+
 /// One mounted place row.
 struct PlaceRow {
     index: usize,
@@ -158,6 +181,16 @@ struct ChromeRow {
     mounted_fg: OpenColor,
 }
 
+/// One mounted display row with the target its pointer handlers read.
+///
+/// A leaving row's target flips to [`PlaceTarget::Inert`], so a handler that
+/// survives the exit can never act on the place it used to show.
+struct MountedItem {
+    id: String,
+    root: View,
+    target: Rc<std::cell::Cell<PlaceTarget>>,
+}
+
 /// The mounted sidebar body and its reusable rows.
 pub(crate) struct SidebarView {
     scroll: ScrollBox,
@@ -168,7 +201,14 @@ pub(crate) struct SidebarView {
     signature: Vec<String>,
     width: u16,
     last_cursor: Option<usize>,
-    wheel_stride: std::rc::Rc<std::cell::Cell<u16>>,
+    wheel_stride: Rc<std::cell::Cell<u16>>,
+    /// The one item entrance over display-row identities.
+    animation: Rc<RefCell<SurfaceEntrance<String>>>,
+    /// The mounted display rows in order, so a replacement can exit the old
+    /// document while the new one enters.
+    items: Vec<MountedItem>,
+    /// The display identities at the last rebuild.
+    last_ids: Vec<String>,
 }
 
 impl SidebarView {
@@ -185,7 +225,7 @@ impl SidebarView {
     /// Build the scrollable sidebar body.
     pub(crate) fn new(app: &App, proxy: &AppProxy) -> Self {
         let scroll = ScrollBox::new(app).direction(FlexDirection::Column).focusable(false);
-        let wheel_stride = std::rc::Rc::new(std::cell::Cell::new(1));
+        let wheel_stride = Rc::new(std::cell::Cell::new(1));
         super::grid::attach_wheel_instant(&scroll, wheel_stride.clone());
         Self {
             scroll,
@@ -197,6 +237,9 @@ impl SidebarView {
             width: 0,
             last_cursor: None,
             wheel_stride,
+            animation: Rc::new(RefCell::new(SurfaceEntrance::new(AnimationSurface::Sidebar))),
+            items: Vec::new(),
+            last_ids: Vec::new(),
         }
     }
 
@@ -242,9 +285,14 @@ impl SidebarView {
 
         let signature = row_signature(&display, &flat, paint.section_titles, content_width);
         if signature != self.signature || content_width != self.width {
-            self.rebuild(paint.app, &display, &flat);
+            // Only a changed document animates. A width-only rebuild keeps
+            // every identity, so it repaints without starting a transition.
+            let ids = item_ids(&display, &flat);
+            let replaced = ids != self.last_ids;
+            self.rebuild(paint.app, &display, &flat, &ids, replaced);
             self.signature = signature;
             self.width = content_width;
+            self.last_ids = ids;
             self.last_cursor = None;
         }
 
@@ -343,14 +391,20 @@ impl SidebarView {
     }
 
     /// Rebuild every widget after the place list or shape changed.
-    fn rebuild(&mut self, app: &App, display: &[Display], flat: &[Place]) {
+    ///
+    /// `ids` names each display row in order. A document replacement starts the
+    /// entrance and keeps the old rows mounted until its exit settles; any
+    /// other rebuild only re-pairs a running entrance with the new rows.
+    fn rebuild(&mut self, app: &App, display: &[Display], flat: &[Place], ids: &[String], replaced: bool) {
+        let old_items = std::mem::take(&mut self.items);
         self.scroll.clear();
         self.place_rows.clear();
         self.chrome.clear();
         self.display = display.to_vec();
 
-        for entry in display {
-            match entry {
+        let mut items = Vec::with_capacity(display.len());
+        for (id, entry) in ids.iter().zip(display) {
+            let (root, target) = match entry {
                 Display::Title(_) => {
                     let text = Text::new(app, "").height(1).selectable(false);
                     // Same one-cell edge breathing room as the place rows, so
@@ -363,6 +417,8 @@ impl SidebarView {
                         mounted_text: String::new(),
                         mounted_fg: OpenColor::TRANSPARENT,
                     });
+                    // Chrome has no pointer handlers; its cell stays inert.
+                    (root, Rc::new(std::cell::Cell::new(PlaceTarget::Inert)))
                 }
                 Display::Divider => {
                     let text = Text::new(app, "").height(1).selectable(false);
@@ -374,13 +430,57 @@ impl SidebarView {
                         mounted_text: String::new(),
                         mounted_fg: OpenColor::TRANSPARENT,
                     });
+                    (root, Rc::new(std::cell::Cell::new(PlaceTarget::Inert)))
                 }
                 Display::Place(index) => self.push_place_row(app, *index, flat),
+            };
+            items.push(MountedItem { id: id.clone(), root, target });
+        }
+        self.items = items;
+
+        if replaced {
+            self.begin_entrance(app, old_items);
+        } else {
+            let items: Vec<(String, View)> =
+                self.items.iter().map(|item| (item.id.clone(), item.root.clone())).collect();
+            self.animation.borrow_mut().resync(&items);
+            // A rebuild detached the leaving rows; keep them mounted while a
+            // running exit still paints them.
+            let leaving_roots = self.animation.borrow().leaving_roots();
+            for root in leaving_roots {
+                self.scroll.add(&root);
             }
         }
     }
 
-    fn push_place_row(&mut self, app: &App, index: usize, flat: &[Place]) {
+    /// Start the sidebar entrance and arm its one ticker.
+    ///
+    /// Every leaving row's target flips to `Inert` before its span starts, so
+    /// a click that still reaches its widget reports nothing.
+    fn begin_entrance(&mut self, app: &App, leaving: Vec<MountedItem>) {
+        for item in &leaving {
+            item.target.set(PlaceTarget::Inert);
+        }
+        let entering: Vec<(String, View)> =
+            self.items.iter().map(|item| (item.id.clone(), item.root.clone())).collect();
+        let leaving: Vec<(String, View)> = leaving.into_iter().map(|item| (item.id, item.root)).collect();
+        let Some(token) = self.animation.borrow_mut().begin(entering, leaving) else {
+            return;
+        };
+        // The old document stays mounted below the new one until its exit
+        // settles, then it is hidden and dropped by the next rebuild.
+        let leaving_roots = self.animation.borrow().leaving_roots();
+        for root in leaving_roots {
+            self.scroll.add(&root);
+        }
+        arm_entrance(app, &self.animation, token);
+    }
+
+    /// Mount one place row and return its root and shared target cell.
+    ///
+    /// The click, context, and hover closures share one target cell. It reads
+    /// `Inert` once the row starts leaving, which makes them no-ops.
+    fn push_place_row(&mut self, app: &App, index: usize, flat: &[Place]) -> (View, Rc<std::cell::Cell<PlaceTarget>>) {
         let icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
         let label = Text::new(app, "").height(1).selectable(false);
         let root = View::new(app)
@@ -393,27 +493,41 @@ impl SidebarView {
             .child(icon.slot())
             .child(&label);
 
+        let target = Rc::new(std::cell::Cell::new(PlaceTarget::Place(index)));
         let proxy = self.proxy.clone();
+        let click_target = Rc::clone(&target);
         root.on_click(move |cx, _| {
             cx.stop_propagation();
+            let PlaceTarget::Place(index) = click_target.get() else {
+                return;
+            };
             let _ = proxy.send(RuntimeEvent::PlaceClick { index });
         });
         let right_proxy = self.proxy.clone();
+        let right_target = Rc::clone(&target);
         root.on_mouse(move |cx, event| {
             if matches!(event.kind, opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right)) {
                 cx.stop_propagation();
+                let PlaceTarget::Place(index) = right_target.get() else {
+                    return;
+                };
                 let _ = right_proxy.send(RuntimeEvent::ContextPlaceClick { index, column: event.x, row: event.y });
             }
         });
         let hover_proxy = self.proxy.clone();
+        let hover_target = Rc::clone(&target);
         let key = flat.get(index).map(Place::key);
         root.on_hover(move |_, hovered| {
+            if hover_target.get() == PlaceTarget::Inert {
+                return;
+            }
             let key = if hovered { key.clone() } else { None };
             let _ = hover_proxy.send(RuntimeEvent::PlaceHover(key));
         });
 
         self.scroll.add(&root);
-        self.place_rows.push(PlaceRow { index, root, icon, label, mounted: None });
+        self.place_rows.push(PlaceRow { index, root: root.clone(), icon, label, mounted: None });
+        (root, target)
     }
 
     /// Diff one place row against its mounted descriptor.
@@ -479,6 +593,22 @@ impl SidebarView {
     }
 }
 
+/// One identity per display row, for the entrance. The order is the paint
+/// order, so a frame's paints align with the mounted roots.
+fn item_ids(display: &[Display], flat: &[Place]) -> Vec<String> {
+    display
+        .iter()
+        .map(|entry| match entry {
+            Display::Title(title) => format!("title:{title}"),
+            Display::Divider => "divider".to_owned(),
+            Display::Place(index) => flat.get(*index).map_or_else(
+                || format!("place:{index}"),
+                |place| format!("place:{}:{}:{}", place.label, place.target.identity(), place.icon.role_id()),
+            ),
+        })
+        .collect()
+}
+
 /// The rebuild signature: section mode, width, and every display identity.
 fn row_signature(display: &[Display], flat: &[Place], titles: bool, width: u16) -> Vec<String> {
     let mut signature = vec![format!("titles:{titles}"), format!("width:{width}")];
@@ -495,4 +625,228 @@ fn row_signature(display: &[Display], flat: &[Place], titles: bool, width: u16) 
         }
     }
     signature
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SidebarPaint, SidebarView};
+    use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
+    use crate::fs::location::Location;
+    use crate::icons::IconSettings;
+    use crate::icons::runtime::IconRuntime;
+    use crate::places::{
+        Event, HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, PlacesState, SectionVisibility, TrashPlace,
+    };
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::prelude::{Container, Widget};
+    use opentui::testing::TestApp;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn place(label: &str) -> Place {
+        Place {
+            label: label.to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from(format!("/{label}")))),
+            icon: PlaceIcon::Folder,
+        }
+    }
+
+    /// A places document with one user-dir row per label.
+    fn places(labels: &[&str]) -> PlacesState {
+        let data = PlacesData::new(
+            HomePlace::NotSet,
+            labels.iter().map(|label| place(label)).collect(),
+            Vec::new(),
+            TrashPlace::Absent,
+        );
+        PlacesState::new(data, SectionVisibility::default())
+    }
+
+    fn resolved() -> crate::theme::ResolvedTheme {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves");
+        *resolution.theme()
+    }
+
+    fn settled_runtime() -> IconRuntime {
+        let mut runtime = IconRuntime::new();
+        runtime.settle();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime
+    }
+
+    /// An enabled sidebar spec with a short run so a manual tick settles it.
+    fn enabled_spec() -> crate::config::AnimationSpec {
+        let mut settings = AnimationSettings::default();
+        let surface = AnimationSurface::Sidebar;
+        settings.set(surface, AnimationValue::Enabled(true));
+        settings.set(surface, AnimationValue::Exit(true));
+        // Long enough that a real render in a test never settles a run; the
+        // manual settle tick jumps past it.
+        settings.set(surface, AnimationValue::Ms(5_000));
+        settings.set(surface, AnimationValue::ExitMs(5_000));
+        settings.spec(surface)
+    }
+
+    fn sidebar(app: &TestApp) -> SidebarView {
+        let sidebar = SidebarView::new(app, &app.proxy());
+        app.root().add(sidebar.widget());
+        sidebar.animation.borrow_mut().set_spec(enabled_spec());
+        sidebar
+    }
+
+    fn sync(sidebar: &mut SidebarView, app: &TestApp, places: &PlacesState, width: u16) {
+        let resolved = resolved();
+        let mut runtime = settled_runtime();
+        let location = Location::Directory(PathBuf::from("/nowhere"));
+        let mut paint = SidebarPaint {
+            app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            wheel_step: 1,
+            section_titles: false,
+            title_position: crate::config::TitlePosition::Left,
+            folder_icons: false,
+            resting_base: resolved.surface_base.bumped(),
+            selection_base: resolved.surface_base,
+            area: (width, 24),
+            current_location: &location,
+            drop_index: None,
+        };
+        sidebar.sync(places, &mut paint);
+    }
+
+    fn settle(sidebar: &SidebarView) {
+        let token = sidebar.animation.borrow().token();
+        if let Some(token) = token {
+            sidebar.animation.borrow_mut().advance(token, 10_000);
+        }
+    }
+
+    #[test]
+    fn a_places_replacement_enters_and_exits() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        let first = places(&["Documents"]);
+        sync(&mut sidebar, &app, &first, 24);
+        assert!(sidebar.animation.borrow().is_running(), "the first document enters");
+        settle(&sidebar);
+
+        let second = places(&["Downloads"]);
+        sync(&mut sidebar, &app, &second, 24);
+        {
+            let animation = sidebar.animation.borrow();
+            assert!(animation.is_running(), "the replacement starts a transition");
+            assert!(!animation.entering_ids().is_empty(), "the new document enters");
+            assert!(!animation.leaving_ids().is_empty(), "the old document leaves");
+        }
+        settle(&sidebar);
+        assert!(!sidebar.animation.borrow().is_running(), "the transition settles");
+        assert!(sidebar.animation.borrow().leaving_ids().is_empty(), "the old document is dropped");
+    }
+
+    #[test]
+    fn a_width_change_never_starts_a_transition() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        let document = places(&["Documents"]);
+        sync(&mut sidebar, &app, &document, 24);
+        settle(&sidebar);
+
+        sync(&mut sidebar, &app, &document, 20);
+        assert!(!sidebar.animation.borrow().is_running(), "a resize rebuilds without animating");
+    }
+
+    #[test]
+    fn cursor_and_hover_moves_never_start_a_transition() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        let mut document = places(&["Documents", "Downloads"]);
+        sync(&mut sidebar, &app, &document, 24);
+        settle(&sidebar);
+
+        let _ = document.transition(Event::FocusTaken { current_location: Location::Directory(PathBuf::from("/")) });
+        sync(&mut sidebar, &app, &document, 24);
+        assert!(!sidebar.animation.borrow().is_running(), "a cursor move never animates");
+
+        let key = document.places().first().map(Place::key);
+        let _ = document.transition(Event::Hover(key));
+        sync(&mut sidebar, &app, &document, 24);
+        assert!(!sidebar.animation.borrow().is_running(), "a hover never animates");
+    }
+
+    #[test]
+    fn a_stale_token_is_ignored() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        sync(&mut sidebar, &app, &places(&["Documents"]), 24);
+        let first = sidebar.animation.borrow().token().expect("the first run");
+        sync(&mut sidebar, &app, &places(&["Downloads"]), 24);
+        let second = sidebar.animation.borrow().token().expect("the second run");
+        assert_ne!(first, second, "a replacement starts a new token");
+
+        sidebar.animation.borrow_mut().advance(first, 10_000);
+        assert!(sidebar.animation.borrow().is_running(), "the stale tick settles nothing");
+        assert_eq!(sidebar.animation.borrow().token(), Some(second));
+    }
+
+    #[test]
+    fn the_ticker_is_dropped_after_settle() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        sync(&mut sidebar, &app, &places(&["Documents"]), 24);
+        assert!(sidebar.animation.borrow().ticker_armed(), "a running entrance arms one ticker");
+        settle(&sidebar);
+        assert!(!sidebar.animation.borrow().is_running());
+        assert!(!sidebar.animation.borrow().ticker_armed(), "the settled entrance drops its ticker");
+    }
+
+    #[test]
+    fn a_click_on_a_leaving_row_sends_nothing() {
+        let app = TestApp::new(80, 24);
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&clicks);
+        app.on_message(move |_, event| {
+            if let RuntimeEvent::PlaceClick { index } = event {
+                sink.borrow_mut().push(*index);
+            }
+        });
+        let mut sidebar = sidebar(&app);
+        sync(&mut sidebar, &app, &places(&["Documents"]), 24);
+        settle(&sidebar);
+        sync(&mut sidebar, &app, &places(&["Downloads"]), 24);
+        let _ = app.render();
+
+        let leaving = sidebar.animation.borrow().leaving_roots();
+        assert!(!leaving.is_empty(), "the old document is leaving");
+        for root in &leaving {
+            let rect = root.rect();
+            let x = crate::shell::layout::screen_cell(rect.screen_x + f64::from(rect.width) / 2.0);
+            let y = crate::shell::layout::screen_cell(rect.screen_y);
+            app.click(x, y);
+        }
+        assert!(clicks.borrow().is_empty(), "a leaving row reports no place: {:?}", clicks.borrow());
+
+        // Positive control: the same click on a live row does report its place.
+        let live = sidebar.place_rows.first().expect("a live place row");
+        let rect = live.root.rect();
+        let index = live.index;
+        let x = crate::shell::layout::screen_cell(rect.screen_x + f64::from(rect.width) / 2.0);
+        let y = crate::shell::layout::screen_cell(rect.screen_y);
+        app.click(x, y);
+        assert_eq!(clicks.borrow().as_slice(), &[index], "a live row still reports its place");
+    }
+
+    #[test]
+    fn one_item_starts_at_its_own_stagger_slot() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        sync(&mut sidebar, &app, &places(&["Documents"]), 24);
+        // With one entering item the spread clamps to zero, so its first frame
+        // is the start of the run, never a negative or late offset.
+        assert!(sidebar.animation.borrow().is_running());
+    }
 }

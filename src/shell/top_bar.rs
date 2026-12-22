@@ -10,7 +10,8 @@
 //! `DisabledHovered`, `EnabledResting`, `EnabledHovered`. The sort control,
 //! crumbs, and popup rows use `Resting` or `Hovered`. A crumb rebuild advances
 //! a generation so a late hover callback from an old crumb cannot paint a
-//! replacement crumb.
+//! replacement crumb. The crumb entrance is `Stable`, or `Transition` while a
+//! rebuilt crumb document enters and the old one leaves under one token.
 //!
 //! ## Events
 //!
@@ -46,14 +47,20 @@
 //!   the row: the selected row's icon uses the selected colors, a resting
 //!   row's icon uses the primary colors and the popup's surface.
 //! - Domain state never uses `Rc`, `Cell`, or `RefCell`; the framework-only
-//!   input gate and hover phases stay in this adapter.
+//!   input gate, hover phases, and the entrance clock stay in this adapter.
+//! - Only a crumb rebuild starts the entrance. Crumbs are the items; the bar
+//!   root, its background, and every control are never painted by a frame.
+//! - One ticker is armed while the entrance runs and dropped on settle. A
+//!   stale token paints nothing.
 
 use super::label;
 use super::layout::{self, SEARCH_ICON_WIDTH, SORT_ICON_WIDTH, TopBarLayout};
 use super::runtime::RuntimeEvent;
 use super::state::{SortMenuMove, ToolbarMode};
+use super::surface_entrance::{SurfaceEntrance, arm_entrance};
 use crate::browser::{SortDirection, SortMode};
 use crate::config::UiStyle;
+use crate::config::animation::AnimationSurface;
 use crate::fs::breadcrumbs::{self, Crumb, CrumbIcon};
 use crate::fs::location::Location;
 use crate::icons::catalog::{
@@ -68,6 +75,8 @@ use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MouseButton, MouseEventKind,
     MousePointer, Sides, Text, Theme as OpenTheme, View, Widget,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 mod crumbs;
 mod inputs;
@@ -120,6 +129,8 @@ struct NavButtonWidgets {
 
 /// One mounted breadcrumb.
 struct CrumbWidgets {
+    /// The crumb's identity: its label and target. Stable across repaints.
+    id: String,
     root: View,
     label: Text,
     target: Location,
@@ -178,6 +189,9 @@ pub(crate) struct TopBarView {
     last_bar_width: u16,
     /// The crumb a live drop hovers, painted like a pointer hover.
     drop_crumb: Option<usize>,
+    /// The one crumb entrance. Controls keep their hover phases and never
+    /// animate.
+    animation: Rc<RefCell<SurfaceEntrance<String>>>,
     theme: OpenTheme,
 }
 
@@ -335,6 +349,7 @@ impl TopBarView {
             last_layout: None,
             last_bar_width: 0,
             drop_crumb: None,
+            animation: Rc::new(RefCell::new(SurfaceEntrance::new(AnimationSurface::TopBar))),
             theme: *theme,
         }
     }
@@ -393,13 +408,18 @@ impl TopBarView {
         let identity: Vec<(String, Location, Option<CrumbIcon>)> =
             crumbs.iter().map(|crumb| (crumb.label.clone(), crumb.target.clone(), crumb.icon)).collect();
 
-        // Rebuild the crumb pool only when the crumb identities change.
+        // Rebuild the crumb pool only when the crumb identities change. That
+        // is the one crumb document replacement; a hover, theme, or resize
+        // repaint never reaches it.
         if identity != self.last_identity {
             self.generation = self.generation.saturating_add(1);
+            let leaving: Vec<(String, View)> =
+                self.crumbs.iter().map(|crumb| (crumb.id.clone(), crumb.root.clone())).collect();
             self.rebuild_crumbs(paint.app, &theme, &crumbs);
             self.last_identity = identity;
             self.last_widths = Vec::new();
             self.last_layout = None;
+            self.begin_crumb_entrance(paint.app, leaving);
         }
         if self.last_widths.is_empty() {
             // The measured width covers the label plus the base icon slot and
@@ -449,6 +469,18 @@ impl TopBarView {
         // The bar root keeps the directory bar's surface; only controls paint.
         self.root.bg(OpenColor::TRANSPARENT);
         self.middle.bg(OpenColor::TRANSPARENT);
+    }
+
+    /// Start the crumb entrance and arm its one ticker.
+    ///
+    /// Only crumb roots are items. The navigation buttons, the sort control,
+    /// and the search control keep their hover phases and never animate.
+    fn begin_crumb_entrance(&mut self, app: &App, leaving: Vec<(String, View)>) {
+        let entering = self.crumbs.iter().map(|crumb| (crumb.id.clone(), crumb.root.clone())).collect();
+        let Some(token) = self.animation.borrow_mut().begin(entering, leaving) else {
+            return;
+        };
+        arm_entrance(app, &self.animation, token);
     }
 
     /// Apply a live theme change to the bar's text chrome.
@@ -593,7 +625,158 @@ fn search_input_width(bar_width: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SEARCH_INPUT_WIDTH, search_input_width};
+    use super::{SEARCH_INPUT_WIDTH, TopBarModel, TopBarPaint, TopBarView, search_input_width};
+    use crate::browser::{SortDirection, SortMode};
+    use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
+    use crate::config::{TransparentBg, UiStyle};
+    use crate::fs::location::Location;
+    use crate::icons::IconSettings;
+    use crate::icons::runtime::IconRuntime;
+    use crate::panes::layout::PaneSide;
+    use crate::shell::layout::{ShellLayout, ShellViewport};
+    use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings, resolve};
+    use opentui::prelude::Container;
+    use opentui::testing::TestApp;
+    use std::path::PathBuf;
+
+    fn resolved() -> ResolvedTheme {
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme resolves");
+        *resolution.theme()
+    }
+
+    fn settled_runtime() -> IconRuntime {
+        let mut runtime = IconRuntime::new();
+        runtime.settle();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime
+    }
+
+    /// An enabled top-bar spec with a short run so a manual tick settles it.
+    fn enabled_spec() -> crate::config::AnimationSpec {
+        let mut settings = AnimationSettings::default();
+        let surface = AnimationSurface::TopBar;
+        settings.set(surface, AnimationValue::Enabled(true));
+        settings.set(surface, AnimationValue::Exit(true));
+        settings.set(surface, AnimationValue::Ms(50));
+        settings.set(surface, AnimationValue::ExitMs(30));
+        settings.spec(surface)
+    }
+
+    fn bar(app: &TestApp) -> TopBarView {
+        let resolved = resolved();
+        let theme = crate::shell::theme_adapter::to_opentui(&resolved, TransparentBg::Off);
+        let bar = TopBarView::new(app, &app.proxy(), &theme, PaneSide::First);
+        app.root().add(bar.widget());
+        bar.animation.borrow_mut().set_spec(enabled_spec());
+        bar
+    }
+
+    fn sync(bar: &mut TopBarView, app: &TestApp, path: &str, width: u16) {
+        let resolved = resolved();
+        let location = Location::Directory(PathBuf::from(path));
+        let history = crate::browser::history::History::new();
+        let viewport = ShellViewport { width, height: 24 };
+        let layout = ShellLayout::calculate(viewport, false, 0, false, 0, 0);
+        let model = TopBarModel {
+            location: &location,
+            home: None,
+            root_label: Some("/"),
+            history: &history,
+            sort: SortMode::Name,
+            direction: SortDirection::Ascending,
+            toolbar: None,
+            search: None,
+            ui_style: UiStyle::Solid,
+            transparent_bg: TransparentBg::Off,
+            viewport,
+            layout,
+            notice_visible: false,
+            above_bar_rows: 0,
+        };
+        let mut runtime = settled_runtime();
+        let mut paint = TopBarPaint {
+            app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            resting_base: resolved.surface_base.bumped(),
+        };
+        bar.sync(&model, &mut paint);
+    }
+
+    fn settle(bar: &TopBarView) {
+        let token = bar.animation.borrow().token();
+        if let Some(token) = token {
+            bar.animation.borrow_mut().advance(token, 10_000);
+        }
+    }
+
+    #[test]
+    fn a_crumb_rebuild_enters_and_exits() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        assert!(bar.animation.borrow().is_running(), "the first crumb document enters");
+        settle(&bar);
+
+        sync(&mut bar, &app, "/a/b", 120);
+        {
+            let animation = bar.animation.borrow();
+            assert!(animation.is_running(), "the rebuild starts a transition");
+            assert!(!animation.entering_ids().is_empty(), "the new crumbs enter");
+            assert!(!animation.leaving_ids().is_empty(), "the old crumbs leave");
+        }
+        settle(&bar);
+        assert!(!bar.animation.borrow().is_running(), "the transition settles");
+        assert!(bar.animation.borrow().leaving_ids().is_empty(), "the old crumbs are dropped");
+    }
+
+    #[test]
+    fn a_hover_theme_or_resize_repaint_never_starts_a_transition() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        settle(&bar);
+
+        bar.set_crumb_hover(bar.generation, 0, true);
+        sync(&mut bar, &app, "/a", 120);
+        assert!(!bar.animation.borrow().is_running(), "a hover never animates");
+
+        let resolved = resolved();
+        bar.apply_theme(crate::shell::theme_adapter::to_opentui(&resolved, TransparentBg::Off));
+        sync(&mut bar, &app, "/a", 120);
+        assert!(!bar.animation.borrow().is_running(), "a theme repaint never animates");
+
+        sync(&mut bar, &app, "/a", 80);
+        assert!(!bar.animation.borrow().is_running(), "a resize never animates");
+    }
+
+    #[test]
+    fn a_stale_token_is_ignored() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        let first = bar.animation.borrow().token().expect("the first run");
+        sync(&mut bar, &app, "/a/b", 120);
+        let second = bar.animation.borrow().token().expect("the second run");
+        assert_ne!(first, second, "a replacement starts a new token");
+
+        bar.animation.borrow_mut().advance(first, 10_000);
+        assert!(bar.animation.borrow().is_running(), "the stale tick settles nothing");
+        assert_eq!(bar.animation.borrow().token(), Some(second));
+    }
+
+    #[test]
+    fn the_ticker_is_dropped_after_settle() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        assert!(bar.animation.borrow().ticker_armed(), "a running entrance arms one ticker");
+        settle(&bar);
+        assert!(!bar.animation.borrow().is_running());
+        assert!(!bar.animation.borrow().ticker_armed(), "the settled entrance drops its ticker");
+    }
 
     #[test]
     fn the_search_field_is_fixed_until_the_bar_runs_out_of_room() {
