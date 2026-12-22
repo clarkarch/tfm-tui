@@ -17,7 +17,9 @@
 //!
 //! - `Replace`: a document replacement. From `Stable` it starts a transition.
 //!   From `Transition` the old spans settle immediately and a new token starts,
-//!   so a late tick from the old run is ignored.
+//!   so a late tick from the old run is ignored. Its [`Overlap`] chooses whether
+//!   the entering span shares the clock (`Together`) or waits for the leaving
+//!   span's last item to end (`AfterExit`).
 //! - `Sync`: a rebuild mounted new items during a transition. Existing ids keep
 //!   their start offsets, new ids take the remaining stagger slots, and the
 //!   clock and token stay.
@@ -46,6 +48,16 @@ use crate::config::animation::AnimationSpec;
 
 /// Whole progress in thousandths.
 const WHOLE: u32 = 1_000;
+
+/// How an entering span relates to the leaving one in the same transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overlap {
+    /// Both halves run on the same clock.
+    #[default]
+    Together,
+    /// The entering span starts only after the leaving span ends.
+    AfterExit,
+}
 
 /// One item inside a span, carrying its identity and stagger offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +105,13 @@ impl<I> Span<I> {
         for (position, id) in ids.into_iter().enumerate() {
             let position = u32::try_from(position).unwrap_or(u32::MAX);
             self.items.push(SpanItem { id, start_ms: spread.saturating_mul(position) / divisor });
+        }
+    }
+
+    /// Push every item's start later by `delay_ms`.
+    fn delay(&mut self, delay_ms: u32) {
+        for item in &mut self.items {
+            item.start_ms = item.start_ms.saturating_add(delay_ms);
         }
     }
 
@@ -261,7 +280,13 @@ impl<I> Entrance<I> {
     ///
     /// `entering` is the new document and `leaving` is the old one. A disabled
     /// spec, or two empty halves, settles at once and returns no token.
-    pub fn replace(&mut self, entering: Vec<I>, leaving: Vec<I>, spec: &AnimationSpec) -> Option<u64> {
+    pub fn replace(
+        &mut self,
+        entering: Vec<I>,
+        leaving: Vec<I>,
+        spec: &AnimationSpec,
+        overlap: Overlap,
+    ) -> Option<u64> {
         if !spec.enabled() {
             self.state = EntranceState::Stable;
             return None;
@@ -275,13 +300,13 @@ impl<I> Entrance<I> {
         }
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
-        self.state = EntranceState::Transition(Transition {
-            entering: Span::new(entering, spec.ms(), spec.stagger()),
-            leaving: Span::new(leaving, leaving_ms, spec.stagger()),
-            token,
-            fade: spec.fade(),
-            slide: spec.slide(),
-        });
+        let leaving = Span::new(leaving, leaving_ms, spec.stagger());
+        let mut entering = Span::new(entering, spec.ms(), spec.stagger());
+        if overlap == Overlap::AfterExit {
+            entering.delay(leaving.end_ms());
+        }
+        self.state =
+            EntranceState::Transition(Transition { entering, leaving, token, fade: spec.fade(), slide: spec.slide() });
         Some(token)
     }
 
@@ -373,7 +398,7 @@ fn progress_milli(elapsed_ms: u32, start_ms: u32, duration_ms: u32, ease: &impl 
 
 #[cfg(test)]
 mod tests {
-    use super::Entrance;
+    use super::{Entrance, Overlap};
     use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
 
     fn spec(surface: AnimationSurface) -> crate::config::AnimationSpec {
@@ -398,7 +423,7 @@ mod tests {
     fn a_disabled_spec_never_runs() {
         let mut entrance = Entrance::new();
         let files = spec(AnimationSurface::Files);
-        assert_eq!(entrance.replace(items(&["a"]), items(&["b"]), &files), None);
+        assert_eq!(entrance.replace(items(&["a"]), items(&["b"]), &files, Overlap::Together), None);
         assert!(!entrance.is_running());
         assert_eq!(entrance.frame(1, 0, linear), None);
     }
@@ -410,7 +435,7 @@ mod tests {
         settings.set(files, AnimationValue::Enabled(true));
         settings.set(files, AnimationValue::Ms(0));
         let mut entrance = Entrance::new();
-        assert_eq!(entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files)), None);
+        assert_eq!(entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files), Overlap::Together), None);
         assert!(!entrance.is_running());
     }
 
@@ -418,7 +443,8 @@ mod tests {
     fn exit_disabled_drops_the_old_items() {
         let mut entrance = Entrance::new();
         let files = enabled(AnimationSurface::Files);
-        let token = entrance.replace(items(&["new"]), items(&["old"]), &files).expect("entrance runs");
+        let token =
+            entrance.replace(items(&["new"]), items(&["old"]), &files, Overlap::Together).expect("entrance runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.leaving().len(), 0);
         assert_eq!(frame.entering().len(), 1);
@@ -428,7 +454,7 @@ mod tests {
     fn exit_enabled_runs_both_halves() {
         let mut entrance = Entrance::new();
         let toast = spec(AnimationSurface::Toast);
-        let token = entrance.replace(items(&["new"]), items(&["old"]), &toast).expect("toast runs");
+        let token = entrance.replace(items(&["new"]), items(&["old"]), &toast, Overlap::Together).expect("toast runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.entering().len(), 1);
         assert_eq!(frame.leaving().len(), 1);
@@ -446,7 +472,8 @@ mod tests {
         settings.set(files, AnimationValue::Slide(0));
         settings.set(files, AnimationValue::Stagger(0));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files)).expect("fade runs");
+        let token =
+            entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files), Overlap::Together).expect("fade runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         let item = frame.entering().first().expect("one item");
         assert_eq!(item.opacity(), 0, "fade 100 starts invisible");
@@ -456,7 +483,8 @@ mod tests {
         settings.set(files, AnimationValue::Fade(0));
         settings.set(files, AnimationValue::Slide(4));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files)).expect("slide runs");
+        let token =
+            entrance.replace(items(&["a"]), Vec::new(), &settings.spec(files), Overlap::Together).expect("slide runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         let item = frame.entering().first().expect("one item");
         assert_eq!(item.opacity(), 100);
@@ -467,7 +495,9 @@ mod tests {
         settings.set(files, AnimationValue::Stagger(50));
         settings.set(files, AnimationValue::Ms(100));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a", "b", "c"]), Vec::new(), &settings.spec(files)).expect("stagger runs");
+        let token = entrance
+            .replace(items(&["a", "b", "c"]), Vec::new(), &settings.spec(files), Overlap::Together)
+            .expect("stagger runs");
         let frame = entrance.frame(token, 50, linear).expect("a frame");
         let progresses: Vec<u8> = frame.entering().iter().map(|paint| paint.progress()).collect();
         assert_eq!(progresses, vec![50, 25, 0], "starts spread over half the duration");
@@ -476,7 +506,9 @@ mod tests {
         settings.set(files, AnimationValue::Fade(100));
         settings.set(files, AnimationValue::Slide(2));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a", "b"]), Vec::new(), &settings.spec(files)).expect("all axes run");
+        let token = entrance
+            .replace(items(&["a", "b"]), Vec::new(), &settings.spec(files), Overlap::Together)
+            .expect("all axes run");
         let frame = entrance.frame(token, 50, linear).expect("a frame");
         let second = frame.entering().get(1).expect("the second item");
         assert_eq!(second.progress(), 0);
@@ -492,7 +524,9 @@ mod tests {
         settings.set(files, AnimationValue::Stagger(100));
         settings.set(files, AnimationValue::Ms(100));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a", "b", "c", "d"]), Vec::new(), &settings.spec(files)).expect("runs");
+        let token = entrance
+            .replace(items(&["a", "b", "c", "d"]), Vec::new(), &settings.spec(files), Overlap::Together)
+            .expect("runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.entering().len(), 4);
         // At 100 ms the first item is done, the last has just started.
@@ -508,7 +542,8 @@ mod tests {
         settings.set(files, AnimationValue::Enabled(true));
         settings.set(files, AnimationValue::Stagger(100));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["only"]), Vec::new(), &settings.spec(files)).expect("runs");
+        let token =
+            entrance.replace(items(&["only"]), Vec::new(), &settings.spec(files), Overlap::Together).expect("runs");
         let frame = entrance.frame(token, 0, linear).expect("a frame");
         assert_eq!(frame.entering().first().map(|paint| paint.progress()), Some(0));
     }
@@ -521,7 +556,8 @@ mod tests {
         settings.set(files, AnimationValue::Stagger(100));
         settings.set(files, AnimationValue::Ms(100));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["a", "b"]), Vec::new(), &settings.spec(files)).expect("runs");
+        let token =
+            entrance.replace(items(&["a", "b"]), Vec::new(), &settings.spec(files), Overlap::Together).expect("runs");
         let before: Vec<u8> = entrance
             .frame(token, 50, linear)
             .expect("a frame")
@@ -547,8 +583,8 @@ mod tests {
     fn a_replacement_invalidates_the_old_token() {
         let mut entrance = Entrance::new();
         let files = enabled(AnimationSurface::Files);
-        let first = entrance.replace(items(&["a"]), Vec::new(), &files).expect("first");
-        let second = entrance.replace(items(&["b"]), Vec::new(), &files).expect("second");
+        let first = entrance.replace(items(&["a"]), Vec::new(), &files, Overlap::Together).expect("first");
+        let second = entrance.replace(items(&["b"]), Vec::new(), &files, Overlap::Together).expect("second");
         assert_ne!(first, second);
         assert_eq!(entrance.frame(first, 0, linear), None, "the late tick is ignored");
         assert!(entrance.frame(second, 0, linear).is_some());
@@ -558,7 +594,7 @@ mod tests {
     fn the_end_frame_is_exact_and_nothing_follows_it() {
         let mut entrance = Entrance::new();
         let files = enabled(AnimationSurface::Files);
-        let token = entrance.replace(items(&["a"]), Vec::new(), &files).expect("runs");
+        let token = entrance.replace(items(&["a"]), Vec::new(), &files, Overlap::Together).expect("runs");
         let frame = entrance.frame(token, 10_000, linear).expect("the final frame");
         assert!(!frame.running());
         let item = frame.entering().first().expect("one item");
@@ -577,7 +613,9 @@ mod tests {
         settings.set(toast, AnimationValue::Ms(200));
         settings.set(toast, AnimationValue::ExitMs(100));
         let mut entrance = Entrance::new();
-        let token = entrance.replace(items(&["new"]), items(&["old"]), &settings.spec(toast)).expect("toast runs");
+        let token = entrance
+            .replace(items(&["new"]), items(&["old"]), &settings.spec(toast), Overlap::Together)
+            .expect("toast runs");
         // The leaving half ends before the entering half.
         let mid = entrance.frame(token, 100, linear).expect("a frame");
         assert!(mid.running());
@@ -594,7 +632,7 @@ mod tests {
     fn an_ease_is_applied_but_the_end_stays_exact() {
         let mut entrance = Entrance::new();
         let files = enabled(AnimationSurface::Files);
-        let token = entrance.replace(items(&["a"]), Vec::new(), &files).expect("runs");
+        let token = entrance.replace(items(&["a"]), Vec::new(), &files, Overlap::Together).expect("runs");
         let halfway = entrance.frame(token, u32::from(files.ms()) / 2, |_| 250).expect("a frame");
         assert_eq!(halfway.entering().first().map(|paint| paint.progress()), Some(25));
         let end = entrance.frame(token, u32::from(files.ms()), |_| 250).expect("the final frame");
@@ -605,9 +643,35 @@ mod tests {
     fn cancel_settles_both_spans() {
         let mut entrance = Entrance::new();
         let toast = spec(AnimationSurface::Toast);
-        let token = entrance.replace(items(&["new"]), items(&["old"]), &toast).expect("runs");
+        let token = entrance.replace(items(&["new"]), items(&["old"]), &toast, Overlap::Together).expect("runs");
         entrance.cancel();
         assert!(!entrance.is_running());
         assert_eq!(entrance.frame(token, 0, linear), None);
+    }
+    #[test]
+    fn after_exit_delays_the_entering_span_until_the_leaving_one_ends() {
+        let surface = AnimationSurface::Files;
+        let mut settings = AnimationSettings::default();
+        settings.set(surface, AnimationValue::Enabled(true));
+        settings.set(surface, AnimationValue::Exit(true));
+        settings.set(surface, AnimationValue::Ms(100));
+        settings.set(surface, AnimationValue::ExitMs(100));
+        settings.set(surface, AnimationValue::Stagger(100));
+        let spec = settings.spec(surface);
+
+        let mut together = Entrance::new();
+        let token = together.replace(items(&["a", "b"]), items(&["c", "d"]), &spec, Overlap::Together).expect("runs");
+        let frame = together.frame(token, 100, linear).expect("a frame");
+        assert_eq!(frame.entering().first().map(|paint| paint.progress()), Some(100));
+
+        let mut after = Entrance::new();
+        let token = after.replace(items(&["a", "b"]), items(&["c", "d"]), &spec, Overlap::AfterExit).expect("runs");
+        let frame = after.frame(token, 100, linear).expect("a frame");
+        assert!(frame.entering().iter().all(|paint| paint.progress() == 0), "the new document waits for the old one");
+        // The leaving span staggers over 100 ms and ends at 200 ms.
+        let frame = after.frame(token, 200, linear).expect("a frame");
+        assert_eq!(frame.entering().first().map(|paint| paint.progress()), Some(0), "it starts exactly at the end");
+        let frame = after.frame(token, 250, linear).expect("a frame");
+        assert_eq!(frame.entering().first().map(|paint| paint.progress()), Some(50));
     }
 }

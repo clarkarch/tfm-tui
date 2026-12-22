@@ -75,6 +75,8 @@ impl ShellRuntime {
         let phase = self.state.dialog_phase().unwrap_or(crate::shell::state::OverlayPhase::Open);
         self.dialog_view.set_phase(phase);
         self.dialog_view.set_animation_spec(self.state.animation_spec(crate::config::AnimationSurface::Dialog));
+        self.dialog_view.set_animation_max_items(self.state.animation_max_items());
+        self.dialog_view.set_scrim_fades(self.state.scrim().style() == crate::config::scrim::ScrimStyle::Fill);
         self.dialog_view.sync(
             app,
             &dialog,

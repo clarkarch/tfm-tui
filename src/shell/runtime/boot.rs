@@ -34,6 +34,7 @@ impl ShellRuntime {
             places,
             root_label,
             devices_probe,
+            animations,
             listing_backend,
         } = startup;
         // Extra preview grammars register lazily; each query compiles the first
@@ -54,6 +55,7 @@ impl ShellRuntime {
             performance,
             notifications,
             context_menu,
+            animations,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());

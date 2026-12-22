@@ -27,7 +27,7 @@ use super::{
 };
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::shell::ease;
-use crate::shell::entrance::Entrance;
+use crate::shell::entrance::{Entrance, Overlap};
 use opentui::app::AnimationTick;
 use opentui::prelude::Text;
 use std::cell::RefCell;
@@ -37,8 +37,8 @@ use std::time::Instant;
 /// Whether one status-line change may animate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusMotion {
-    /// A summary or transient replacement, with the live spec.
-    Animate(AnimationSpec),
+    /// A summary or transient replacement, with the live spec and ceiling.
+    Animate(AnimationSpec, u32),
     /// A progress tick, spinner frame, or clock update: paint at rest.
     Skip,
 }
@@ -138,13 +138,13 @@ impl StatusEntrance {
                 self.settle();
                 false
             }
-            StatusMotion::Animate(spec) => {
+            StatusMotion::Animate(spec, max_items) => {
                 self.spec = spec;
-                if !spec.runs_for(1) {
+                if !spec.runs_for(1, max_items) {
                     self.settle();
                     return false;
                 }
-                let Some(token) = self.entrance.replace(vec![0], Vec::new(), &spec) else {
+                let Some(token) = self.entrance.replace(vec![0], Vec::new(), &spec, Overlap::Together) else {
                     return false;
                 };
                 self.started = Some(Instant::now());
@@ -334,7 +334,7 @@ mod tests {
         let app = TestApp::new(80, 24);
         let mut entrance = StatusEntrance::new(Text::new(&app, ""));
 
-        assert!(entrance.show("3 selected".to_owned(), StatusMotion::Animate(enabled())), "a summary enters");
+        assert!(entrance.show("3 selected".to_owned(), StatusMotion::Animate(enabled(), 500)), "a summary enters");
         assert!(entrance.is_running());
 
         assert!(!entrance.show("⠋ Reading…".to_owned(), StatusMotion::Skip), "progress does not enter");
@@ -345,7 +345,7 @@ mod tests {
     fn an_unchanged_line_starts_nothing() {
         let app = TestApp::new(80, 24);
         let mut entrance = StatusEntrance::new(Text::new(&app, ""));
-        assert!(!entrance.show(String::new(), StatusMotion::Animate(enabled())), "the empty line is unchanged");
+        assert!(!entrance.show(String::new(), StatusMotion::Animate(enabled(), 500)), "the empty line is unchanged");
         assert!(!entrance.is_running());
     }
 
@@ -354,7 +354,7 @@ mod tests {
         let app = TestApp::new(80, 24);
         let mut entrance = StatusEntrance::new(Text::new(&app, ""));
         let spec = AnimationSettings::default().spec(AnimationSurface::StatusBar);
-        assert!(!entrance.show("3 selected".to_owned(), StatusMotion::Animate(spec)));
+        assert!(!entrance.show("3 selected".to_owned(), StatusMotion::Animate(spec, 500)));
         assert!(!entrance.is_running());
     }
 }

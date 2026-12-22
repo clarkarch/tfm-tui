@@ -68,7 +68,7 @@ impl super::RowView {
         rows.wrap = layout.wrap();
         rows.smooth_scrolling = paint.smooth_scrolling;
         rows.smooth_scroll_ms = paint.smooth_scroll_ms;
-        rows.set_animation(paint.animation);
+        rows.set_animation(paint.animation, paint.max_items);
         rows.set_folder_icons(paint.folder_icons);
 
         let viewport_rows = rows.viewport_rows;

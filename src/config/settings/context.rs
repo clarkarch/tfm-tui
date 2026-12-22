@@ -33,4 +33,17 @@ impl SettingsContext {
     pub(crate) const fn sidebar_width(&self) -> u16 {
         self.sidebar.width()
     }
+
+    /// The shared animation item ceiling.
+    #[must_use]
+    pub(crate) const fn animation_max_items(&self) -> u32 {
+        self.animation_max_items
+    }
+
+    /// Carry the shared animation item ceiling into this snapshot.
+    #[must_use]
+    pub(crate) fn with_animation_max_items(mut self, max_items: u32) -> Self {
+        self.animation_max_items = max_items;
+        self
+    }
 }

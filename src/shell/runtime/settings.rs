@@ -332,8 +332,8 @@ impl ShellRuntime {
                 self.set_console(cx.app(), *open && crate::log::enabled());
                 self.sync_menu();
             }
-            ConfigChange::WindowedRendering(_) => {
-                // The state already holds the flag; remount against it now.
+            ConfigChange::WindowedRendering(_) | ConfigChange::AnimationMaxItems(_) => {
+                // The state already holds the value; remount against it now.
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }

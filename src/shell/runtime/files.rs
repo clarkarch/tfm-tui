@@ -257,6 +257,7 @@ impl ShellRuntime {
             smooth_scrolling: self.state.smooth_scrolling(),
             smooth_scroll_ms: self.state.smooth_scroll_ms(),
             animation: self.state.animation_spec(crate::config::AnimationSurface::Files),
+            max_items: self.state.animation_max_items(),
             thumbs: &mut self.thumbs,
             side,
         };
@@ -439,9 +440,10 @@ impl ShellRuntime {
         // document change and enters with the live spec.
         let motion = match pane.status.content() {
             StatusContent::Transient { message: StatusMessage::Progress { .. }, .. } => StatusMotion::Skip,
-            StatusContent::Summary | StatusContent::Transient { .. } => {
-                StatusMotion::Animate(self.state.animation_spec(crate::config::AnimationSurface::StatusBar))
-            }
+            StatusContent::Summary | StatusContent::Transient { .. } => StatusMotion::Animate(
+                self.state.animation_spec(crate::config::AnimationSurface::StatusBar),
+                self.state.animation_max_items(),
+            ),
         };
         self.view.set_status(side, label, align, tone, motion);
         self.layout_preview(shell_layout);

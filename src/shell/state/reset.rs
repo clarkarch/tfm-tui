@@ -81,6 +81,7 @@ impl ShellState {
         self.thumbnail_cache = defaults.performance.thumbnail_cache();
         self.icon_cache = defaults.performance.icon_cache();
         self.archive_index_cache = defaults.performance.archive_index_cache();
+        self.animation_max_items = defaults.performance.animation_max_items();
         self.key_config = defaults.keys.clone();
         self.binding_errors.clear();
         self.reset_context_settings();
@@ -186,6 +187,7 @@ impl ShellState {
             ConfigChange::ThumbnailCache(self.thumbnail_cache),
             ConfigChange::IconCache(self.icon_cache),
             ConfigChange::ArchiveIndexCache(self.archive_index_cache),
+            ConfigChange::AnimationMaxItems(self.animation_max_items),
             ConfigChange::ContextMenuDocument(self.context_menu.clone()),
             ConfigChange::KeymapPreset(defaults.keys.preset()),
         ]
@@ -215,6 +217,7 @@ mod tests {
             crate::config::PerformanceSettings::default(),
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::config::AnimationSettings::default(),
         )
     }
 

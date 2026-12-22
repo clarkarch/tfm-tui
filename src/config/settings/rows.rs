@@ -269,6 +269,7 @@ impl SettingsModel {
             SettingsRowId::LogLevel => context.log_level().title().to_owned(),
             SettingsRowId::LogConsole => on_off(context.log_console()),
             SettingsRowId::WindowedRendering
+            | SettingsRowId::AnimationMaxItems
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
@@ -315,11 +316,12 @@ impl SettingsModel {
 /// One animation field's display text.
 fn animation_text(value: AnimationValue) -> String {
     match value {
-        AnimationValue::Enabled(value) | AnimationValue::Exit(value) => on_off(value),
+        AnimationValue::Enabled(value) | AnimationValue::Exit(value) | AnimationValue::Container(value) => {
+            on_off(value)
+        }
         AnimationValue::Fade(value) | AnimationValue::Stagger(value) => format!("{value}%"),
         AnimationValue::Slide(value) => format!("{value} cells"),
         AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => format!("{value} ms"),
-        AnimationValue::MaxItems(value) => value.to_string(),
         AnimationValue::SlideDir(value) => value.as_str().to_owned(),
         AnimationValue::Ease(value) => value.as_str().to_owned(),
     }
@@ -364,21 +366,7 @@ fn adjust_animation(
         AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 8), 1, direction)),
         AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 1000), 20, direction)),
         AnimationField::ExitMs => AnimationValue::ExitMs(step_size(spec.exit_ms(), (0, 1000), 20, direction)),
-        AnimationField::MaxItems => {
-            // The row edits 0 to 2000, but a typed config may hold more. Step
-            // from the real value instead of silently clamping it first.
-            const TOP: u32 = 2000;
-            let current = spec.max_items();
-            let next = if current > TOP {
-                match direction {
-                    SettingDirection::Previous => current.saturating_sub(100).max(TOP),
-                    SettingDirection::Next => 0,
-                }
-            } else {
-                u32::from(step_size(u16::try_from(current).unwrap_or(0), (0, 2000), 100, direction))
-            };
-            AnimationValue::MaxItems(next)
-        }
+        AnimationField::Container => AnimationValue::Container(!spec.container()),
         AnimationField::SlideDir => {
             let choices = [SlideDir::Auto, SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];
             let index = choices.iter().position(|choice| *choice == spec.slide_dir()).unwrap_or(0);
@@ -564,6 +552,8 @@ pub(crate) enum SettingsRowId {
     LogConsole,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
+    /// The shared animation item ceiling.
+    AnimationMaxItems,
     /// Whether directory pages and search hits paint as they arrive.
     StreamedLoading,
     /// Whether wheel and focus scrolls glide.

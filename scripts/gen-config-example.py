@@ -62,9 +62,9 @@ fields = animation_names('FIELD_COUNT')
 # Mirrors `default_text`; the schema drift test fails if it drifts.
 animation_defaults = {'Enabled': 'false', 'Exit': 'false', 'Fade': '100', 'Slide': '2',
                       'SlideDir': 'auto', 'Stagger': '60', 'Ease': 'out-quad',
-                      'Ms': '160', 'ExitMs': '100', 'MaxItems': '500'}
+                      'Ms': '160', 'ExitMs': '100', 'Container': 'false'}
 animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', 'Slide': 'Integer',
-                   'Stagger': 'Integer', 'Ms': 'Integer', 'ExitMs': 'Integer', 'MaxItems': 'Integer',
+                   'Stagger': 'Integer', 'Ms': 'Integer', 'ExitMs': 'Integer', 'Container': 'Boolean',
                    'SlideDir': 'AnimationSlideDir', 'Ease': 'AnimationEase'}
 animation_help = {
     'Enabled': 'Animate this surface\'s items.',
@@ -76,7 +76,7 @@ animation_help = {
     'Ms': 'Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.',
     'Exit': 'Run the leaving half; off drops the old items at once.',
     'ExitMs': 'Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.',
-    'MaxItems': 'Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.',
+    'Container': 'Also animate the surface container: an overlay\'s panel and its fill scrim.',
 }
 for surface in surfaces:
     for name in fields:

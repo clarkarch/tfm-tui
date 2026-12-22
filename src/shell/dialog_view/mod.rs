@@ -55,6 +55,7 @@ const EDITOR_WIDTH: u16 = 76;
 const CLOSE_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 
 /// The mounted dialog.
+#[allow(clippy::struct_excessive_bools, reason = "registration and scrim-fill are independent widget facts")]
 pub(crate) struct DialogView {
     scrim: View,
     panel: View,
@@ -81,6 +82,9 @@ pub(crate) struct DialogView {
     body_rows: Vec<View>,
     animation: std::rc::Rc<std::cell::RefCell<OverlayEntrance>>,
     animation_spec: AnimationSpec,
+    animation_max_items: u32,
+    /// Whether the scrim fills, so only then does the container fade it.
+    scrim_fades: bool,
     phase: OverlayPhase,
 }
 
@@ -203,6 +207,8 @@ impl DialogView {
                 |token| ShellEvent::DialogExitSettled { token },
             ))),
             animation_spec: AnimationSpec::for_surface(AnimationSurface::Dialog),
+            animation_max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
+            scrim_fades: false,
             phase: OverlayPhase::Open,
         };
         view.apply_ui_style(UiStyle::Solid);
@@ -510,7 +516,17 @@ impl DialogView {
         self.animation_spec = spec;
     }
 
-    /// Run the entrance or exit over the mounted body rows.
+    /// Adopt the global animation item ceiling.
+    pub(crate) fn set_animation_max_items(&mut self, max_items: u32) {
+        self.animation_max_items = max_items;
+    }
+
+    /// Tell the container whether the live scrim fills.
+    pub(crate) fn set_scrim_fades(&mut self, fades: bool) {
+        self.scrim_fades = fades;
+    }
+
+    /// Run the entrance or exit over the mounted body rows and container.
     fn sync_animation(&mut self, dialog: &Dialog) {
         let document = format!(
             "{}:{:?}",
@@ -518,12 +534,17 @@ impl DialogView {
             body_rows(dialog).iter().map(|row| (&row.role, &row.text)).collect::<Vec<_>>()
         );
         let rows = self.body_rows.clone();
+        let container = crate::shell::overlay_entrance::ContainerPaint {
+            panel: Some(self.panel.clone()),
+            scrim: self.scrim_fades.then(|| self.scrim.clone()),
+        };
         let arm = {
             let mut animation = self.animation.borrow_mut();
             animation.set_spec(self.animation_spec);
+            animation.set_max_items(self.animation_max_items);
             match self.phase {
-                OverlayPhase::Closing { token } => animation.exit(token, rows),
-                OverlayPhase::Open => animation.enter(rows, document),
+                OverlayPhase::Closing { token } => animation.exit(token, rows, container),
+                OverlayPhase::Open => animation.enter(rows, document, container),
             }
         };
         if arm {

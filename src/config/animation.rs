@@ -23,7 +23,8 @@
 //! - `fade` and `stagger` land in `0..=100` percent.
 //! - `slide`, `ms`, and `exit-ms` keep the whole `u16` range; their field type
 //!   is the only bound.
-//! - `max-items` keeps the whole `u32` range. `0` skips every non-empty list.
+//! - The item-count ceiling is not a surface field: one
+//!   `[performance] animation-max-items` applies to every adapter.
 //! - The terminal is forced off: `enabled` never reads true, and an adapter
 //!   ignores its other fields.
 //! - A surface with one item clamps stagger to that one item. The engine does
@@ -52,8 +53,6 @@ pub const STAGGER_DEFAULT: u8 = 60;
 pub const MS_DEFAULT: u16 = 160;
 /// The default exit duration in milliseconds.
 pub const EXIT_MS_DEFAULT: u16 = 100;
-/// The default item-count ceiling.
-pub const MAX_ITEMS_DEFAULT: u32 = 500;
 /// The inclusive fade range in percent.
 pub const FADE_RANGE: (u8, u8) = (0, 100);
 /// The inclusive stagger range in percent.
@@ -71,7 +70,7 @@ const STAGGER_TEXT: &str = "60";
 const EASE_TEXT: &str = "out-quad";
 const MS_TEXT: &str = "160";
 const EXIT_MS_TEXT: &str = "100";
-const MAX_ITEMS_TEXT: &str = "500";
+const CONTAINER_TEXT: &str = "false";
 
 /// One UI surface that can animate its items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,8 +178,8 @@ pub enum AnimationField {
     Exit,
     /// The exit duration.
     ExitMs,
-    /// The item-count ceiling.
-    MaxItems,
+    /// Whether the surface container animates too.
+    Container,
 }
 
 impl AnimationField {
@@ -195,7 +194,7 @@ impl AnimationField {
         Self::Ms,
         Self::Exit,
         Self::ExitMs,
-        Self::MaxItems,
+        Self::Container,
     ];
 
     /// The field's TOML key.
@@ -211,7 +210,7 @@ impl AnimationField {
             Self::Ms => "ms",
             Self::Exit => "exit",
             Self::ExitMs => "exit-ms",
-            Self::MaxItems => "max-items",
+            Self::Container => "container",
         }
     }
 
@@ -228,7 +227,7 @@ impl AnimationField {
             Self::Ms => "Entrance length",
             Self::Exit => "Exit",
             Self::ExitMs => "Exit length",
-            Self::MaxItems => "Max items",
+            Self::Container => "Container",
         }
     }
 
@@ -247,9 +246,7 @@ impl AnimationField {
             }
             Self::Exit => "Run the leaving half; off drops the old items at once.",
             Self::ExitMs => "Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.",
-            Self::MaxItems => {
-                "Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept."
-            }
+            Self::Container => "Also animate the surface container: an overlay's panel and its fill scrim.",
         }
     }
 
@@ -257,10 +254,9 @@ impl AnimationField {
     #[must_use]
     pub const fn expected(self) -> &'static str {
         match self {
-            Self::Enabled | Self::Exit => "true or false",
+            Self::Enabled | Self::Exit | Self::Container => "true or false",
             Self::Fade | Self::Stagger => "an integer from 0 to 100",
             Self::Slide | Self::Ms | Self::ExitMs => "an integer from 0 to 65535",
-            Self::MaxItems => "an integer from 0 to 4294967295",
             Self::SlideDir => "one of auto, left, right, up, down",
             Self::Ease => "a named easing",
         }
@@ -424,7 +420,7 @@ pub const fn default_text(surface: AnimationSurface, field: AnimationField) -> &
         AnimationField::Ease => EASE_TEXT,
         AnimationField::Ms => MS_TEXT,
         AnimationField::ExitMs => EXIT_MS_TEXT,
-        AnimationField::MaxItems => MAX_ITEMS_TEXT,
+        AnimationField::Container => CONTAINER_TEXT,
     }
 }
 
@@ -441,7 +437,7 @@ pub struct AnimationSpec {
     ms: u16,
     exit: bool,
     exit_ms: u16,
-    max_items: u32,
+    container: bool,
 }
 
 impl AnimationSpec {
@@ -459,7 +455,7 @@ impl AnimationSpec {
             ms: MS_DEFAULT,
             exit: toast,
             exit_ms: EXIT_MS_DEFAULT,
-            max_items: MAX_ITEMS_DEFAULT,
+            container: false,
         }
     }
 
@@ -517,16 +513,29 @@ impl AnimationSpec {
         self.exit_ms
     }
 
-    /// The item-count ceiling.
+    /// Whether the surface container also animates.
     #[must_use]
-    pub const fn max_items(self) -> u32 {
-        self.max_items
+    pub const fn container(self) -> bool {
+        self.container
+    }
+
+    /// The same spec with a different stagger spread.
+    ///
+    /// The container is one item, so its adapter runs it with stagger 0 rather
+    /// than inheriting the row list's spread.
+    #[must_use]
+    pub const fn with_stagger(mut self, stagger: u8) -> Self {
+        self.stagger = stagger;
+        self
     }
 
     /// Whether a list of `items` entries is small enough to animate.
+    ///
+    /// The one global ceiling comes from `[performance] animation-max-items`.
+    /// `0` means never animate, not "only empty lists".
     #[must_use]
-    pub fn runs_for(self, items: usize) -> bool {
-        self.enabled && items <= usize::try_from(self.max_items).unwrap_or(usize::MAX)
+    pub fn runs_for(self, items: usize, max_items: u32) -> bool {
+        self.enabled && max_items > 0 && items <= usize::try_from(max_items).unwrap_or(usize::MAX)
     }
 
     /// One field as a typed value.
@@ -542,7 +551,7 @@ impl AnimationSpec {
             AnimationField::Ms => AnimationValue::Ms(self.ms),
             AnimationField::Exit => AnimationValue::Exit(self.exit),
             AnimationField::ExitMs => AnimationValue::ExitMs(self.exit_ms),
-            AnimationField::MaxItems => AnimationValue::MaxItems(self.max_items),
+            AnimationField::Container => AnimationValue::Container(self.container),
         }
     }
 }
@@ -568,8 +577,8 @@ pub enum AnimationValue {
     Exit(bool),
     /// The exit duration.
     ExitMs(u16),
-    /// The item-count ceiling.
-    MaxItems(u32),
+    /// Whether the surface container also animates.
+    Container(bool),
 }
 
 impl AnimationValue {
@@ -586,7 +595,7 @@ impl AnimationValue {
             Self::Ms(_) => AnimationField::Ms,
             Self::Exit(_) => AnimationField::Exit,
             Self::ExitMs(_) => AnimationField::ExitMs,
-            Self::MaxItems(_) => AnimationField::MaxItems,
+            Self::Container(_) => AnimationField::Container,
         }
     }
 }
@@ -684,7 +693,7 @@ impl AnimationSettings {
             AnimationValue::Ms(ms) => spec.ms = ms,
             AnimationValue::Exit(exit) => spec.exit = exit,
             AnimationValue::ExitMs(exit_ms) => spec.exit_ms = exit_ms,
-            AnimationValue::MaxItems(max_items) => spec.max_items = max_items,
+            AnimationValue::Container(container) => spec.container = container,
         }
         if matches!(surface, AnimationSurface::Terminal) {
             spec.enabled = false;
@@ -719,7 +728,7 @@ impl AnimationSettings {
 mod tests {
     use super::{
         AnimationField, AnimationKey, AnimationSettings, AnimationSpec, AnimationSurface, AnimationValue, Ease,
-        FADE_DEFAULT, MAX_ITEMS_DEFAULT, MS_DEFAULT, STAGGER_DEFAULT, SlideDir, default_text,
+        FADE_DEFAULT, MS_DEFAULT, STAGGER_DEFAULT, SlideDir, default_text,
     };
 
     #[test]
@@ -752,13 +761,14 @@ mod tests {
             for field in AnimationField::ALL {
                 let text = default_text(surface, field);
                 let value = spec.value(field);
+                #[allow(clippy::match_same_arms, reason = "different payload types render the same way")]
                 let rendered = match value {
                     AnimationValue::Enabled(value) | AnimationValue::Exit(value) => value.to_string(),
                     AnimationValue::Fade(value) | AnimationValue::Stagger(value) => value.to_string(),
                     AnimationValue::Slide(value) | AnimationValue::Ms(value) | AnimationValue::ExitMs(value) => {
                         value.to_string()
                     }
-                    AnimationValue::MaxItems(value) => value.to_string(),
+                    AnimationValue::Container(value) => value.to_string(),
                     AnimationValue::SlideDir(value) => value.as_str().to_owned(),
                     AnimationValue::Ease(value) => value.as_str().to_owned(),
                 };
@@ -768,7 +778,6 @@ mod tests {
         assert_eq!(FADE_DEFAULT, 100);
         assert_eq!(STAGGER_DEFAULT, 60);
         assert_eq!(MS_DEFAULT, 160);
-        assert_eq!(MAX_ITEMS_DEFAULT, 500);
     }
 
     #[test]
@@ -780,14 +789,12 @@ mod tests {
         settings.set(files, AnimationValue::Slide(u16::MAX));
         settings.set(files, AnimationValue::Ms(u16::MAX));
         settings.set(files, AnimationValue::ExitMs(u16::MAX));
-        settings.set(files, AnimationValue::MaxItems(u32::MAX));
         let spec = settings.spec(files);
         assert_eq!(spec.fade(), 100);
         assert_eq!(spec.stagger(), 100);
         assert_eq!(spec.slide(), u16::MAX);
         assert_eq!(spec.ms(), u16::MAX);
         assert_eq!(spec.exit_ms(), u16::MAX);
-        assert_eq!(spec.max_items(), u32::MAX);
     }
 
     #[test]
@@ -821,14 +828,14 @@ mod tests {
     }
 
     #[test]
-    fn max_items_gates_the_run() {
+    fn the_global_max_items_gates_the_run_and_zero_never_runs() {
         let mut settings = AnimationSettings::default();
         let files = AnimationSurface::Files;
-        assert!(!settings.spec(files).runs_for(0), "the surface is disabled");
+        assert!(!settings.spec(files).runs_for(0, 500), "the surface is disabled");
         settings.set(files, AnimationValue::Enabled(true));
-        settings.set(files, AnimationValue::MaxItems(3));
-        assert!(settings.spec(files).runs_for(0));
-        assert!(settings.spec(files).runs_for(3));
-        assert!(!settings.spec(files).runs_for(4));
+        assert!(settings.spec(files).runs_for(3, 3));
+        assert!(!settings.spec(files).runs_for(4, 3));
+        assert!(!settings.spec(files).runs_for(0, 0), "zero means never animate");
+        assert!(!settings.spec(files).runs_for(3, 0));
     }
 }

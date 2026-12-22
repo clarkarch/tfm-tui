@@ -25,7 +25,7 @@
 
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::shell::ease;
-use crate::shell::entrance::{Entrance, Frame, Paint};
+use crate::shell::entrance::{Entrance, Frame, Overlap, Paint};
 use opentui::app::AnimationTick;
 use opentui::prelude::{App, View, Widget};
 use std::cell::RefCell;
@@ -56,6 +56,8 @@ pub(crate) struct SurfaceEntrance<I> {
     /// The surface, so `Auto` resolves to its documented default direction.
     surface: AnimationSurface,
     spec: AnimationSpec,
+    /// The one global item ceiling.
+    max_items: u32,
     started: Option<Instant>,
     entering: Vec<(I, View)>,
     leaving: Vec<(I, View)>,
@@ -69,6 +71,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
             entrance: Entrance::new(),
             surface,
             spec: AnimationSpec::for_surface(surface),
+            max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
             started: None,
             entering: Vec::new(),
             leaving: Vec::new(),
@@ -84,7 +87,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         self.ticker = None;
         self.hide_leaving();
         // Above the item ceiling the surface skips the animation entirely.
-        if !self.spec.runs_for(entering.len().max(leaving.len())) {
+        if !self.spec.runs_for(entering.len().max(leaving.len()), self.max_items) {
             self.entrance.cancel();
             self.entering.clear();
             self.leaving.clear();
@@ -93,7 +96,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         }
         let entering_ids = entering.iter().map(|(id, _)| id.clone()).collect();
         let leaving_ids = leaving.iter().map(|(id, _)| id.clone()).collect();
-        let Some(token) = self.entrance.replace(entering_ids, leaving_ids, &self.spec) else {
+        let Some(token) = self.entrance.replace(entering_ids, leaving_ids, &self.spec, Overlap::Together) else {
             self.entering.clear();
             self.leaving.clear();
             self.started = None;
@@ -101,7 +104,16 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         };
         self.started = Some(Instant::now());
         self.entering = entering;
-        self.leaving = leaving;
+        // A leaving root is kept only when the exit actually runs. With exit
+        // off it would otherwise stay mounted below the new rows, visible
+        // until settle.
+        if self.spec.exit() && self.spec.exit_ms() > 0 {
+            self.leaving = leaving;
+        } else {
+            for (_, root) in leaving {
+                root.visible(false);
+            }
+        }
         self.advance(token, 0);
         // A zero duration paints the final frame at once and needs no ticker.
         self.entrance.is_running().then_some(token)
@@ -207,6 +219,11 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
     /// Replace the spec from the live config.
     pub(crate) fn set_spec(&mut self, spec: AnimationSpec) {
         self.spec = spec;
+    }
+
+    /// Replace the global item ceiling from the live config.
+    pub(crate) fn set_max_items(&mut self, max_items: u32) {
+        self.max_items = max_items;
     }
 
     /// Whether a ticker is armed, for tests.

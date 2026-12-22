@@ -266,6 +266,7 @@ reorder-ms = 120                           # Reorder animation in milliseconds, 
 [performance]
 # Cache and rendering settings.
 windowed-rendering = true                  # Draw only the visible rows plus a few more.
+animation-max-items = 500                  # Above this many items a surface skips its animation; 0 never animates.
 streamed-loading = true                    # Show files and search results page by page as they arrive.
 thumbnails = true                          # Show image and video thumbnails instead of icons.
 thumbnail-file-cap = 25                    # Largest file in MiB that still gets a thumbnail, from 1 to 256.
@@ -291,7 +292,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.sidebar]
 # Entrance and exit settings for the sidebar surface.
@@ -304,7 +305,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.top-bar]
 # Entrance and exit settings for the top-bar surface.
@@ -317,7 +318,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.directory-bar]
 # Entrance and exit settings for the directory-bar surface.
@@ -330,7 +331,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.tab-strip]
 # Entrance and exit settings for the tab-strip surface.
@@ -343,7 +344,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.status-bar]
 # Entrance and exit settings for the status-bar surface.
@@ -356,7 +357,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.menu]
 # Entrance and exit settings for the menu surface.
@@ -369,7 +370,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.context-menu]
 # Entrance and exit settings for the context-menu surface.
@@ -382,7 +383,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.dialog]
 # Entrance and exit settings for the dialog surface.
@@ -395,7 +396,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.toast]
 # Entrance and exit settings for the toast surface.
@@ -408,7 +409,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = true                                # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.preview]
 # Entrance and exit settings for the preview surface.
@@ -421,7 +422,7 @@ ease = "out-quad"                          # Pick the easing curve.
 ms = 160                                   # Entrance milliseconds; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
 exit = false                               # Run the leaving half; off drops the old items at once.
 exit-ms = 100                              # Exit milliseconds; 0 drops the old items at once. The Settings row steps 0 to 1000 by 20.
-max-items = 500                            # Above this many items the surface skips the animation. The Settings row steps 0 to 2000 by 100; larger values are kept.
+container = false                          # Also animate the surface container: an overlay's panel and its fill scrim.
 
 [animations.terminal]
 # The terminal keeps this spec for shape consistency but never animates its output.
@@ -434,5 +435,5 @@ ease = "out-quad"                          # Terminal output is not animated; th
 ms = 160                                   # Terminal output is not animated; this setting is ignored.
 exit = false                               # Terminal output is not animated; this setting is ignored.
 exit-ms = 100                              # Terminal output is not animated; this setting is ignored.
-max-items = 500                            # Terminal output is not animated; this setting is ignored.
+container = false                          # Terminal output is not animated; this setting is ignored.
 

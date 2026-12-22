@@ -197,6 +197,8 @@ pub(super) struct ShellStartup<'a> {
     /// Whether the device probe runs. Injected test environments stay
     /// deterministic and skip it.
     pub(super) devices_probe: bool,
+    /// The per-surface animation specs, before the first paint.
+    pub(super) animations: crate::config::AnimationSettings,
     /// The listing backend. Production uses the real filesystem.
     pub(super) listing_backend: Arc<dyn ListingBackend>,
 }
@@ -538,6 +540,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -608,6 +611,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -659,6 +663,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -2023,6 +2028,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2149,6 +2155,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2315,6 +2322,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2359,6 +2367,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2448,6 +2457,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2496,6 +2506,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2553,6 +2564,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2832,6 +2844,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -3280,6 +3293,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -3408,6 +3422,7 @@ mod tests {
                 places: Some(tree.places()),
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );

@@ -66,13 +66,12 @@ const fn section(surface: AnimationSurface) -> &'static str {
 /// The accepted value kind for one field.
 const fn kind(field: AnimationField) -> SettingKind {
     match field {
-        AnimationField::Enabled | AnimationField::Exit => SettingKind::Boolean,
+        AnimationField::Enabled | AnimationField::Exit | AnimationField::Container => SettingKind::Boolean,
         AnimationField::Fade
         | AnimationField::Slide
         | AnimationField::Stagger
         | AnimationField::Ms
-        | AnimationField::ExitMs
-        | AnimationField::MaxItems => SettingKind::Integer,
+        | AnimationField::ExitMs => SettingKind::Integer,
         AnimationField::SlideDir => SettingKind::AnimationSlideDir,
         AnimationField::Ease => SettingKind::AnimationEase,
     }
@@ -84,6 +83,7 @@ pub(super) fn validate(key: AnimationKey, value: &Value) -> Result<SettingValue,
     let parsed = match key.field() {
         AnimationField::Enabled => AnimationValue::Enabled(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Exit => AnimationValue::Exit(value.as_bool().ok_or_else(invalid)?),
+        AnimationField::Container => AnimationValue::Container(value.as_bool().ok_or_else(invalid)?),
         AnimationField::Fade => {
             let number = u8::try_from(value.as_integer().ok_or_else(invalid)?).map_err(|_| invalid())?;
             if !(FADE_RANGE.0..=FADE_RANGE.1).contains(&number) {
@@ -106,9 +106,6 @@ pub(super) fn validate(key: AnimationKey, value: &Value) -> Result<SettingValue,
         }
         AnimationField::ExitMs => {
             AnimationValue::ExitMs(u16::try_from(value.as_integer().ok_or_else(invalid)?).map_err(|_| invalid())?)
-        }
-        AnimationField::MaxItems => {
-            AnimationValue::MaxItems(u32::try_from(value.as_integer().ok_or_else(invalid)?).map_err(|_| invalid())?)
         }
         AnimationField::SlideDir => {
             let text = value.as_str().ok_or_else(invalid)?;
@@ -149,8 +146,8 @@ mod tests {
         assert_eq!(first.default_text, "false");
         let last = rows.last().copied().expect("a row");
         assert_eq!(last.section, "animations.terminal");
-        assert_eq!(last.toml_key, "max-items");
-        assert_eq!(last.kind, SettingKind::Integer);
+        assert_eq!(last.toml_key, "container");
+        assert_eq!(last.kind, SettingKind::Boolean);
     }
 
     #[test]
@@ -183,8 +180,8 @@ mod tests {
             Ok(SettingValue::Animation(AnimationValue::Ease(Ease::InOutSine)))
         );
         assert_eq!(
-            validate(AnimationKey::new(AnimationSurface::Files, AnimationField::MaxItems), &Value::Integer(500)),
-            Ok(SettingValue::Animation(AnimationValue::MaxItems(500)))
+            validate(AnimationKey::new(AnimationSurface::Files, AnimationField::Container), &Value::Boolean(true)),
+            Ok(SettingValue::Animation(AnimationValue::Container(true)))
         );
     }
 }

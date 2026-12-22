@@ -184,6 +184,8 @@ pub(crate) struct RowPaint<'a> {
     pub(crate) smooth_scroll_ms: u16,
     /// The file view's entrance and exit spec.
     pub(crate) animation: crate::config::AnimationSpec,
+    /// The shared item ceiling for this pass.
+    pub(crate) max_items: u32,
     /// The pane whose rows this pass paints.
     pub(crate) side: crate::panes::layout::PaneSide,
     /// One owner per visible thumbnail slot.

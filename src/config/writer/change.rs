@@ -200,6 +200,8 @@ pub enum ConfigChange {
     IconCache(crate::thumbs::CacheMode),
     /// Change the archive index cache mode.
     ArchiveIndexCache(crate::thumbs::CacheMode),
+    /// Change the shared animation item ceiling.
+    AnimationMaxItems(u32),
     /// Change the toast duration.
     NotificationDurationMs(u16),
     /// Change which plain-toast levels are shown.
@@ -326,6 +328,9 @@ impl ConfigChange {
             Self::ArchiveIndexCache(_) => {
                 ConfigKey::Performance(crate::config::schema::PerformanceKey::ArchiveIndexCache)
             }
+            Self::AnimationMaxItems(_) => {
+                ConfigKey::Performance(crate::config::schema::PerformanceKey::AnimationMaxItems)
+            }
             Self::NotificationDurationMs(_) => {
                 ConfigKey::Notification(crate::config::schema::NotificationKey::DurationMs)
             }
@@ -436,6 +441,7 @@ impl ConfigChange {
             | Self::ThumbnailCache(_)
             | Self::IconCache(_)
             | Self::ArchiveIndexCache(_)
+            | Self::AnimationMaxItems(_)
             | Self::NotificationDurationMs(_)
             | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
@@ -535,6 +541,7 @@ impl ConfigChange {
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }
+            Self::AnimationMaxItems(count) => Value::Integer(i64::from(*count)),
             Self::ScrimStrength(step) => Value::Integer(i64::from(*step)),
             Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
             Self::StatusBarAlign(_)
@@ -565,12 +572,13 @@ impl ConfigChange {
 fn animation_value(value: crate::config::AnimationValue) -> Value {
     use crate::config::AnimationValue;
     match value {
-        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) => Value::Boolean(enabled),
+        AnimationValue::Enabled(enabled) | AnimationValue::Exit(enabled) | AnimationValue::Container(enabled) => {
+            Value::Boolean(enabled)
+        }
         AnimationValue::Fade(spread) | AnimationValue::Stagger(spread) => Value::Integer(i64::from(spread)),
         AnimationValue::Slide(travel) | AnimationValue::Ms(travel) | AnimationValue::ExitMs(travel) => {
             Value::Integer(i64::from(travel))
         }
-        AnimationValue::MaxItems(count) => Value::Integer(i64::from(count)),
         AnimationValue::SlideDir(direction) => Value::String(direction.as_str().to_owned()),
         AnimationValue::Ease(ease) => Value::String(ease.as_str().to_owned()),
     }

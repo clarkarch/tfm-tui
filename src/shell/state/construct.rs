@@ -28,6 +28,7 @@ impl ShellState {
         performance: crate::config::PerformanceSettings,
         notifications: crate::config::NotificationSettings,
         context_menu: crate::config::ContextMenuSettings,
+        animations: crate::config::AnimationSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -85,10 +86,47 @@ impl ShellState {
             thumbnail_cache: performance.thumbnail_cache(),
             icon_cache: performance.icon_cache(),
             archive_index_cache: performance.archive_index_cache(),
+            animation_max_items: performance.animation_max_items(),
             context_menu,
             context_page: None,
             next_overlay_token: 0,
-            animations: crate::config::AnimationSettings::default(),
+            animations,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShellState;
+    use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
+    use crate::shell::layout::ShellViewport;
+
+    #[test]
+    fn construction_adopts_the_loaded_animation_snapshot() {
+        let mut animations = AnimationSettings::default();
+        animations.set(AnimationSurface::TopBar, AnimationValue::Enabled(true));
+        animations.set(AnimationSurface::StatusBar, AnimationValue::Enabled(true));
+        let state = ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            crate::icons::IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+            animations,
+        );
+        // The first sync inside ShellRuntime::new reads this snapshot, so a
+        // loaded top-bar or status-bar spec enters on the very first paint.
+        assert!(state.animation_spec(AnimationSurface::TopBar).enabled());
+        assert!(state.animation_spec(AnimationSurface::StatusBar).enabled());
+        assert!(!state.animation_spec(AnimationSurface::Files).enabled(), "others keep their default");
     }
 }

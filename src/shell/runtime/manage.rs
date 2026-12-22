@@ -54,6 +54,8 @@ impl ShellRuntime {
             settings_focused: matches!(state.as_ref(), Some(MenuState::Settings { .. })),
             phase: self.state.menu_phase().unwrap_or(crate::shell::state::OverlayPhase::Open),
             animation: self.state.animation_spec(crate::config::AnimationSurface::Menu),
+            max_items: self.state.animation_max_items(),
+            scrim_fades: self.state.scrim().style() == crate::config::scrim::ScrimStyle::Fill,
         };
         self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
 

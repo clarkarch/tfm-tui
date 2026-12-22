@@ -37,7 +37,7 @@
 //!   slot by its old entry index under the current transition stamp.
 
 use super::super::ease;
-use super::super::entrance::{Entrance, Frame, Paint};
+use super::super::entrance::{Entrance, Frame, Overlap, Paint};
 use super::{Rows, Slot};
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::fs::listing::Entry;
@@ -107,6 +107,8 @@ struct LeavingItem {
 pub(super) struct RowEntrance {
     machine: Entrance<PathBuf>,
     spec: AnimationSpec,
+    /// The one global item ceiling, from `[performance] animation-max-items`.
+    max_items: usize,
     slide_dir: SlideDir,
     /// The generation of the tracked document.
     generation: Option<u64>,
@@ -137,6 +139,7 @@ impl RowEntrance {
         Self {
             machine: Entrance::new(),
             spec,
+            max_items: 500,
             slide_dir: spec.slide_dir(),
             generation: None,
             previous_generation: 0,
@@ -147,11 +150,6 @@ impl RowEntrance {
             seen: BTreeSet::new(),
         }
     }
-}
-
-/// The item-count ceiling as a length.
-fn max_items(spec: AnimationSpec) -> usize {
-    usize::try_from(spec.max_items()).unwrap_or(usize::MAX)
 }
 
 /// The resolved slide axis for one direction.
@@ -191,17 +189,18 @@ impl super::RowView {
 }
 
 impl Rows {
-    /// Adopt one surface spec for this pass.
-    pub(super) fn set_animation(&mut self, spec: AnimationSpec) {
+    /// Adopt one surface spec and the global ceiling for this pass.
+    pub(super) fn set_animation(&mut self, spec: AnimationSpec, max_items: u32) {
         self.entrance.spec = spec;
+        self.entrance.max_items = usize::try_from(max_items).unwrap_or(usize::MAX);
         self.entrance.slide_dir = spec.slide_dir();
     }
 
     /// Drive the spans from the listing entries.
     pub(super) fn drive_entrance_entries(&mut self, entries: &[&Entry], generation: u64) {
         let spec = self.entrance.spec;
-        let max = max_items(spec);
-        if self.frozen || !spec.enabled() || entries.len() > max {
+        let max = self.entrance.max_items;
+        if self.frozen || !spec.enabled() || max == 0 || entries.len() > max {
             self.skip_entrance(generation);
             return;
         }
@@ -217,8 +216,8 @@ impl Rows {
     /// Drive the spans from an already collected path list.
     pub(super) fn drive_entrance_paths(&mut self, paths: &[PathBuf], generation: u64) {
         let spec = self.entrance.spec;
-        let max = max_items(spec);
-        if self.frozen || !spec.enabled() || paths.len() > max {
+        let max = self.entrance.max_items;
+        if self.frozen || !spec.enabled() || max == 0 || paths.len() > max {
             self.skip_entrance(generation);
             return;
         }
@@ -261,8 +260,9 @@ impl Rows {
         let old_generation = self.entrance.generation.unwrap_or(generation);
         let leaving_ids: Vec<PathBuf> = leaving.iter().map(|item| item.path.clone()).collect();
         let entering = paths.to_vec();
-        let token = self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec);
-        let max = max_items(self.entrance.spec);
+        let token =
+            self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec, Overlap::Together);
+        let max = self.entrance.max_items;
         self.entrance.generation = Some(generation);
         self.entrance.previous_generation = old_generation;
         self.entrance.previous = previous;
@@ -493,7 +493,7 @@ mod tests {
     fn a_new_listing_starts_and_a_streamed_page_never_restarts() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(enabled());
+        rows.set_animation(enabled(), 500);
         rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
         let token = rows.entrance.machine.token().expect("the listing starts an entrance");
         assert!(rows.ticker.is_some(), "the entrance owns the ticker");
@@ -513,7 +513,7 @@ mod tests {
         let page = paths(&["a", "b", "c", "d", "e", "f"]);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting());
+            rows.set_animation(exiting(), 500);
             rows.drive_entrance_paths(&first, 1);
         }
         let _ = app.idle(Duration::from_millis(400));
@@ -554,7 +554,7 @@ mod tests {
         let (app, view) = harness(3, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(staggered());
+            rows.set_animation(staggered(), 500);
             rows.drive_entrance_paths(&paths(&["a", "b", "c"]), 1);
         }
         app.advance(Duration::from_millis(90));
@@ -582,7 +582,7 @@ mod tests {
         let (app, view) = harness(2, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(staggered());
+            rows.set_animation(staggered(), 500);
             rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
         }
         app.advance(Duration::from_millis(200));
@@ -600,7 +600,7 @@ mod tests {
     fn leaving_slots_are_never_reused() {
         let (_app, view) = harness(6, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(exiting());
+        rows.set_animation(exiting(), 500);
         rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
         rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);
         let leaving: Vec<usize> =
@@ -630,7 +630,7 @@ mod tests {
         });
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting());
+            rows.set_animation(exiting(), 500);
             rows.drive_entrance_paths(&paths(&["old"]), 1);
             rows.drive_entrance_paths(&paths(&["new"]), 2);
             let slot = rows.pool.first().expect("one slot");
@@ -647,7 +647,7 @@ mod tests {
         let (app, view) = harness(6, true);
         let base = {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting());
+            rows.set_animation(exiting(), 500);
             let base = rows.bound();
             rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
             rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);
@@ -668,7 +668,7 @@ mod tests {
         let (_app, mut view) = harness(4, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting());
+            rows.set_animation(exiting(), 500);
             rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
             rows.drive_entrance_paths(&paths(&["e", "f", "g", "h"]), 2);
             assert!(rows.entrance_running());
@@ -684,9 +684,12 @@ mod tests {
     fn above_max_items_nothing_runs() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(spec(|settings| {
-            settings.set(AnimationSurface::Files, AnimationValue::MaxItems(2));
-        }));
+        rows.set_animation(
+            spec(|settings| {
+                settings.set(AnimationSurface::Files, AnimationValue::Container(true));
+            }),
+            2,
+        );
         rows.drive_entrance_paths(&paths(&["a", "b", "c"]), 1);
         assert!(!rows.entrance_running(), "over the ceiling no span starts");
         assert!(rows.ticker.is_none());
@@ -699,7 +702,7 @@ mod tests {
             let (app, view) = harness(6, windowed);
             let base = {
                 let mut rows = view.rows.borrow_mut();
-                rows.set_animation(exiting());
+                rows.set_animation(exiting(), 500);
                 let base = rows.bound();
                 rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
                 rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);

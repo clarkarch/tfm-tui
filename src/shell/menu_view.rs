@@ -40,6 +40,7 @@ use settings::{
 };
 
 /// The framework inputs for one menu sync pass.
+#[allow(clippy::struct_excessive_bools, reason = "focus and scrim-fill are independent paint facts")]
 pub(crate) struct MenuPaint<'a> {
     /// The live settings context.
     pub(crate) context: &'a SettingsContext,
@@ -79,6 +80,10 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) phase: OverlayPhase,
     /// The live menu animation spec.
     pub(crate) animation: crate::config::AnimationSpec,
+    /// The shared animation item ceiling.
+    pub(crate) max_items: u32,
+    /// Whether the scrim fills, so only then does the container fade it.
+    pub(crate) scrim_fades: bool,
 }
 
 /// The Settings category column width in cells.

@@ -266,6 +266,9 @@ impl ShellRuntime {
         if self.state.windowed_rendering() != config.performance.windowed_rendering() {
             changes.push(ConfigChange::WindowedRendering(config.performance.windowed_rendering()));
         }
+        if self.state.animation_max_items() != config.performance.animation_max_items() {
+            changes.push(ConfigChange::AnimationMaxItems(config.performance.animation_max_items()));
+        }
         if self.state.streamed_loading() != config.performance.streamed_loading() {
             changes.push(ConfigChange::StreamedLoading(config.performance.streamed_loading()));
         }

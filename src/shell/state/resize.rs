@@ -180,6 +180,7 @@ mod tests {
             crate::config::PerformanceSettings::default(),
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
+            crate::config::AnimationSettings::default(),
         )
     }
 

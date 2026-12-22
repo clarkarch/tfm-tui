@@ -248,9 +248,11 @@ impl SidebarView {
         &self.scroll
     }
 
-    /// Adopt the live sidebar animation spec.
-    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec) {
-        self.animation.borrow_mut().set_spec(spec);
+    /// Adopt the live sidebar animation spec and item ceiling.
+    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec, max_items: u32) {
+        let mut animation = self.animation.borrow_mut();
+        animation.set_spec(spec);
+        animation.set_max_items(max_items);
     }
 
     /// Recolor the scrollbar after a theme change. Row colors follow `sync`.
@@ -463,21 +465,17 @@ impl SidebarView {
     /// Every leaving row's target flips to `Inert` before its span starts, so
     /// a click that still reaches its widget reports nothing.
     fn begin_entrance(&mut self, app: &App, leaving: Vec<MountedItem>) {
-        for item in &leaving {
+        for item in leaving {
             item.target.set(PlaceTarget::Inert);
         }
         let entering: Vec<(String, View)> =
             self.items.iter().map(|item| (item.id.clone(), item.root.clone())).collect();
-        let leaving: Vec<(String, View)> = leaving.into_iter().map(|item| (item.id, item.root)).collect();
-        let Some(token) = self.animation.borrow_mut().begin(entering, leaving) else {
+        // Exit is clamped on the sidebar: a leaving row would sit in the scroll
+        // flow below the new document instead of over it. Entrance only until
+        // the exit can paint as an overlay (TD-185).
+        let Some(token) = self.animation.borrow_mut().begin(entering, Vec::new()) else {
             return;
         };
-        // The old document stays mounted below the new one until its exit
-        // settles, then it is hidden and dropped by the next rebuild.
-        let leaving_roots = self.animation.borrow().leaving_roots();
-        for root in leaving_roots {
-            self.scroll.add(&root);
-        }
         arm_entrance(app, &self.animation, token);
     }
 
@@ -732,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn a_places_replacement_enters_and_exits() {
+    fn a_places_replacement_enters_only() {
         let app = TestApp::new(80, 24);
         let mut sidebar = sidebar(&app);
         let first = places(&["Documents"]);
@@ -746,11 +744,13 @@ mod tests {
             let animation = sidebar.animation.borrow();
             assert!(animation.is_running(), "the replacement starts a transition");
             assert!(!animation.entering_ids().is_empty(), "the new document enters");
-            assert!(!animation.leaving_ids().is_empty(), "the old document leaves");
+            assert!(
+                animation.leaving_ids().is_empty(),
+                "exit is clamped: a leaving row would sit in the scroll flow (TD-185)"
+            );
         }
         settle(&sidebar);
         assert!(!sidebar.animation.borrow().is_running(), "the transition settles");
-        assert!(sidebar.animation.borrow().leaving_ids().is_empty(), "the old document is dropped");
     }
 
     #[test]
@@ -810,6 +810,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "sidebar exit is clamped until it paints as an overlay (TD-185)"]
     fn a_click_on_a_leaving_row_sends_nothing() {
         let app = TestApp::new(80, 24);
         let clicks = Rc::new(RefCell::new(Vec::new()));

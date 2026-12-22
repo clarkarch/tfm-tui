@@ -180,13 +180,11 @@ pub(super) fn install_with_icon_setup(
             places,
             root_label,
             devices_probe,
+            animations,
             listing_backend: listing_backend
                 .unwrap_or_else(|| Arc::new(SystemListingBackend::new(archive_index_cache_mode))),
         },
     );
-    // The loaded animation specs are the state's one snapshot; every surface
-    // reads them from there, so this event is the only boot write.
-    let _ = runtime.state.transition(ShellEvent::AnimationsChanged(animations));
     configure_icons(&mut runtime.icon_runtime);
     if let IconRuntimeDiagnostics::Unavailable(error) = runtime.icon_runtime.diagnostics() {
         let message = format!("Icons unavailable: {}", super::notify_ops::ended(&error.to_string()));
