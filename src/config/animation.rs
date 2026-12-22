@@ -53,7 +53,7 @@ pub const FADE_DEFAULT: u8 = 100;
 pub const SLIDE_DEFAULT: u16 = 2;
 /// The default stagger spread in percent.
 pub const STAGGER_DEFAULT: u8 = 60;
-/// The default entrance duration in milliseconds.
+/// The default total wait in milliseconds, shared by the exit and entrance.
 pub const MS_DEFAULT: u16 = 160;
 /// The inclusive fade range in percent.
 pub const FADE_RANGE: (u8, u8) = (0, 100);
@@ -172,7 +172,7 @@ pub enum AnimationField {
     Stagger,
     /// The easing name.
     Ease,
-    /// The entrance duration.
+    /// The total wait in milliseconds for one replacement.
     Ms,
     /// Whether the old document runs the exit half.
     Exit,
@@ -480,7 +480,7 @@ impl AnimationSpec {
         self.ease
     }
 
-    /// The entrance duration.
+    /// The total wait in milliseconds for one replacement.
     #[must_use]
     pub const fn ms(self) -> u16 {
         self.ms
@@ -549,7 +549,7 @@ pub enum AnimationValue {
     Stagger(u8),
     /// The easing curve.
     Ease(Ease),
-    /// The entrance duration.
+    /// The total wait in milliseconds for one replacement.
     Ms(u16),
     /// Whether the old document runs the exit half.
     Exit(bool),

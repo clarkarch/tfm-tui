@@ -214,16 +214,16 @@ impl OverlayEntrance {
 
 /// The travel for one half of the transition.
 ///
-/// `Auto` keeps the surface's own default: the overlay enters from the right
-/// edge, where the anchored panels usually sit.
+/// `Auto` keeps the overlay's anchored-from-the-right feel by resolving to
+/// `Left`, whose offset starts on the right edge. The half never flips the
+/// side: an exit retraces the entrance.
 fn slide_offset(direction: SlideDir, travel: f64, leaving: bool) -> (f64, f64) {
-    let travel = if leaving { -travel } else { travel };
-    match direction {
-        SlideDir::Auto | SlideDir::Left => (travel, 0.0),
-        SlideDir::Right => (-travel, 0.0),
-        SlideDir::Up => (0.0, travel),
-        SlideDir::Down => (0.0, -travel),
-    }
+    let direction = match direction {
+        SlideDir::Auto => SlideDir::Left,
+        explicit => explicit,
+    };
+    let half = if leaving { crate::shell::motion::Half::Leaving } else { crate::shell::motion::Half::Entering };
+    crate::shell::motion::travel_offset(direction, travel, half)
 }
 
 /// Paint one frame onto the mounted row roots.

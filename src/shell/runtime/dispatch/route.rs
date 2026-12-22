@@ -50,9 +50,8 @@ impl ShellRuntime {
                 self.in_pane(cx.app(), side, false, |this| super::gesture::drag(this, cx, column, row));
             }
             RuntimeEvent::FileRelease { side, column, row } => {
-                if self.file_transition_running(*side) {
-                    return;
-                }
+                // A release always reaches the gesture machine: it may be the
+                // one event that clears a freeze started before the transition.
                 let (side, column, row) = (*side, *column, *row);
                 self.in_pane(cx.app(), side, false, |this| super::gesture::release(this, cx, column, row));
             }

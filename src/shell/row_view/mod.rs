@@ -731,6 +731,9 @@ impl RowView {
         {
             let mut rows = self.rows.borrow_mut();
             rows.stop_glide();
+            // Capture before the window and geometry reset: the leaving span
+            // belongs to the document that was on screen, not the new one.
+            rows.capture_leaving();
         }
         self.scroll.scroll_to(0.0, 0.0);
         let mut rows = self.rows.borrow_mut();

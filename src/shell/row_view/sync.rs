@@ -129,12 +129,27 @@ impl super::RowView {
         rows.total_rows = total_rows;
         rows.windowed = windowed;
 
-        if shape_changed {
+        // A frozen press keeps the old document mounted. Presenting the new
+        // entries here would rewrite the very slots the release is about to
+        // exit, so wait: the release sync runs the exit and entrance normally.
+        // The check comes before reshape, which clears the pool and canvas.
+        let pending_replacement = rows.pending_replacement(listing_generation);
+        if shape_changed && !pending_replacement {
             rows.reshape();
         }
-        rows.drive_entrance_entries(&entries, listing_generation);
-
-        rows.build_labels(browser, &entries, layout, focused.as_ref(), hovered, now, paint.hidden_muted, paint.icons);
+        if !pending_replacement {
+            rows.drive_entrance_entries(&entries, listing_generation);
+            rows.build_labels(
+                browser,
+                &entries,
+                layout,
+                focused.as_ref(),
+                hovered,
+                now,
+                paint.hidden_muted,
+                paint.icons,
+            );
+        }
 
         let selection = browser.selection();
         let mut context = RowContext {
@@ -160,7 +175,9 @@ impl super::RowView {
             side: paint.side,
         };
         rows.apply(&effect);
-        rows.present_window(browser, &entries, &mut context);
+        if !pending_replacement {
+            rows.present_window(browser, &entries, &mut context);
+        }
         let tick_now = rows.app.now();
         rows.advance_entrance(tick_now);
 

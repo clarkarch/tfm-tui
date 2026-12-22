@@ -82,13 +82,11 @@ impl StatusEntrance {
 
     /// Paint one frame on the text only.
     fn paint(&self, opacity: u8, translate: u16) {
-        let magnitude = f64::from(translate);
-        let (x, y) = match self.direction() {
-            SlideDir::Auto | SlideDir::Right => (-magnitude, 0.0),
-            SlideDir::Left => (magnitude, 0.0),
-            SlideDir::Up => (0.0, magnitude),
-            SlideDir::Down => (0.0, -magnitude),
-        };
+        let (x, y) = crate::shell::motion::travel_offset(
+            self.direction(),
+            f64::from(translate),
+            crate::shell::motion::Half::Entering,
+        );
         self.text.opacity(f32::from(opacity) / 100.0).translate(x, y);
     }
 

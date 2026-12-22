@@ -32,7 +32,8 @@
 //! - The pool bound during a transition is the base bound plus the leaving
 //!   count, capped at twice the base bound, and it returns to the base after
 //!   settle.
-//! - Paths and the seen map are bounded by `max-items`; above it nothing runs.
+//! - The tracked document is not truncated; above `max-items` no animation
+//!   runs.
 //! - A frame paints a mounted slot by its current entry index and a leaving
 //!   slot by its old entry index under the current transition stamp.
 
@@ -118,12 +119,10 @@ pub(super) struct RowEntrance {
     started: Option<Instant>,
     /// The tracked document's paths, aligned with the entry index.
     current: Vec<PathBuf>,
-    /// The replaced document's paths, aligned with the old entry index.
-    previous: Vec<PathBuf>,
+    /// Leaving rows captured before a navigation resets the window.
+    pending_leaving: Option<Vec<LeavingItem>>,
     /// The leaving span in frame order.
     leaving: Vec<LeavingItem>,
-    /// Paths seen in the tracked document, bounded by `max-items`.
-    seen: BTreeSet<PathBuf>,
 }
 
 impl Default for RowEntrance {
@@ -145,32 +144,23 @@ impl RowEntrance {
             previous_generation: 0,
             started: None,
             current: Vec::new(),
-            previous: Vec::new(),
+            pending_leaving: None,
             leaving: Vec::new(),
-            seen: BTreeSet::new(),
         }
     }
 }
 
-/// The resolved slide axis for one direction.
-fn axis(dir: SlideDir) -> (f64, f64) {
-    match dir {
-        SlideDir::Left => (-1.0, 0.0),
-        SlideDir::Right => (1.0, 0.0),
-        SlideDir::Up => (0.0, -1.0),
-        // Files slide down on the first paint; a later navigation direction is
-        // not visible from inside the row adapter.
-        SlideDir::Down | SlideDir::Auto => (0.0, 1.0),
-    }
-}
-
 /// The signed cell offset for one paint value.
+///
+/// Files slide down on the first paint (`Auto`); a later navigation direction
+/// is not visible from inside the row adapter.
 fn offset(dir: SlideDir, travel: f64, leaving: bool) -> (f64, f64) {
-    let (x, y) = axis(dir);
-    // The new document arrives from the named side; the old one leaves the
-    // opposite way.
-    let sign = if leaving { -1.0 } else { 1.0 };
-    (sign * x * travel, sign * y * travel)
+    let dir = match dir {
+        SlideDir::Auto => SlideDir::Down,
+        explicit => explicit,
+    };
+    let half = if leaving { crate::shell::motion::Half::Leaving } else { crate::shell::motion::Half::Entering };
+    crate::shell::motion::travel_offset(dir, travel, half)
 }
 
 /// Write one frame's paint onto a row root.
@@ -201,17 +191,18 @@ impl Rows {
         self.entrance.slide_dir = spec.slide_dir();
     }
 
+    /// Whether a frozen press holds a replacement that has not been presented.
+    pub(super) fn pending_replacement(&self, generation: u64) -> bool {
+        self.frozen && self.entrance.generation.is_some_and(|tracked| tracked != generation)
+    }
+
     /// Drive the spans from the listing entries.
     pub(super) fn drive_entrance_entries(&mut self, entries: &[&Entry], generation: u64) {
         let spec = self.entrance.spec;
         let max = self.entrance.max_items;
         if self.frozen || !spec.enabled() || max == 0 || entries.len() > max {
-            self.skip_entrance(generation);
-            return;
-        }
-        let changed = self.entrance.generation != Some(generation);
-        let boot = self.entrance.seen.is_empty() && !entries.is_empty();
-        if !changed && !boot && !self.entrance.machine.is_running() {
+            let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+            self.skip_entrance(&paths, generation);
             return;
         }
         let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
@@ -223,11 +214,11 @@ impl Rows {
         let spec = self.entrance.spec;
         let max = self.entrance.max_items;
         if self.frozen || !spec.enabled() || max == 0 || paths.len() > max {
-            self.skip_entrance(generation);
+            self.skip_entrance(paths, generation);
             return;
         }
         let changed = self.entrance.generation != Some(generation);
-        let boot = self.entrance.seen.is_empty() && !paths.is_empty();
+        let boot = self.entrance.generation.is_none();
         if changed || boot {
             self.start_entrance(paths, generation);
             return;
@@ -236,7 +227,6 @@ impl Rows {
         // runs, so the next replacement maps every mounted index to its path.
         self.entrance.current.clear();
         self.entrance.current.extend_from_slice(paths);
-        self.entrance.seen = paths.iter().take(max).cloned().collect();
         if self.entrance.machine.is_running() {
             self.entrance.machine.sync(paths.to_vec());
             let now = self.app.now();
@@ -245,7 +235,12 @@ impl Rows {
     }
 
     /// Drop the spans for a frozen window or a listing above the ceiling.
-    fn skip_entrance(&mut self, generation: u64) {
+    ///
+    /// A frozen window keeps the old document as its baseline: the sync does
+    /// not present the replacement into the pool, so on release the normal
+    /// exit and entrance run. An over-limit listing has nothing to animate, so
+    /// it becomes the new baseline at once.
+    fn skip_entrance(&mut self, paths: &[PathBuf], generation: u64) {
         if self.entrance_running() || self.pool.iter().any(|slot| slot.state.is_leaving()) {
             self.settle_entrance();
         }
@@ -253,30 +248,32 @@ impl Rows {
             return;
         }
         self.entrance.generation = Some(generation);
-        self.entrance.seen.clear();
-        self.entrance.current.clear();
+        self.entrance.current = paths.to_vec();
     }
 
     /// Start a new document transition.
     fn start_entrance(&mut self, paths: &[PathBuf], generation: u64) {
         self.settle_entrance();
         let previous = std::mem::take(&mut self.entrance.current);
-        let leaving = self.leaving_items(&previous);
+        // A navigation captured its outgoing rows before resetting the window;
+        // otherwise fall back to the live mounted set.
+        let leaving = self.entrance.pending_leaving.take().unwrap_or_else(|| self.leaving_items(&previous));
         let old_generation = self.entrance.generation.unwrap_or(generation);
         let leaving_ids: Vec<PathBuf> = leaving.iter().map(|item| item.path.clone()).collect();
         let entering = paths.to_vec();
         let token = self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec);
-        let max = self.entrance.max_items;
         self.entrance.generation = Some(generation);
         self.entrance.previous_generation = old_generation;
-        self.entrance.previous = previous;
-        self.entrance.seen = entering.iter().take(max).cloned().collect();
         self.entrance.current = entering;
         if token.is_some() {
             self.entrance.started = Some(self.app.now());
-            self.entrance.leaving = leaving;
-            if self.entrance.spec.exit() && !self.entrance.leaving.is_empty() {
-                self.begin_leaving();
+            if self.entrance.spec.exit() {
+                self.entrance.leaving = leaving;
+                if !self.entrance.leaving.is_empty() {
+                    self.begin_leaving();
+                }
+            } else {
+                self.entrance.leaving.clear();
             }
             self.resize_pool();
         } else {
@@ -284,6 +281,16 @@ impl Rows {
             self.entrance.leaving.clear();
         }
         self.sync_ticker();
+    }
+
+    /// Capture the outgoing visible rows before a navigation resets the
+    /// window, scroll, and geometry.
+    pub(super) fn capture_leaving(&mut self) {
+        if self.entrance.pending_leaving.is_some() {
+            return;
+        }
+        let previous = self.entrance.current.clone();
+        self.entrance.pending_leaving = Some(self.leaving_items(&previous));
     }
 
     /// The visible mounted rows of the old document, in pool order.
@@ -493,6 +500,22 @@ mod tests {
         names.iter().map(PathBuf::from).collect()
     }
 
+    /// Real entries for the sync entry point, which takes `&[&Entry]`.
+    fn named_entries(names: &[&str]) -> Vec<crate::fs::listing::Entry> {
+        names
+            .iter()
+            .map(|name| crate::fs::listing::Entry {
+                path: PathBuf::from(name),
+                name: std::ffi::OsString::from(name),
+                kind: crate::fs::listing::EntryKind::File,
+                access: crate::fs::listing::EntryAccess::Unknown,
+                size: None,
+                modified: None,
+                executable: false,
+            })
+            .collect()
+    }
+
     /// Every entering paint by path, from a clone of the live machine.
     fn frame_paints(rows: &Rows) -> BTreeMap<PathBuf, (u8, u16)> {
         let token = rows.entrance.machine.token().expect("a running entrance");
@@ -529,19 +552,22 @@ mod tests {
     #[test]
     fn a_settled_document_tracks_appended_pages_before_the_next_replacement() {
         let (app, view) = harness(4, true);
-        let first = paths(&["a", "b", "c", "d"]);
-        let page = paths(&["a", "b", "c", "d", "e", "f"]);
+        let first = named_entries(&["a", "b", "c", "d"]);
+        let page = named_entries(&["a", "b", "c", "d", "e", "f"]);
         {
             let mut rows = view.rows.borrow_mut();
             rows.set_animation(exiting(), 500);
-            rows.drive_entrance_paths(&first, 1);
+            let refs: Vec<&crate::fs::listing::Entry> = first.iter().collect();
+            rows.drive_entrance_entries(&refs, 1);
         }
         let _ = app.idle(Duration::from_millis(400));
         {
             let mut rows = view.rows.borrow_mut();
             assert!(!rows.entrance.machine.is_running(), "the first document settled");
-            // A streamed page appends while no span runs.
-            rows.drive_entrance_paths(&page, 1);
+            // A streamed page appends while no span runs, through the same
+            // entry point the sync pass uses.
+            let refs: Vec<&crate::fs::listing::Entry> = page.iter().collect();
+            rows.drive_entrance_entries(&refs, 1);
             // The window grows to show the appended rows.
             rows.entry_count = 6;
             rows.total_rows = 6;
@@ -552,11 +578,13 @@ mod tests {
                 rows.mount_at(at, index);
             }
             // A navigation replaces the document.
-            rows.drive_entrance_paths(&paths(&["g", "h"]), 2);
+            let next = named_entries(&["g", "h"]);
+            let refs: Vec<&crate::fs::listing::Entry> = next.iter().collect();
+            rows.drive_entrance_entries(&refs, 2);
             let leaving: BTreeMap<u32, PathBuf> =
                 rows.entrance.leaving.iter().map(|item| (item.index, item.path.clone())).collect();
             for index in 0..6 {
-                let own = page.get(usize::try_from(index).unwrap_or(0)).cloned();
+                let own = page.get(usize::try_from(index).unwrap_or(0)).map(|entry| entry.path.clone());
                 assert_eq!(leaving.get(&index), own.as_ref(), "row {index} leaves as its own path");
                 assert!(
                     rows.pool.iter().any(|slot| matches!(
@@ -705,6 +733,56 @@ mod tests {
         assert!(!rows.entrance_running(), "both spans settle");
         assert!(rows.pool.iter().all(|slot| !slot.state.is_leaving()), "the leaving rows are dropped");
         assert!(rows.ticker.is_none());
+    }
+
+    #[test]
+    fn a_frozen_replacement_animates_after_release() {
+        let (_app, view) = harness(4, true);
+        let mut rows = view.rows.borrow_mut();
+        rows.set_animation(enabled(), 500);
+        rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
+        rows.settle_entrance();
+
+        rows.frozen = true;
+        rows.drive_entrance_paths(&paths(&["c", "d"]), 2);
+        assert_eq!(rows.entrance.generation, Some(1), "the old document stays the baseline");
+        assert_eq!(rows.entrance.current, paths(&["a", "b"]));
+        // Even when the new listing changes geometry, the sync must hold the
+        // pool: a reshape would clear the rows the release is about to exit.
+        let pool = rows.pool.len();
+        assert!(rows.pending_replacement(2), "the replacement is held before reshape");
+        assert_eq!(rows.pool.len(), pool, "the old rows stay mounted");
+
+        rows.frozen = false;
+        assert!(!rows.pending_replacement(2), "the release stops holding");
+        rows.drive_entrance_paths(&paths(&["c", "d"]), 2);
+        assert!(rows.entrance.machine.is_running(), "the release runs the exit and entrance");
+        let leaving: Vec<PathBuf> = rows.entrance.leaving.iter().map(|item| item.path.clone()).collect();
+        assert_eq!(leaving, paths(&["a", "b"]), "the old document exits");
+    }
+
+    #[test]
+    fn a_navigation_captures_the_scrolled_outgoing_rows_before_reset() {
+        let (_app, mut view) = harness(4, true);
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.set_animation(enabled(), 500);
+            rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
+            rows.settle_entrance();
+            // The old directory was scrolled to rows 2 and 3.
+            rows.visible_rows = 2..4;
+        }
+        view.reset_scroll();
+
+        let mut rows = view.rows.borrow_mut();
+        rows.visible_rows = 0..1;
+        rows.drive_entrance_paths(&paths(&["e"]), 2);
+        let leaving: Vec<PathBuf> = rows.entrance.leaving.iter().map(|item| item.path.clone()).collect();
+        assert_eq!(
+            leaving,
+            vec![PathBuf::from("c"), PathBuf::from("d")],
+            "the leaving span uses the old visible rows, not the new window"
+        );
     }
 
     #[test]

@@ -84,6 +84,7 @@ mod label;
 mod layout;
 mod list;
 mod menu_view;
+pub(crate) mod motion;
 mod nested_menu;
 mod notify_controls;
 mod notify_view;

@@ -99,6 +99,8 @@ pub struct Span<I> {
     duration_ms: u32,
     /// The stagger spread, kept so the span ends exactly at its budget.
     spread_ms: u32,
+    /// The whole span budget.
+    budget_ms: u32,
     stagger: u8,
 }
 
@@ -110,7 +112,7 @@ impl<I> Span<I> {
     /// `duration + spread == budget`. One item or `s = 0` keeps the whole
     /// budget for the item.
     fn new(ids: Vec<I>, budget_ms: u32, stagger: u8) -> Self {
-        let mut span = Self { items: Vec::new(), duration_ms: budget_ms, spread_ms: 0, stagger };
+        let mut span = Self { items: Vec::new(), duration_ms: budget_ms, spread_ms: 0, budget_ms, stagger };
         span.resync(ids);
         span
     }
@@ -118,7 +120,7 @@ impl<I> Span<I> {
     /// Replace the identities and recompute every stagger offset.
     fn resync(&mut self, ids: Vec<I>) {
         let count = ids.len();
-        (self.duration_ms, self.spread_ms) = span_metrics(self.duration_ms, self.stagger, count);
+        (self.duration_ms, self.spread_ms) = span_metrics(self.budget_ms, self.stagger, count);
         let spread = self.spread_ms;
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         let divisor = count.saturating_sub(1).max(1);
@@ -145,25 +147,40 @@ impl<I> Span<I> {
     /// Re-apply a rebuilt list, keeping the offset of every id already present.
     ///
     /// A streamed page appends rows, so a mounted row must not jump backward
-    /// when the count changes. New ids take the stagger slot of their position.
+    /// when the count changes. A new id starts at its stagger slot, but never
+    /// before an item already in the list, and never past the spread. With one
+    /// item the spread is 0, so a synced-down item is pulled to 0 and cannot
+    /// end past the budget.
     fn sync(&mut self, ids: Vec<I>)
     where
         I: PartialEq,
     {
+        // A page can change the count, so the budget metrics change with it.
+        (self.duration_ms, self.spread_ms) = span_metrics(self.budget_ms, self.stagger, ids.len());
         let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
         let spread = self.spread();
         let divisor = count.saturating_sub(1).max(1);
         let mut old: Vec<Option<SpanItem<I>>> = self.items.drain(..).map(Some).collect();
-        let mut items = Vec::with_capacity(ids.len());
+        let mut items: Vec<(SpanItem<I>, bool)> = Vec::with_capacity(ids.len());
         for (position, id) in ids.into_iter().enumerate() {
             let position = u32::try_from(position).unwrap_or(u32::MAX);
             let found = old.iter().position(|entry| entry.as_ref().is_some_and(|item| item.id == id));
             match found.and_then(|index| old.get_mut(index)).and_then(Option::take) {
-                Some(item) => items.push(item),
-                None => items.push(SpanItem { id, start_ms: spread.saturating_mul(position) / divisor }),
+                Some(item) => items.push((item, false)),
+                None => items.push((SpanItem { id, start_ms: spread.saturating_mul(position) / divisor }, true)),
             }
         }
-        self.items = items;
+        let mut last = 0;
+        for (item, is_new) in &mut items {
+            if *is_new {
+                item.start_ms = item.start_ms.max(last).min(spread);
+            } else if spread == 0 {
+                // One item: any old start would push the end past the budget.
+                item.start_ms = 0;
+            }
+            last = last.max(item.start_ms);
+        }
+        self.items = items.into_iter().map(|(item, _)| item).collect();
     }
 
     /// The full stagger spread in milliseconds.
@@ -737,7 +754,7 @@ mod tests {
             .iter()
             .map(|paint| paint.progress())
             .collect();
-        assert_eq!(after, vec![100, 0, 50, 26, 0], "the mounted rows keep their offsets");
+        assert_eq!(after, vec![100, 0, 0, 0, 0], "new items start no earlier than the last mounted one");
         assert_eq!(&after[..2], &before[..], "the first two never jump");
     }
 

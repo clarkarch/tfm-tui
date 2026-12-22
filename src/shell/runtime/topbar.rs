@@ -153,9 +153,13 @@ impl ShellRuntime {
     }
 
     pub(super) fn handle_top_bar_click(&mut self, cx: &mut Cx<'_>, click: TopBarClick) {
+        // Back and forward are file-area navigation, so they wait for a running
+        // transition like the keyboard bindings do.
+        let waits = self.file_transition_running(self.active_side());
         match click {
-            TopBarClick::Back => self.navigate_history(cx.app(), false),
-            TopBarClick::Forward => self.navigate_history(cx.app(), true),
+            TopBarClick::Back if !waits => self.navigate_history(cx.app(), false),
+            TopBarClick::Forward if !waits => self.navigate_history(cx.app(), true),
+            TopBarClick::Back | TopBarClick::Forward => {}
             TopBarClick::Sort => self.open_sort_menu(cx),
             TopBarClick::Search => self.toggle_search(cx),
             TopBarClick::Crumb(target) => self.handle_crumb_click(cx, target),

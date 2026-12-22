@@ -26,6 +26,7 @@
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
 use crate::shell::ease;
 use crate::shell::entrance::{Entrance, Frame, Paint};
+use crate::shell::motion::Half;
 use opentui::app::AnimationTick;
 use opentui::prelude::{App, View, Widget};
 use std::cell::RefCell;
@@ -174,10 +175,10 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
     fn paint(&self, frame: &Frame) {
         let direction = self.direction();
         for (paint, (_, root)) in frame.entering().iter().zip(&self.entering) {
-            apply_paint(root, *paint, direction);
+            apply_paint(root, *paint, direction, Half::Entering);
         }
         for (paint, (_, root)) in frame.leaving().iter().zip(&self.leaving) {
-            apply_paint(root, *paint, direction);
+            apply_paint(root, *paint, direction, Half::Leaving);
         }
     }
 
@@ -268,15 +269,9 @@ pub(crate) fn arm_entrance<I: Clone + PartialEq + 'static>(
 /// Both halves move opposite the configured travel direction: an entering item
 /// starts away from its cell and moves in, and a leaving item moves further
 /// away. A magnitude of 0 paints the resting cell.
-pub(crate) fn apply_paint(root: &View, paint: Paint, direction: SlideDir) {
+pub(crate) fn apply_paint(root: &View, paint: Paint, direction: SlideDir, half: Half) {
     let opacity = f32::from(paint.opacity()) / 100.0;
-    let magnitude = f64::from(paint.translate());
-    let (x, y) = match direction {
-        SlideDir::Auto | SlideDir::Right => (-magnitude, 0.0),
-        SlideDir::Left => (magnitude, 0.0),
-        SlideDir::Up => (0.0, magnitude),
-        SlideDir::Down => (0.0, -magnitude),
-    };
+    let (x, y) = crate::shell::motion::travel_offset(direction, f64::from(paint.translate()), half);
     root.opacity(opacity).translate(x, y);
 }
 
