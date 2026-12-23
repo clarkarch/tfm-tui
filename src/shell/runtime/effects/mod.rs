@@ -13,6 +13,7 @@ pub(super) mod menu;
 pub(super) mod navigation;
 pub(super) mod notice;
 pub(super) mod overlay;
+pub(super) mod post;
 pub(super) mod quit;
 pub(super) mod restart;
 pub(super) mod route;

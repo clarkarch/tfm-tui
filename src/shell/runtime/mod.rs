@@ -199,6 +199,8 @@ pub(super) struct ShellStartup<'a> {
     pub(super) devices_probe: bool,
     /// The per-surface animation specs, before the first paint.
     pub(super) animations: crate::config::AnimationSettings,
+    /// The post-processing settings, before the first paint.
+    pub(super) fun: crate::config::FunSettings,
     /// The listing backend. Production uses the real filesystem.
     pub(super) listing_backend: Arc<dyn ListingBackend>,
 }
@@ -324,6 +326,8 @@ struct ShellRuntime {
     props_followup: Option<properties::PropsFollowup>,
     /// Whether the teardown already ran, so a repeated quit keeps it idempotent.
     shut_down: bool,
+    /// The root post-processing filters and the settings they were built from.
+    post: effects::post::PostProcessing,
 }
 
 impl ShellRuntime {
@@ -545,6 +549,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -616,6 +621,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -668,6 +674,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));
@@ -2015,6 +2022,7 @@ mod tests {
                 context_menu: crate::config::ContextMenuSettings::default(),
                 keys: KeyConfig::default(),
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 startup_warnings: vec!["existing warning".to_owned()],
                 config_location: None,
                 places: Some(tree.places()),
@@ -2066,6 +2074,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2193,6 +2202,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2360,6 +2370,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2405,6 +2416,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2495,6 +2507,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2544,6 +2557,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2602,6 +2616,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -2882,6 +2897,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -3375,6 +3391,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
@@ -3504,6 +3521,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );

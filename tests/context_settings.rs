@@ -59,6 +59,7 @@ impl Tree {
                 performance: tfm::config::PerformanceSettings::default(),
                 notifications: tfm::config::NotificationSettings::default(),
                 animations: tfm::config::AnimationSettings::default(),
+                fun: tfm::config::FunSettings::default(),
                 context_menu: {
                     let mut c = ContextMenuSettings::default();
                     c.set_enabled(true);
@@ -546,8 +547,11 @@ fn reset_is_the_last_focusable_row_behind_a_gap() -> TestResult {
     let (row, line) =
         screen.lines().enumerate().find(|(_, line)| line.contains("Reset This Menu")).expect("the reset row");
     let above = screen.lines().nth(row.saturating_sub(1)).expect("the gap row");
-    assert!(!above.chars().any(char::is_alphanumeric), "a blank gap precedes reset:\n{screen}");
+    // The category column shares these lines, so check only the page's
+    // columns: the gap is the blank row between the last item and Reset.
     let reset_x = line[..line.find("Reset").expect("the label")].chars().count();
+    let above_page: String = above.chars().skip(reset_x).collect();
+    assert!(!above_page.chars().any(char::is_alphanumeric), "a blank gap precedes reset:\n{screen}");
     let reset_fg = app.render().cell(u32::try_from(reset_x)?, u32::try_from(row)?).expect("the reset cell").fg;
     app.press("down");
     app.advance(Duration::from_millis(120));

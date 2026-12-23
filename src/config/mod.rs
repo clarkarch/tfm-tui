@@ -25,9 +25,9 @@
 //! interface style, the transparent-background mode, the scrim style and
 //! strength, and the icon style, transparency, and presentation mode.
 //! `[file-view]`, `[sidebar]`, `[behavior]`, `[preview]`, `[terminal]`,
-//! `[status-bar]`, `[advanced]`, `[performance]`, `[notifications]`, `[keys]`,
-//! and `[context-menu]` each have their own schema rows. A setting with no row
-//! produces an exact warning instead of being silently dropped.
+//! `[status-bar]`, `[advanced]`, `[performance]`, `[notifications]`, `[fun]`,
+//! `[keys]`, and `[context-menu]` each have their own schema rows. A setting
+//! with no row produces an exact warning instead of being silently dropped.
 
 pub mod advanced;
 pub mod animation;
@@ -35,6 +35,7 @@ pub mod behavior;
 pub mod browser;
 pub mod context_menu;
 mod fallback;
+pub mod fun;
 pub(crate) mod loader;
 pub mod notification;
 mod path;
@@ -67,6 +68,7 @@ pub use context_menu::{
     BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, CustomCommandId,
     EntryId, MenuCommand, MenuEntry, MenuSurface, Submenu, SubmenuId,
 };
+pub use fun::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, FunKey, FunSettings, PostEffect, PostLook};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use notification::{
     DESKTOP_NOTICE_DEFAULT, DesktopNoticePolicy, NOTIFICATION_ANIMATION_DEFAULT, NOTIFICATION_DURATION_DEFAULT,

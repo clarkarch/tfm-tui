@@ -22,14 +22,18 @@ use toml::Value;
 
 mod animation;
 mod behavior;
+mod category;
 mod error;
 mod file_view;
+mod fun;
 mod legacy;
 mod performance;
 mod preview;
 mod sidebar;
 
+pub use crate::config::fun::FunKey;
 pub use animation::AnimationKey;
+pub use category::SettingsCategory;
 
 use behavior::{
     DOUBLE_CLICK_MS_SPEC, DRAG_THRESHOLD_CELLS_SPEC, LOADING_DELAY_MS_SPEC, RESIZE_EDGES_SPEC, RESTORE_SESSION_SPEC,
@@ -93,6 +97,8 @@ pub enum ConfigKey {
     Animation(AnimationKey),
     /// One right-click menu behavior from `[context-menu]`.
     ContextMenu(ContextMenuKey),
+    /// One post-processing setting from `[fun]`.
+    Fun(FunKey),
     /// The selected keymap preset.
     KeymapPreset,
     /// One action binding from `[keys]`.
@@ -282,78 +288,6 @@ pub enum ContextMenuKey {
     ReorderMs,
 }
 
-/// A category shown in the Settings panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsCategory {
-    /// Palette and appearance choices.
-    Appearance,
-    /// Sizes and spacing of the file views.
-    FileView,
-    /// The places sidebar.
-    Sidebar,
-    /// The preview pane.
-    Preview,
-    /// The embedded terminal drawer.
-    Terminal,
-    /// Status bar content and layout.
-    StatusBar,
-    /// Interaction thresholds and behavior.
-    Behavior,
-    /// Toast and desktop-notice presentation.
-    Notifications,
-    /// Entrance and exit motion per surface.
-    Animations,
-    /// Keybindings and presets.
-    Keys,
-    /// The right-click menu layout and commands.
-    ContextMenu,
-    /// Caches and work skipping.
-    Performance,
-    /// App-level maintenance and diagnostics actions.
-    Advanced,
-}
-
-impl SettingsCategory {
-    /// The category label shown in the Settings panel.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => "Appearance",
-            Self::FileView => "File view",
-            Self::Sidebar => "Sidebar",
-            Self::Preview => "Preview",
-            Self::Terminal => "Terminal",
-            Self::StatusBar => "Status bar",
-            Self::Behavior => "Behavior",
-            Self::Notifications => "Notifications",
-            Self::Animations => "Animations",
-            Self::Keys => "Keys",
-            Self::ContextMenu => "Right-click",
-            Self::Performance => "Optimization",
-            Self::Advanced => "Advanced",
-        }
-    }
-
-    /// The stable semantic role used for this category's runtime icon.
-    #[must_use]
-    pub const fn icon_role(self) -> &'static str {
-        match self {
-            Self::Appearance => crate::icons::catalog::CATEGORY_APPEARANCE_ROLE,
-            Self::FileView => crate::icons::catalog::CATEGORY_FILE_VIEW_ROLE,
-            Self::Sidebar => crate::icons::catalog::CATEGORY_SIDEBAR_ROLE,
-            Self::Preview => crate::icons::catalog::CATEGORY_PREVIEW_ROLE,
-            Self::Terminal => crate::icons::catalog::TERMINAL_ROLE,
-            Self::StatusBar => crate::icons::catalog::CATEGORY_STATUS_BAR_ROLE,
-            Self::Behavior | Self::Animations => crate::icons::catalog::CATEGORY_BEHAVIOR_ROLE,
-            Self::Notifications => crate::icons::catalog::CATEGORY_NOTIFICATIONS_ROLE,
-            Self::Keys => crate::icons::catalog::CATEGORY_KEYS_ROLE,
-            Self::ContextMenu => crate::icons::catalog::CATEGORY_CONTEXT_MENU_ROLE,
-            Self::Performance => crate::icons::catalog::CATEGORY_OPTIMIZATION_ROLE,
-            Self::Advanced => crate::icons::catalog::CATEGORY_ADVANCED_ROLE,
-        }
-    }
-}
-
 /// The kind of value a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingKind {
@@ -433,6 +367,8 @@ pub enum SettingKind {
     MarkdownStyle,
     /// A named keymap preset.
     KeymapPreset,
+    /// A post-processing effect.
+    PostEffect,
     /// A list of shortcut strings.
     ShortcutList,
     /// Free text.
@@ -1371,6 +1307,9 @@ static BASE_SPECS: &[SettingSpec] = &[
     DEBUG_OVERLAY_CORNER_SPEC,
     LOG_LEVEL_SPEC,
     LOG_CONSOLE_SPEC,
+    fun::FUN_POST_PROCESSING_SPEC,
+    fun::FUN_ANIMATED_EFFECT_SPEC,
+    fun::FUN_INTENSITY_SPEC,
 ];
 
 /// Visit every supported setting in schema order.
@@ -1473,6 +1412,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::Notification(notification_key) => validate_notification(notification_key, value),
         ConfigKey::Animation(animation_key) => animation::validate(animation_key, value),
         ConfigKey::ContextMenu(context_key) => validate_context_menu(context_key, value),
+        ConfigKey::Fun(fun_key) => fun::validate(fun_key, value),
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
@@ -1925,6 +1865,8 @@ pub enum SettingValue {
     Integer(i64),
     /// A validated keymap preset.
     KeymapPreset(KeymapPreset),
+    /// A validated post-processing effect.
+    PostEffect(crate::config::PostEffect),
     /// A validated list of shortcut strings.
     ShortcutList(Vec<String>),
     /// Free text for the shell override.
@@ -1961,7 +1903,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 311);
+        assert_eq!(rows.len(), 314);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2001,7 +1943,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // eight aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 194);
+        assert_eq!(rows.len(), 197);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2125,8 +2067,9 @@ mod tests {
         assert!(rows[94..103].iter().all(|row| row.category == SettingsCategory::ContextMenu));
         assert!(rows[103..110].iter().all(|row| row.category == SettingsCategory::Performance));
         assert!(rows[110..114].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert_eq!(rows[114..].len(), 80, "the directory-bar aliases are hidden");
-        assert!(rows[114..].iter().all(|row| row.category == SettingsCategory::Animations));
+        assert!(rows[114..117].iter().all(|row| row.category == SettingsCategory::Fun));
+        assert_eq!(rows[117..].len(), 80, "the directory-bar aliases are hidden");
+        assert!(rows[117..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,

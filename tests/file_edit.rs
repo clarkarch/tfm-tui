@@ -51,6 +51,7 @@ impl Tree {
                 notifications: tfm::config::NotificationSettings::default(),
                 animations: tfm::config::AnimationSettings::default(),
                 context_menu: tfm::config::ContextMenuSettings::default(),
+                fun: tfm::config::FunSettings::default(),
             },
             location: ConfigLocation { path: self.1.join("config.toml"), origin: ConfigOrigin::Default },
             warnings: Vec::new(),

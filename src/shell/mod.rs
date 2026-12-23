@@ -243,6 +243,7 @@ fn install_from_loaded(loaded: &LoadedConfig, startup_warnings: Vec<String>) -> 
         context_menu: loaded.config.context_menu.clone(),
         keys: loaded.config.keys.clone(),
         animations: loaded.config.animations,
+        fun: loaded.config.fun,
         startup_warnings,
         config_location: Some(loaded.location.clone()),
         ..runtime::ShellInstall::default()

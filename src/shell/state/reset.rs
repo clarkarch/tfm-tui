@@ -76,6 +76,8 @@ impl ShellState {
         self.smooth_scroll_ms = behavior.smooth_scroll_ms();
         self.notifications = notifications;
         self.animations = crate::config::AnimationSettings::default();
+        let fun_changes: Vec<ConfigChange> = self.fun.diff(&defaults.fun).map(ConfigChange::Fun).collect();
+        self.fun = defaults.fun;
         self.thumbnails = defaults.performance.thumbnails();
         self.thumbnail_file_cap = defaults.performance.thumbnail_file_cap();
         self.thumbnail_cache = defaults.performance.thumbnail_cache();
@@ -87,7 +89,7 @@ impl ShellState {
         if let Some(capture) = self.capture_mut() {
             *capture = crate::keys::capture::CaptureState::Idle;
         }
-        vec![
+        let mut changes = vec![
             ConfigChange::UiStyle(ui.style()),
             ConfigChange::TransparentBg(ui.transparent_bg()),
             ConfigChange::ScrimStyle(ui.scrim().style()),
@@ -188,7 +190,9 @@ impl ShellState {
             ConfigChange::ArchiveIndexCache(self.archive_index_cache),
             ConfigChange::ContextMenuDocument(self.context_menu.clone()),
             ConfigChange::KeymapPreset(defaults.keys.preset()),
-        ]
+        ];
+        changes.extend(fun_changes);
+        changes
     }
 }
 
@@ -216,6 +220,7 @@ mod tests {
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
             crate::config::AnimationSettings::default(),
+            crate::config::FunSettings::default(),
         )
     }
 
@@ -225,6 +230,9 @@ mod tests {
         let _ = state.apply_config_change(ConfigChange::WheelStep(9));
         let _ = state.apply_config_change(ConfigChange::IconStyle(crate::icons::IconStyle::Outline));
         let _ = state.apply_config_change(ConfigChange::TerminalHeight(4));
+        let _ = state.apply_config_change(ConfigChange::Fun(crate::config::FunChange::PostProcessing(
+            crate::config::PostEffect::Sepia,
+        )));
 
         let changes = state.reset_to_defaults();
         let fresh = constructed();
@@ -237,7 +245,13 @@ mod tests {
         assert_eq!(state.notifications(), fresh.notifications());
         assert_eq!(state.thumbnails(), fresh.thumbnails());
         assert_eq!(state.thumbnail_file_cap(), fresh.thumbnail_file_cap());
+        assert_eq!(state.fun(), fresh.fun());
         assert!(changes.contains(&ConfigChange::WheelStep(fresh.wheel_step())));
         assert!(changes.contains(&ConfigChange::IconStyle(fresh.icons().style())));
+        assert!(
+            changes.contains(&ConfigChange::Fun(crate::config::FunChange::PostProcessing(
+                crate::config::PostEffect::None
+            )))
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! its key and TOML value mapping, so a new setting adds one variant and its
 //! two matches here.
 
+use crate::config::FunChange;
 use crate::config::schema::ConfigKey;
 use crate::config::ui::{TransparentBg, UiStyle};
 use crate::icons::{IconMode, IconStyle};
@@ -218,6 +219,8 @@ pub enum ConfigChange {
     ContextMenuDocument(crate::config::context_menu::ContextMenuSettings),
     /// Change one animation field of one surface.
     Animation(crate::config::AnimationKey, crate::config::AnimationValue),
+    /// Change one post-processing field.
+    Fun(FunChange),
 }
 
 impl ConfigChange {
@@ -343,6 +346,7 @@ impl ConfigChange {
             }
             Self::ContextMenuDocument(_) => ConfigKey::ContextMenu(crate::config::schema::ContextMenuKey::Enabled),
             Self::Animation(key, _) => ConfigKey::Animation(*key),
+            Self::Fun(change) => ConfigKey::Fun(change.key()),
         }
     }
 
@@ -439,6 +443,7 @@ impl ConfigChange {
             | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
             | Self::Animation(..)
+            | Self::Fun(_)
             | Self::TerminalEnabled(_)
             | Self::TerminalHeight(_)
             | Self::TerminalInsideFileView(_)
@@ -470,6 +475,7 @@ impl ConfigChange {
             }
             Self::ContextMenuDocument(document) => Value::Table(document.to_toml()),
             Self::Animation(_, value) => animation_value(*value),
+            Self::Fun(change) => fun_value(*change),
             Self::PreviewEnabled(enabled)
             | Self::PreviewLineNumbers(enabled)
             | Self::PreviewInfoDetails(enabled)
@@ -569,6 +575,15 @@ fn animation_value(value: crate::config::AnimationValue) -> Value {
         AnimationValue::Slide(travel) | AnimationValue::Ms(travel) => Value::Integer(i64::from(travel)),
         AnimationValue::SlideDir(direction) => Value::String(direction.as_str().to_owned()),
         AnimationValue::Ease(ease) => Value::String(ease.as_str().to_owned()),
+    }
+}
+
+/// The TOML value for one post-processing change.
+fn fun_value(change: FunChange) -> Value {
+    match change {
+        FunChange::PostProcessing(effect) => Value::String(effect.as_str().to_owned()),
+        FunChange::AnimatedEffect(enabled) => Value::Boolean(enabled),
+        FunChange::Intensity(intensity) => Value::Integer(i64::from(intensity)),
     }
 }
 

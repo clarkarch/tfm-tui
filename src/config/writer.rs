@@ -489,7 +489,7 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             appearance.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         "sidebar" | "file-view" | "behavior" | "preview" | "terminal" | "status-bar" | "advanced" | "performance"
-        | "notifications" | "keys" => {
+        | "notifications" | "keys" | "fun" => {
             let section = table.entry(spec.section).or_insert_with(|| Value::Table(Table::new()));
             let Some(section) = section.as_table_mut() else {
                 return Err(ConfigSaveError::InvalidSection {
@@ -772,6 +772,31 @@ mod tests {
         assert!(contents.contains("# Show frame statistics. Redraws once a second while idle."));
         assert!(contents.contains("# Choose where the panel sits."));
         assert!(contents.contains("# Write diagnostics to tfm.log: off, error, warn, info, or debug."));
+    }
+
+    #[test]
+    fn fun_settings_save_under_the_fun_section() {
+        use crate::config::{FunChange, PostEffect};
+
+        let directory = TestDirectory::new("fun");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[fun]\nnotAKey = true\n[advanced]\ndebug-overlay = true\n")
+            .expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::Fun(FunChange::PostProcessing(PostEffect::Sepia))).expect("the effect saves");
+        writer.save(&ConfigChange::Fun(FunChange::AnimatedEffect(true))).expect("the mode saves");
+        writer.save(&ConfigChange::Fun(FunChange::Intensity(70))).expect("the intensity saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["fun"]["post-processing"].as_str(), Some("sepia"), "an earlier Fun key survives");
+        assert_eq!(table["fun"]["animated-effect"].as_bool(), Some(true));
+        assert_eq!(table["fun"]["intensity"].as_integer(), Some(70));
+        assert_eq!(table["fun"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["advanced"]["debug-overlay"].as_bool(), Some(true), "other sections survive");
+        assert!(contents.contains("# Post-processing settings."));
+        assert!(contents.contains("# Pick a post-processing effect, or none."));
     }
 
     #[test]

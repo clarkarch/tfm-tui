@@ -723,6 +723,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
+                fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         )));

@@ -383,6 +383,10 @@ impl ShellRuntime {
                     self.sync_dialog(cx.app());
                 }
             }
+            ConfigChange::Fun(_) => {
+                super::effects::post::sync(self, cx.app());
+                self.sync_menu();
+            }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
         }
 

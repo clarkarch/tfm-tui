@@ -616,6 +616,9 @@ pub(crate) struct ShellState {
     /// The one live animation snapshot. `ShellState::transition` is its only
     /// mutator (`AnimationsChanged`, or a Settings edit via `apply_config_change`).
     animations: crate::config::AnimationSettings,
+    /// The live post-processing settings. `apply_config_change` is its only
+    /// mutator.
+    fun: crate::config::FunSettings,
 }
 
 impl ShellState {
@@ -1276,6 +1279,7 @@ mod tests {
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
             crate::config::AnimationSettings::default(),
+            crate::config::FunSettings::default(),
         )
     }
 

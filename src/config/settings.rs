@@ -257,6 +257,8 @@ settings_context! {
     icon_cache: crate::thumbs::CacheMode,
     /// The per-surface animation specs.
     animations: crate::config::AnimationSettings,
+    /// The post-processing settings.
+    fun: crate::config::FunSettings,
 }
 
 settings_getters! {
@@ -309,6 +311,7 @@ settings_getters! {
         log_console: bool,
         icons: IconSettings,
         layout: BrowserLayout,
+        fun: crate::config::FunSettings,
     }
 }
 
@@ -412,6 +415,7 @@ impl SettingsModel {
                 Some(rows::animation_adjustment(self, surface, field, direction, context))
             }
             SettingsRowId::Terminal(key) => self.adjust_terminal(key, direction, context),
+            SettingsRowId::Fun(key) => Some(rows::fun_adjustment(self, key, direction, context)),
             SettingsRowId::FileView
             | SettingsRowId::ShowHidden
             | SettingsRowId::Sort
@@ -842,6 +846,7 @@ mod tests {
             context_menu: crate::config::ContextMenuSettings::default(),
             icon_cache: crate::thumbs::CacheMode::Disk,
             animations: crate::config::AnimationSettings::default(),
+            fun: crate::config::FunSettings::default(),
         }
     }
 
@@ -902,7 +907,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 264);
+        assert_eq!(rows.len(), 265);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -1944,6 +1949,84 @@ mod tests {
         assert_eq!(connector.value, "Off");
         let icons = rows.iter().find(|row| row.id == SettingsRowId::PreviewFolderIcons).expect("the row shows");
         assert_eq!(icons.value, "On");
+    }
+    #[test]
+    fn the_fun_category_gates_its_rows_on_a_selected_effect() {
+        use crate::config::schema::{FunKey, SettingsCategory};
+        use crate::config::{FunSettings, PostEffect};
+
+        let none = context(UiStyle::Solid);
+        let rows = model().rows("", &none, Some(SettingsCategory::Fun));
+        assert_eq!(rows.len(), 1, "none shows only the effect row");
+        assert_eq!(rows[0].id, SettingsRowId::Fun(FunKey::PostProcessing));
+
+        let selected = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::new(PostEffect::Scanlines, false, 50),
+            ..inputs()
+        });
+        let rows = model().rows("", &selected, Some(SettingsCategory::Fun));
+        assert_eq!(rows.len(), 3, "an effect opens the mode and intensity rows");
+        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
+        assert_eq!(value(SettingsRowId::Fun(FunKey::PostProcessing)), "Scanlines");
+        assert_eq!(value(SettingsRowId::Fun(FunKey::AnimatedEffect)), "Off");
+        assert_eq!(value(SettingsRowId::Fun(FunKey::Intensity)), "50%");
+    }
+
+    #[test]
+    fn the_fun_rows_cycle_toggle_and_step() {
+        use crate::config::schema::FunKey;
+        use crate::config::{FunChange, FunSettings, PostEffect};
+
+        let context = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::new(PostEffect::Scanlines, false, 50),
+            ..inputs()
+        });
+        let model = model();
+        let changed =
+            |key, direction| model.adjust(SettingsRowId::Fun(key), direction, &context).expect("adjusts").change;
+
+        assert_eq!(
+            changed(FunKey::PostProcessing, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::PostProcessing(PostEffect::Noise))
+        );
+        assert_eq!(
+            changed(FunKey::PostProcessing, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::PostProcessing(PostEffect::Saturation))
+        );
+        assert_eq!(
+            changed(FunKey::AnimatedEffect, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::AnimatedEffect(true))
+        );
+        assert_eq!(changed(FunKey::Intensity, SettingDirection::Next), ConfigChange::Fun(FunChange::Intensity(60)));
+        assert_eq!(changed(FunKey::Intensity, SettingDirection::Previous), ConfigChange::Fun(FunChange::Intensity(40)));
+
+        let first =
+            SettingsContext::new(SettingsInputs { fun: FunSettings::new(PostEffect::None, false, 0), ..inputs() });
+        let last = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::new(PostEffect::RainbowText, false, 100),
+            ..inputs()
+        });
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::PostProcessing), SettingDirection::Previous, &first)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::PostProcessing(PostEffect::RainbowText)),
+            "the effect list wraps backward"
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::PostProcessing), SettingDirection::Next, &last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::PostProcessing(PostEffect::None)),
+            "the effect list wraps forward"
+        );
+        assert_eq!(
+            model.adjust(SettingsRowId::Fun(FunKey::Intensity), SettingDirection::Next, &last).expect("adjusts").change,
+            ConfigChange::Fun(FunChange::Intensity(0)),
+            "the intensity uses the shared bounded step"
+        );
     }
 }
 

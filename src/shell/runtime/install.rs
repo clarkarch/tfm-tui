@@ -47,6 +47,8 @@ pub(crate) struct ShellInstall<'a> {
     pub(crate) keys: KeyConfig,
     /// The validated per-surface animation settings.
     pub(crate) animations: crate::config::AnimationSettings,
+    /// The validated post-processing settings.
+    pub(crate) fun: crate::config::FunSettings,
     /// The startup warnings.
     pub(crate) startup_warnings: Vec<String>,
     /// The config location for atomic saves.
@@ -81,6 +83,7 @@ impl Default for ShellInstall<'_> {
             context_menu: crate::config::ContextMenuSettings::default(),
             keys: KeyConfig::default(),
             animations: crate::config::AnimationSettings::default(),
+            fun: crate::config::FunSettings::default(),
             startup_warnings: Vec::new(),
             config_location: None,
             places: None,
@@ -141,6 +144,7 @@ pub(super) fn install_with_icon_setup(
         context_menu,
         keys,
         animations,
+        fun,
         mut startup_warnings,
         config_location,
         places,
@@ -181,6 +185,7 @@ pub(super) fn install_with_icon_setup(
             root_label,
             devices_probe,
             animations,
+            fun,
             listing_backend: listing_backend
                 .unwrap_or_else(|| Arc::new(SystemListingBackend::new(archive_index_cache_mode))),
         },

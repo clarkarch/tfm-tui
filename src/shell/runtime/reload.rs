@@ -334,6 +334,7 @@ impl ShellRuntime {
 
         let previous_keys = self.config_signature.as_ref().map(|config| &config.keys);
         changes.extend(keymap_changes(self.state.key_config(), previous_keys, &config.keys));
+        changes.extend(self.state.fun().diff(&config.fun).map(ConfigChange::Fun));
 
         if !changes.is_empty() {
             self.push_info(cx.app(), &format!("Updated {}.", crate::text::plural(changes.len(), "setting")));

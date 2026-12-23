@@ -14,7 +14,7 @@
 
 use super::SettingsContext;
 use crate::config::schema::{
-    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, PerformanceKey, PreviewKey, SidebarKey,
+    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, FunKey, PerformanceKey, PreviewKey, SidebarKey,
     StatusBarKey,
 };
 
@@ -41,6 +41,7 @@ pub(super) fn value_text(key: ConfigKey, context: &SettingsContext) -> Option<St
         ConfigKey::Behavior(BehaviorKey::SmoothScrolling) => context.smooth_scrolling().to_string(),
         ConfigKey::ContextMenu(ContextMenuKey::AnimateReorder) => context.context_menu().animate_reorder().to_string(),
         ConfigKey::Preview(PreviewKey::Info) => context.preview_info().as_str().to_owned(),
+        ConfigKey::Fun(FunKey::PostProcessing) => context.fun().effect().as_str().to_owned(),
         _ => return None,
     })
 }

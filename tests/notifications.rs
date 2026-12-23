@@ -74,6 +74,7 @@ fn loaded(notifications: NotificationSettings) -> tfm::config::LoadedConfig {
             performance: PerformanceSettings::default(),
             notifications,
             animations: tfm::config::AnimationSettings::default(),
+            fun: tfm::config::FunSettings::default(),
             context_menu: tfm::config::ContextMenuSettings::default(),
         },
         location: tfm::config::ConfigLocation {

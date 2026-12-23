@@ -41,6 +41,7 @@ settings_getters! {
         preview_info: crate::config::preview::InfoMode,
         preview_info_details: bool,
         preview_divider: bool,
+        fun: crate::config::FunSettings,
         preview_entry_style: crate::config::preview::EntryStyle,
         preview_folder_summary: bool,
         preview_tree_style: crate::config::preview::TreeStyle,
@@ -207,6 +208,7 @@ impl ShellState {
             context_menu: self.context_menu.clone(),
             icon_cache: self.icon_cache,
             animations: self.animations,
+            fun: self.fun,
         })
         .with_archive_index_cache(self.archive_index_cache)
         .with_scrim(self.scrim)
@@ -396,6 +398,7 @@ impl ShellState {
                 self.context_menu = document.clone();
             }
             ConfigChange::Animation(key, value) => self.animations.set(key.surface(), *value),
+            ConfigChange::Fun(change) => self.fun.apply(*change),
             ConfigChange::KeymapPreset(preset) => {
                 self.key_config = crate::keys::config::KeyConfig::new(*preset, self.key_config.overrides().to_vec());
             }
@@ -514,6 +517,7 @@ mod tests {
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
             crate::config::AnimationSettings::default(),
+            crate::config::FunSettings::default(),
         )
     }
 

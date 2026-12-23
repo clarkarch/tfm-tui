@@ -281,6 +281,12 @@ debug-overlay-corner = "top-right"         # Choose where the panel sits.
 log-level = "off"                          # Write diagnostics to tfm.log: off, error, warn, info, or debug.
 log-console = false                        # Show the log console.
 
+[fun]
+# Post-processing effect settings.
+post-processing = "none"                   # Pick a post-processing effect, or none.
+animated-effect = false                    # Keep the effect moving; still effects get a traveling highlight.
+intensity = 50                             # Strength in percent, 50 is the reference look; ASCII art ignores it.
+
 [animations.files]
 # Entrance and exit settings for the files surface.
 enabled = false                            # Animate this surface's items.

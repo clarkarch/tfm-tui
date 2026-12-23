@@ -153,6 +153,7 @@ mod tests {
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
             crate::config::AnimationSettings::default(),
+            crate::config::FunSettings::default(),
         )
     }
 

@@ -13,20 +13,22 @@ use crate::keys::presets::KeymapPreset;
 use crate::sys;
 use crate::theme::{ResolvedMode, ThemeMode, ThemeName, ThemeOverrides, ThemeSettings};
 use rustix::io::Errno;
-use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::str::Utf8Error;
+use std::path::Path;
 use toml::Value;
 
 mod animation;
 mod behavior;
 mod browser;
+mod error;
+mod fun;
 mod notification;
 mod sidebar;
 
 use behavior::BehaviorLoading;
 use notification::NotificationLoading;
+
+pub use error::ConfigError;
 
 /// One immutable config snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub struct Config {
     pub animations: super::animation::AnimationSettings,
     /// The validated right-click menu document.
     pub context_menu: super::context_menu::ContextMenuSettings,
+    /// The validated post-processing settings.
+    pub fun: super::fun::FunSettings,
 }
 
 /// The loaded config, its source, and any non-fatal warnings.
@@ -72,89 +76,6 @@ pub struct LoadedConfig {
     pub location: ConfigLocation,
     /// The complete warning list in deterministic path order.
     pub warnings: Vec<ConfigWarning>,
-}
-
-/// Explain why tfm could not load a config file.
-#[derive(Debug)]
-pub enum ConfigError {
-    /// The config path could not be resolved.
-    Resolve(super::path::ConfigPathError),
-    /// A config file selected by the user does not exist.
-    Missing {
-        /// The missing path.
-        path: PathBuf,
-        /// The source that selected the path.
-        origin: ConfigOrigin,
-    },
-    /// The config path exists but is not a regular file.
-    NotRegularFile {
-        /// The selected path.
-        path: PathBuf,
-    },
-    /// The config file could not be read.
-    Read {
-        /// The selected path.
-        path: PathBuf,
-        /// The filesystem error.
-        source: io::Error,
-    },
-    /// The config file is not valid UTF-8.
-    Utf8 {
-        /// The selected path.
-        path: PathBuf,
-        /// The UTF-8 error.
-        source: Utf8Error,
-    },
-    /// The config file is larger than the read cap.
-    TooLarge {
-        /// The selected path.
-        path: PathBuf,
-        /// The byte cap that stopped the read.
-        cap: usize,
-    },
-    /// The config file is not valid TOML.
-    Parse {
-        /// The selected path.
-        path: PathBuf,
-        /// The TOML parser error.
-        source: toml::de::Error,
-    },
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Resolve(error) => write!(formatter, "couldn't find the settings file: {error}"),
-            Self::Missing { path, .. } => {
-                write!(formatter, "couldn't load settings from {}: the file doesn't exist", quoted_path(path))
-            }
-            Self::NotRegularFile { path } => {
-                write!(formatter, "couldn't load settings from {}: it isn't a file", quoted_path(path))
-            }
-            Self::Read { path, source } => {
-                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
-            }
-            Self::Utf8 { path, source } => {
-                write!(formatter, "couldn't read settings {}: invalid UTF-8: {source}", quoted_path(path))
-            }
-            Self::TooLarge { path, cap } => write!(formatter, "couldn't read {}: over {cap} bytes", quoted_path(path)),
-            Self::Parse { path, source } => {
-                write!(formatter, "couldn't read settings from {}: {source}", quoted_path(path))
-            }
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Resolve(error) => Some(error),
-            Self::Missing { .. } | Self::NotRegularFile { .. } | Self::TooLarge { .. } => None,
-            Self::Read { source, .. } => Some(source),
-            Self::Utf8 { source, .. } => Some(source),
-            Self::Parse { source, .. } => Some(source),
-        }
-    }
 }
 
 /// Load the config selected by the current process environment.
@@ -293,6 +214,7 @@ struct EntryBuckets {
     animations: Vec<(ConfigKey, String, Value)>,
     keys: Vec<(ConfigKey, String, Value)>,
     context_menu: Vec<(ConfigKey, String, Value)>,
+    fun: Vec<(ConfigKey, String, Value)>,
     context_document: Option<super::context_menu::ContextMenuSettings>,
 }
 
@@ -317,6 +239,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::Notification(_) => &mut buckets.notifications,
         ConfigKey::Animation(_) => &mut buckets.animations,
         ConfigKey::ContextMenu(_) => &mut buckets.context_menu,
+        ConfigKey::Fun(_) => &mut buckets.fun,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
     }
 }
@@ -368,6 +291,7 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                 | "notifications"
                 | "keys"
                 | "context-menu"
+                | "fun"
         );
     if !legacy_section && !current {
         if value.is_table() {
@@ -478,6 +402,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut notifications = NotificationLoading::default();
     let mut animations = super::animation::AnimationSettings::default();
     let mut context_menu = ContextMenuLoading::default();
+    let mut fun_loading = fun::FunLoading::default();
     let mut key_preset = None;
     let mut key_overrides = Vec::new();
     let mut warnings = Vec::new();
@@ -512,6 +437,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     apply_performance(&buckets.performance, &mut performance, &mut warnings);
     notification::apply(&buckets.notifications, &mut notifications, &mut warnings);
     animation::apply(&buckets.animations, &mut animations, &mut warnings);
+    fun::apply(&buckets.fun, &mut fun_loading, &mut warnings);
     apply_context_menu(&buckets.context_menu, &mut context_menu, &mut warnings);
     apply_keys(&buckets.keys, &mut key_preset, &mut key_overrides, &mut warnings);
 
@@ -693,6 +619,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 document
             },
             animations,
+            fun: fun_loading.resolve(),
         },
         warnings,
     )
@@ -1394,6 +1321,26 @@ mod tests {
             "the invalid duration falls back to the default"
         );
         assert_eq!(loaded.warnings.len(), 3);
+    }
+
+    #[test]
+    fn fun_settings_load_and_each_invalid_value_falls_back() {
+        let path = TestPath::new("fun");
+        let loaded =
+            load_text(&path, "[fun]\npost-processing = \"scanlines\"\nanimated-effect = true\nintensity = 80\n")
+                .expect("the fun settings should load");
+        assert_eq!(loaded.config.fun.effect(), crate::config::PostEffect::Scanlines);
+        assert!(loaded.config.fun.animated());
+        assert_eq!(loaded.config.fun.intensity(), 80);
+        assert!(loaded.warnings.is_empty(), "every Fun key is first-class");
+
+        let path = TestPath::new("fun-invalid");
+        let loaded = load_text(&path, "[fun]\npost-processing = \"nope\"\nanimated-effect = true\nintensity = 200\n")
+            .expect("an invalid fun value falls back");
+        assert_eq!(loaded.config.fun.effect(), crate::config::PostEffect::None);
+        assert!(loaded.config.fun.animated(), "the valid key in the same section still loads");
+        assert_eq!(loaded.config.fun.intensity(), crate::config::FUN_INTENSITY_DEFAULT);
+        assert_eq!(loaded.warnings.len(), 2);
     }
 
     #[test]

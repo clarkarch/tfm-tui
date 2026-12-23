@@ -7,9 +7,10 @@ use super::{
 };
 use crate::config::animation::{AnimationField, AnimationSpec, AnimationSurface, AnimationValue, Ease, SlideDir};
 use crate::config::schema::{
-    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec,
+    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, FunKey, NotificationKey, PreviewKey, SettingSpec,
     SidebarKey, StatusBarKey, TerminalKey,
 };
+use crate::config::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, PostEffect};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 
@@ -150,6 +151,7 @@ impl SettingsModel {
                 ContextMenuKey::AnimateReorder => SettingsRowId::ContextAnimateReorder,
                 ContextMenuKey::ReorderMs => SettingsRowId::ContextReorderMs,
             },
+            ConfigKey::Fun(fun_key) => SettingsRowId::Fun(fun_key),
         };
         let value = self.row_value(id, context);
         // No divider or header row kind exists in the Settings view, so an
@@ -315,6 +317,9 @@ impl SettingsModel {
                 KeymapPreset::Tfm => "Tfm".to_owned(),
                 KeymapPreset::Yazi => "Yazi".to_owned(),
             },
+            SettingsRowId::Fun(FunKey::PostProcessing) => context.fun().effect().label().to_owned(),
+            SettingsRowId::Fun(FunKey::AnimatedEffect) => on_off(context.fun().animated()),
+            SettingsRowId::Fun(FunKey::Intensity) => format!("{}%", context.fun().intensity()),
         }
     }
 }
@@ -383,6 +388,32 @@ fn adjust_animation(spec: AnimationSpec, field: AnimationField, direction: Setti
             )
         }
     }
+}
+
+/// Build the validated adjustment for one post-processing row.
+///
+/// The effect cycles through every choice and wraps. Intensity steps by ten
+/// and wraps at both ends, like every other bounded size row.
+pub(super) fn fun_adjustment(
+    model: &SettingsModel,
+    key: FunKey,
+    direction: SettingDirection,
+    context: &SettingsContext,
+) -> SettingsAdjustment {
+    let settings = context.fun();
+    let change = match key {
+        FunKey::PostProcessing => {
+            let current = PostEffect::ALL.iter().position(|effect| *effect == settings.effect()).unwrap_or(0);
+            let index = next_index(current, PostEffect::ALL.len(), direction).unwrap_or(0);
+            FunChange::PostProcessing(PostEffect::ALL.get(index).copied().unwrap_or_default())
+        }
+        FunKey::AnimatedEffect => FunChange::AnimatedEffect(!settings.animated()),
+        FunKey::Intensity => {
+            let stepped = step_size(u16::from(settings.intensity()), FUN_INTENSITY_RANGE, 10, direction);
+            FunChange::Intensity(u8::try_from(stepped).unwrap_or(FUN_INTENSITY_DEFAULT))
+        }
+    };
+    SettingsAdjustment { settings: model.settings.clone(), change: crate::config::writer::ConfigChange::Fun(change) }
 }
 
 /// A stable identity for a visible Settings row.
@@ -602,6 +633,8 @@ pub(crate) enum SettingsRowId {
     ContextReorderMs,
     /// One animation field of one surface.
     Animation(AnimationSurface, AnimationField),
+    /// One post-processing field.
+    Fun(FunKey),
     /// The purpose-built reset-to-defaults row.
     ResetDefaults,
     /// The one-shot cache clear row.

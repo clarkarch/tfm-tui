@@ -1,8 +1,8 @@
 {
   "default": 600,
   "files": {
-    "src/config/loader.rs": 1078,
-    "src/config/schema/mod.rs": 1606,
+    "src/config/loader.rs": 1019,
+    "src/config/schema/mod.rs": 1563,
     "src/config/settings.rs": 644,
     "src/notify/model.rs": 631,
     "src/ops/mod.rs": 711,

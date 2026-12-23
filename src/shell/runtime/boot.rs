@@ -41,6 +41,7 @@ impl ShellRuntime {
             root_label,
             devices_probe,
             animations,
+            fun,
             listing_backend,
         } = startup;
         // Extra preview grammars register lazily; each query compiles the first
@@ -62,6 +63,7 @@ impl ShellRuntime {
             notifications,
             context_menu,
             animations,
+            fun,
         );
         let palette = app.palette();
         let terminal = theme_adapter::terminal_input(palette.as_ref(), app.theme_mode());
@@ -182,6 +184,7 @@ impl ShellRuntime {
         // The boot path calls `reload_bindings` below, which records the
         // registration diagnostics, so the initial list is discarded here.
         let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
+        let post = effects::post::PostProcessing::new(app, state.fun());
         let mut runtime = Self {
             state,
             view,
@@ -271,6 +274,7 @@ impl ShellRuntime {
             props_jobs: None,
             props_followup: None,
             shut_down: false,
+            post,
         };
         runtime.state.set_binding_errors(Vec::new());
         runtime.publish_focus(initial_focus);

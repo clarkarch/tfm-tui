@@ -376,4 +376,16 @@ impl ValidationError {
     pub(super) fn shortcut_list() -> Self {
         Self { expected: "an array of shortcut strings", fallback: "the preset shortcut" }
     }
+
+    pub(super) fn fun_post_processing() -> Self {
+        Self { expected: "one of the post-processing effect names, or none", fallback: "'none'" }
+    }
+
+    pub(super) fn fun_animated_effect() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
+    pub(super) fn fun_intensity() -> Self {
+        Self { expected: "an integer from 0 to 100", fallback: "50" }
+    }
 }

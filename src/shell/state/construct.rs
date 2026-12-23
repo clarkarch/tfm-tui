@@ -29,6 +29,7 @@ impl ShellState {
         notifications: crate::config::NotificationSettings,
         context_menu: crate::config::ContextMenuSettings,
         animations: crate::config::AnimationSettings,
+        fun: crate::config::FunSettings,
     ) -> Self {
         Self {
             mode: ShellMode::Workspace { focus: WorkspaceRegion::Files, terminal: TerminalDrawer::Closed },
@@ -90,6 +91,7 @@ impl ShellState {
             context_page: None,
             next_overlay_token: 0,
             animations,
+            fun,
         }
     }
 }
@@ -121,6 +123,7 @@ mod tests {
             crate::config::NotificationSettings::default(),
             crate::config::ContextMenuSettings::default(),
             animations,
+            crate::config::FunSettings::default(),
         );
         // The first sync inside ShellRuntime::new reads this snapshot, so a
         // loaded top-bar or status-bar spec enters on the very first paint.
