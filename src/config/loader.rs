@@ -626,7 +626,6 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 performance.thumbnail_cache.unwrap_or(crate::config::THUMBNAIL_CACHE_DEFAULT),
                 performance.icon_cache.unwrap_or(crate::config::ICON_CACHE_DEFAULT),
                 performance.archive_index_cache.unwrap_or(crate::config::ARCHIVE_INDEX_CACHE_DEFAULT),
-                performance.animation_max_items.unwrap_or(crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT),
             ),
             keys: crate::keys::config::KeyConfig::new(preset, key_overrides),
             notifications: super::notification::NotificationSettings::new(
@@ -757,7 +756,6 @@ struct PerformanceLoading {
     thumbnail_cache: Option<crate::thumbs::CacheMode>,
     icon_cache: Option<crate::thumbs::CacheMode>,
     archive_index_cache: Option<crate::thumbs::CacheMode>,
-    animation_max_items: Option<u32>,
 }
 
 /// The context-menu behavior still being loaded from `[context-menu]`.
@@ -1079,20 +1077,13 @@ fn apply_performance(
                 ConfigKey::Performance(PerformanceKey::ThumbnailCache) => performance.thumbnail_cache = Some(mode),
                 _ => {}
             },
-            Ok(SettingValue::Integer(number)) => match config_key {
-                ConfigKey::Performance(PerformanceKey::ThumbnailFileCap) => {
-                    if let Ok(value) = u16::try_from(number) {
-                        performance.thumbnail_file_cap =
-                            Some(super::performance::PerformanceSettings::clamp_cap(value));
-                    }
+            Ok(SettingValue::Integer(number)) => {
+                if matches!(config_key, ConfigKey::Performance(PerformanceKey::ThumbnailFileCap))
+                    && let Ok(value) = u16::try_from(number)
+                {
+                    performance.thumbnail_file_cap = Some(super::performance::PerformanceSettings::clamp_cap(value));
                 }
-                ConfigKey::Performance(PerformanceKey::AnimationMaxItems) => {
-                    if let Ok(value) = u32::try_from(number) {
-                        performance.animation_max_items = Some(value);
-                    }
-                }
-                _ => {}
-            },
+            }
             Ok(_) => {}
             Err(error) => {
                 warnings.push(ConfigWarning::InvalidValue {
@@ -1122,9 +1113,6 @@ fn apply_performance(
                     }
                     ConfigKey::Performance(PerformanceKey::ArchiveIndexCache) => {
                         performance.archive_index_cache = Some(crate::config::ARCHIVE_INDEX_CACHE_DEFAULT);
-                    }
-                    ConfigKey::Performance(PerformanceKey::AnimationMaxItems) => {
-                        performance.animation_max_items = Some(crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT);
                     }
                     _ => {}
                 }

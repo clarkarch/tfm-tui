@@ -55,8 +55,6 @@ use std::time::Instant;
 pub(crate) struct SurfaceEntrance<I> {
     entrance: Entrance<I>,
     spec: AnimationSpec,
-    /// The one global item ceiling.
-    max_items: u32,
     started: Option<Instant>,
     entering: Vec<(I, View)>,
     leaving: Vec<(I, View)>,
@@ -69,7 +67,6 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         Self {
             entrance: Entrance::new(),
             spec: AnimationSpec::for_surface(surface),
-            max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
             started: None,
             entering: Vec::new(),
             leaving: Vec::new(),
@@ -85,7 +82,7 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
         self.ticker = None;
         self.hide_leaving();
         // Above the item ceiling the surface skips the animation entirely.
-        if !self.spec.runs_for(entering.len().max(leaving.len()), self.max_items) {
+        if !self.spec.enabled() {
             self.entrance.cancel();
             self.entering.clear();
             self.leaving.clear();
@@ -219,11 +216,6 @@ impl<I: Clone + PartialEq> SurfaceEntrance<I> {
     /// Replace the spec from the live config.
     pub(crate) fn set_spec(&mut self, spec: AnimationSpec) {
         self.spec = spec;
-    }
-
-    /// Replace the global item ceiling from the live config.
-    pub(crate) fn set_max_items(&mut self, max_items: u32) {
-        self.max_items = max_items;
     }
 
     /// Whether a ticker is armed, for tests.

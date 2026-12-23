@@ -200,8 +200,6 @@ pub enum ConfigChange {
     IconCache(crate::thumbs::CacheMode),
     /// Change the archive index cache mode.
     ArchiveIndexCache(crate::thumbs::CacheMode),
-    /// Change the shared animation item ceiling.
-    AnimationMaxItems(u32),
     /// Change the toast duration.
     NotificationDurationMs(u16),
     /// Change which plain-toast levels are shown.
@@ -328,9 +326,6 @@ impl ConfigChange {
             Self::ArchiveIndexCache(_) => {
                 ConfigKey::Performance(crate::config::schema::PerformanceKey::ArchiveIndexCache)
             }
-            Self::AnimationMaxItems(_) => {
-                ConfigKey::Performance(crate::config::schema::PerformanceKey::AnimationMaxItems)
-            }
             Self::NotificationDurationMs(_) => {
                 ConfigKey::Notification(crate::config::schema::NotificationKey::DurationMs)
             }
@@ -440,7 +435,6 @@ impl ConfigChange {
             | Self::ThumbnailCache(_)
             | Self::IconCache(_)
             | Self::ArchiveIndexCache(_)
-            | Self::AnimationMaxItems(_)
             | Self::NotificationDurationMs(_)
             | Self::NotificationShowIcons(_)
             | Self::NotificationAnimation(_)
@@ -540,7 +534,6 @@ impl ConfigChange {
             Self::WheelStep(step) | Self::ThumbnailFileCap(step) | Self::SmoothScrollMs(step) => {
                 Value::Integer(i64::from(*step))
             }
-            Self::AnimationMaxItems(count) => Value::Integer(i64::from(*count)),
             Self::ScrimStrength(step) => Value::Integer(i64::from(*step)),
             Self::NotificationDurationMs(step) => Value::Integer(i64::from(*step)),
             Self::StatusBarAlign(_)

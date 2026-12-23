@@ -66,8 +66,6 @@ pub(crate) struct OverlayEntrance {
     scrim: Option<View>,
     ticker: Option<AnimationTick>,
     spec: AnimationSpec,
-    /// The one global item ceiling.
-    max_items: u32,
     settle_event: fn(u64) -> ShellEvent,
     app: App,
     proxy: AppProxy,
@@ -85,7 +83,6 @@ impl OverlayEntrance {
             scrim: None,
             ticker: None,
             spec,
-            max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
             settle_event,
             app: app.clone(),
             proxy: proxy.clone(),
@@ -95,11 +92,6 @@ impl OverlayEntrance {
     /// Adopt the live spec for this surface.
     pub(crate) fn set_spec(&mut self, spec: AnimationSpec) {
         self.spec = spec;
-    }
-
-    /// Adopt the global item ceiling.
-    pub(crate) fn set_max_items(&mut self, max_items: u32) {
-        self.max_items = max_items;
     }
 
     /// Start an entrance for a replaced document. Returns whether to arm.
@@ -138,7 +130,7 @@ impl OverlayEntrance {
     /// Start the one-item span with stagger 0. Returns whether it runs.
     fn start(&mut self, entering: bool) -> bool {
         let spec = self.spec.with_stagger(0);
-        if !spec.runs_for(1, self.max_items) {
+        if !spec.enabled() {
             self.entrance.cancel();
             return false;
         }
@@ -216,7 +208,6 @@ pub(crate) fn drive(
     app: &App,
     proxy: &AppProxy,
     spec: AnimationSpec,
-    max_items: u32,
     settle: fn(u64) -> ShellEvent,
     phase: crate::shell::state::OverlayPhase,
     document: String,
@@ -224,7 +215,6 @@ pub(crate) fn drive(
 ) {
     let shared = slot.get_or_insert_with(|| Rc::new(RefCell::new(OverlayEntrance::new(app, proxy, spec, settle))));
     shared.borrow_mut().set_spec(spec);
-    shared.borrow_mut().set_max_items(max_items);
     let arm = {
         let mut animation = shared.borrow_mut();
         match phase {

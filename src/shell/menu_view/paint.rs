@@ -21,7 +21,6 @@ impl MenuView {
             &self.app,
             &self.proxy,
             paint.animation,
-            paint.max_items,
             |token| ShellEvent::MenuExitSettled { token },
             paint.phase,
             document,

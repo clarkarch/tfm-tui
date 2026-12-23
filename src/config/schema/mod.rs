@@ -39,8 +39,8 @@ pub use error::ValidationError;
 pub(crate) use legacy::legacy_key;
 pub use performance::PerformanceKey;
 use performance::{
-    ANIMATION_MAX_ITEMS_SPEC, ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC,
-    THUMBNAIL_FILE_CAP_SPEC, THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
+    ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,
+    THUMBNAILS_SPEC, WINDOWED_RENDERING_SPEC, validate_performance,
 };
 pub use preview::PreviewKey;
 pub use sidebar::SidebarKey;
@@ -1361,7 +1361,6 @@ static BASE_SPECS: &[SettingSpec] = &[
     CONTEXT_ANIMATE_REORDER_SPEC,
     CONTEXT_REORDER_MS_SPEC,
     WINDOWED_RENDERING_SPEC,
-    ANIMATION_MAX_ITEMS_SPEC,
     STREAMED_LOADING_SPEC,
     THUMBNAILS_SPEC,
     THUMBNAIL_FILE_CAP_SPEC,
@@ -1962,7 +1961,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 312);
+        assert_eq!(rows.len(), 311);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -2002,7 +2001,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // eight aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 195);
+        assert_eq!(rows.len(), 194);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2106,15 +2105,14 @@ mod tests {
         assert_eq!(rows[101].label, "Animate reordering");
         assert_eq!(rows[102].label, "Reorder length");
         assert_eq!(rows[103].label, "Windowed rendering");
-        assert_eq!(rows[104].label, "Animation max items");
-        assert_eq!(rows[105].label, "Streamed loading");
-        assert_eq!(rows[106].label, "Thumbnails");
-        assert_eq!(rows[107].label, "Thumbnail file cap");
-        assert_eq!(rows[108].label, "Thumbnail cache");
-        assert_eq!(rows[109].label, "Icon cache");
-        assert_eq!(rows[110].label, "Archive index cache");
-        assert_eq!(rows[111].label, "Debug overlay");
-        assert_eq!(rows[112].label, "Corner");
+        assert_eq!(rows[104].label, "Streamed loading");
+        assert_eq!(rows[105].label, "Thumbnails");
+        assert_eq!(rows[106].label, "Thumbnail file cap");
+        assert_eq!(rows[107].label, "Thumbnail cache");
+        assert_eq!(rows[108].label, "Icon cache");
+        assert_eq!(rows[109].label, "Archive index cache");
+        assert_eq!(rows[110].label, "Debug overlay");
+        assert_eq!(rows[111].label, "Corner");
         assert!(rows[..8].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[8..29].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[29..41].iter().all(|row| row.category == SettingsCategory::Sidebar));
@@ -2125,14 +2123,14 @@ mod tests {
         assert!(rows[86..93].iter().all(|row| row.category == SettingsCategory::Notifications));
         assert_eq!(rows[93].category, SettingsCategory::Keys);
         assert!(rows[94..103].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[103..111].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[111..115].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert_eq!(rows[115..].len(), 80, "the directory-bar aliases are hidden");
-        assert!(rows[115..].iter().all(|row| row.category == SettingsCategory::Animations));
+        assert!(rows[103..110].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[110..114].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert_eq!(rows[114..].len(), 80, "the directory-bar aliases are hidden");
+        assert!(rows[114..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
-            8,
-            "the performance category carries windowing, the animation ceiling, streaming, three thumbnail keys, the icon cache, and the archive index cache"
+            7,
+            "the performance category carries windowing, streaming, three thumbnail keys, the icon cache, and the archive index cache"
         );
         assert_eq!(rows[0].help, "Pick a theme, or System to match your terminal.");
         assert_eq!(rows[1].help, "Choose dark or light, or let the terminal decide.");
@@ -2155,21 +2153,20 @@ mod tests {
         assert_eq!(rows[91].help, "Show a level icon on each toast; off colors the sentence by level.");
         assert_eq!(rows[94].help, "Open the menu on right click.");
         assert_eq!(rows[103].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[104].help, "Above this many items a surface skips its animation; 0 never animates.");
-        assert_eq!(rows[105].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[104].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
             rows[80].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
         assert_eq!(rows[82].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[83].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[106].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[107].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[108].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[109].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[110].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[111].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[112].help, "Choose where the panel sits.");
+        assert_eq!(rows[105].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[106].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[107].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[108].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[109].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[110].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[111].help, "Choose where the panel sits.");
         assert!(rows[82].tradeoff.is_some());
         assert!(rows[83].tradeoff.is_some());
         assert!(rows[86].tradeoff.is_some());
@@ -2187,8 +2184,7 @@ mod tests {
         assert!(rows[108].tradeoff.is_some());
         assert!(rows[109].tradeoff.is_some());
         assert!(rows[110].tradeoff.is_some());
-        assert!(rows[111].tradeoff.is_some());
-        assert!(rows[112].tradeoff.is_none());
+        assert!(rows[111].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[7].tradeoff.is_some());

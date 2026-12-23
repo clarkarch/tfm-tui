@@ -92,12 +92,6 @@ impl ShellState {
         self.animations
     }
 
-    /// The one animation item ceiling. `0` never animates.
-    #[must_use]
-    pub(crate) const fn animation_max_items(&self) -> u32 {
-        self.animation_max_items
-    }
-
     /// One surface's running animation spec.
     #[must_use]
     pub(crate) const fn animation_spec(
@@ -215,7 +209,6 @@ impl ShellState {
             animations: self.animations,
         })
         .with_archive_index_cache(self.archive_index_cache)
-        .with_animation_max_items(self.animation_max_items)
         .with_scrim(self.scrim)
         .with_tab_bar(self.tab_bar)
         .with_dual_pane(self.dual_pane)
@@ -316,7 +309,6 @@ impl ShellState {
             | ConfigChange::StatusBarTransientMs(_)
             | ConfigChange::StatusBarTransientNavigation(_) => self.status_bar = self.status_bar.apply(&change),
             ConfigChange::WindowedRendering(enabled) => self.windowed_rendering = *enabled,
-            ConfigChange::AnimationMaxItems(count) => self.animation_max_items = *count,
             ConfigChange::StreamedLoading(enabled) => self.streamed_loading = *enabled,
             ConfigChange::SmoothScrolling(enabled) => self.smooth_scrolling = *enabled,
             ConfigChange::SmoothScrollMs(ms) => {

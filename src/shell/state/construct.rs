@@ -86,7 +86,6 @@ impl ShellState {
             thumbnail_cache: performance.thumbnail_cache(),
             icon_cache: performance.icon_cache(),
             archive_index_cache: performance.archive_index_cache(),
-            animation_max_items: performance.animation_max_items(),
             context_menu,
             context_page: None,
             next_overlay_token: 0,

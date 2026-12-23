@@ -332,7 +332,7 @@ impl ShellRuntime {
                 self.set_console(cx.app(), *open && crate::log::enabled());
                 self.sync_menu();
             }
-            ConfigChange::WindowedRendering(_) | ConfigChange::AnimationMaxItems(_) => {
+            ConfigChange::WindowedRendering(_) => {
                 // The state already holds the value; remount against it now.
                 self.sync_file_area(cx.app());
                 self.sync_menu();

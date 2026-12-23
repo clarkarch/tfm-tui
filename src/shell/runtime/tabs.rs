@@ -77,11 +77,10 @@ impl ShellRuntime {
             }
         };
         let animation = self.state.animation_spec(crate::config::AnimationSurface::TabStrip);
-        let max_items = self.state.animation_max_items();
         let index = side.index();
         #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
         let pane = &mut self.panes[index];
-        pane.tab_strip.set_animation_spec(animation, max_items);
+        pane.tab_strip.set_animation_spec(animation);
         let titles: Vec<String> =
             pane.tabs.iter().map(|tab| super::files::location_name(tab.browser().location())).collect();
         // Stable per-tab identities: a reorder keeps every id, so only a real

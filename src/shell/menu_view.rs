@@ -80,8 +80,6 @@ pub(crate) struct MenuPaint<'a> {
     pub(crate) phase: OverlayPhase,
     /// The live menu animation spec.
     pub(crate) animation: crate::config::AnimationSpec,
-    /// The shared animation item ceiling.
-    pub(crate) max_items: u32,
     /// Whether the scrim fills, so only then does the container fade it.
     pub(crate) scrim_fades: bool,
 }

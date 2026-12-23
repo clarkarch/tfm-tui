@@ -270,7 +270,6 @@ impl SettingsModel {
             SettingsRowId::LogLevel => context.log_level().title().to_owned(),
             SettingsRowId::LogConsole => on_off(context.log_console()),
             SettingsRowId::WindowedRendering
-            | SettingsRowId::AnimationMaxItems
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
@@ -544,8 +543,6 @@ pub(crate) enum SettingsRowId {
     LogConsole,
     /// Whether only the visible rows are mounted.
     WindowedRendering,
-    /// The shared animation item ceiling.
-    AnimationMaxItems,
     /// Whether directory pages and search hits paint as they arrive.
     StreamedLoading,
     /// Whether wheel and focus scrolls glide.

@@ -175,10 +175,7 @@ impl ShellRuntime {
             self.state.sidebar().title(),
         );
         self.sidebar.set_viewport_height(area.1);
-        self.sidebar.set_animation_spec(
-            self.state.animation_spec(crate::config::AnimationSurface::Sidebar),
-            self.state.animation_max_items(),
-        );
+        self.sidebar.set_animation_spec(self.state.animation_spec(crate::config::AnimationSurface::Sidebar));
         let resolved = self.published_theme;
         let current_location = self.active_pane().tabs.browser().location().clone();
         let drop_index = self.dnd_hover.as_ref().and_then(|target| match target {

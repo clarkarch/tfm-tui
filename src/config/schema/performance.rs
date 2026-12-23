@@ -26,8 +26,6 @@ pub enum PerformanceKey {
     IconCache,
     /// How the archive member index is cached.
     ArchiveIndexCache,
-    /// The item ceiling shared by every animation adapter.
-    AnimationMaxItems,
 }
 
 pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
@@ -40,20 +38,6 @@ pub(super) const WINDOWED_RENDERING_SPEC: SettingSpec = SettingSpec {
     default_text: "true",
     help: "Draw only the visible rows plus a few more.",
     tradeoff: Some("Off draws every file, which uses more memory in huge folders."),
-    presentation: SettingsPresentation::Choice,
-    gate: None,
-};
-
-pub(super) const ANIMATION_MAX_ITEMS_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::Performance(PerformanceKey::AnimationMaxItems),
-    section: "performance",
-    toml_key: "animation-max-items",
-    kind: SettingKind::Integer,
-    label: "Animation max items",
-    category: SettingsCategory::Performance,
-    default_text: "500",
-    help: "Above this many items a surface skips its animation; 0 never animates.",
-    tradeoff: Some("Lower keeps huge folders instant but drops the animation earlier."),
     presentation: SettingsPresentation::Choice,
     gate: None,
 };
@@ -186,10 +170,6 @@ pub(super) fn validate_performance(key: PerformanceKey, value: &Value) -> Result
                 _ => Err(ValidationError::performance_archive_index_cache()),
             }
         }
-        PerformanceKey::AnimationMaxItems => match value.as_integer().and_then(|number| u32::try_from(number).ok()) {
-            Some(count) => Ok(SettingValue::Integer(i64::from(count))),
-            None => Err(ValidationError::performance_animation_max_items()),
-        },
     }
 }
 
@@ -220,9 +200,5 @@ impl ValidationError {
 
     pub(super) fn performance_archive_index_cache() -> Self {
         Self { expected: "one of off, memory", fallback: "'memory'" }
-    }
-
-    pub(super) fn performance_animation_max_items() -> Self {
-        Self { expected: "an integer from 0 to 4294967295", fallback: "500" }
     }
 }

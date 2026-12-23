@@ -68,7 +68,7 @@ impl super::RowView {
         rows.wrap = layout.wrap();
         rows.smooth_scrolling = paint.smooth_scrolling;
         rows.smooth_scroll_ms = paint.smooth_scroll_ms;
-        rows.set_animation(paint.animation, paint.max_items);
+        rows.set_animation(paint.animation);
         rows.set_folder_icons(paint.folder_icons);
 
         let viewport_rows = rows.viewport_rows;
@@ -134,11 +134,9 @@ impl super::RowView {
         // exit, so wait: the release sync runs the exit and entrance normally.
         // The check comes before reshape, which clears the pool and canvas.
         let pending_replacement = rows.pending_replacement(listing_generation);
-        if shape_changed && !pending_replacement {
-            rows.reshape();
-        }
+        rows.apply_shape_guard(shape_changed, pending_replacement);
         if !pending_replacement {
-            rows.drive_entrance_entries(&entries, listing_generation);
+            rows.drive_entrance_entries(listing_generation);
             rows.build_labels(
                 browser,
                 &entries,

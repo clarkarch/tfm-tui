@@ -635,7 +635,6 @@ pub(crate) struct ShellState {
     thumbnail_cache: crate::thumbs::CacheMode,
     icon_cache: crate::thumbs::CacheMode,
     archive_index_cache: crate::thumbs::CacheMode,
-    animation_max_items: u32,
     context_menu: crate::config::ContextMenuSettings,
     context_page: Option<crate::shell::context_settings::ContextPage>,
     /// The last overlay closing token handed out.

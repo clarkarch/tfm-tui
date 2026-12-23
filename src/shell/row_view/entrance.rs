@@ -1,10 +1,9 @@
 //! Entrance and exit spans for the file view family.
 //!
-//! The spans are path-keyed and live beside the mounted-row pool. The listing
-//! generation decides what a sync means: a new generation is a new document, so
-//! the old mounted rows leave while the new ones enter; the same generation is
-//! a streamed page or a resort, so the running span is resynced and appended
-//! rows never exit.
+//! The spans are entry-index keyed and live beside the mounted-row pool. The
+//! listing generation decides what a sync means: a new generation is a new
+//! document, so the mounted rows leave while the window enters; the same
+//! generation is a streamed page or a resort, so the running span is resynced.
 //!
 //! ## States
 //!
@@ -17,13 +16,13 @@
 //! ## Events
 //!
 //! - `New document`: the listing generation changed, or the first content of a
-//!   document arrives. The mounted paths become the leaving span and the new
-//!   entries become the entering span.
+//!   document arrives. The mounted rows become the leaving span and the current
+//!   window becomes the entering span.
 //! - `Streamed page or resort`: the same generation. The entering span is
-//!   resynced by path, keeping every mounted row's stagger offset.
+//!   resynced with the window's entry indices.
 //! - `Tick`: one animation frame. The shared ticker in [`super::Rows`] drives
 //!   both the scroll glide and this span.
-//! - `Freeze`: a live drag gesture cancels both spans and settles.
+//! - `Freeze`: a live drag gesture holds the old document until release.
 //!
 //! ## Invariants
 //!
@@ -32,19 +31,22 @@
 //! - The pool bound during a transition is the base bound plus the leaving
 //!   count, capped at twice the base bound, and it returns to the base after
 //!   settle.
-//! - The tracked document is not truncated; above `max-items` no animation
-//!   runs.
+//! - Every tracked list is window- or pool-bounded: the entering ids are the
+//!   current window, the leaving ids are mounted rows, and no document-sized
+//!   state exists.
 //! - A frame paints a mounted slot by its current entry index and a leaving
 //!   slot by its old entry index under the current transition stamp.
+//! - A row that mounts after the run started joins the next `sync`: it starts
+//!   from the current frame when its stagger slot has passed, or at rest when
+//!   no span runs.
 
 use super::super::ease;
 use super::super::entrance::{Entrance, Frame, Paint};
 use super::{Rows, Slot};
 use crate::config::animation::{AnimationSpec, AnimationSurface, SlideDir};
-use crate::fs::listing::Entry;
 use opentui::widget::Widget;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 /// What one mounted row's pointer handlers may report.
@@ -97,19 +99,10 @@ impl SlotState {
     }
 }
 
-/// One leaving row: its old entry index and path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LeavingItem {
-    index: u32,
-    path: PathBuf,
-}
-
 /// The file view's shared entrance state.
 pub(super) struct RowEntrance {
-    machine: Entrance<PathBuf>,
+    machine: Entrance<u32>,
     spec: AnimationSpec,
-    /// The one global item ceiling, from `[performance] animation-max-items`.
-    max_items: usize,
     slide_dir: SlideDir,
     /// The generation of the tracked document.
     generation: Option<u64>,
@@ -117,12 +110,12 @@ pub(super) struct RowEntrance {
     previous_generation: u64,
     /// The transition start, while one runs.
     started: Option<Instant>,
-    /// The tracked document's paths, aligned with the entry index.
-    current: Vec<PathBuf>,
+    /// The entering entry indices, aligned with the running span.
+    entering: Vec<u32>,
     /// Leaving rows captured before a navigation resets the window.
-    pending_leaving: Option<Vec<LeavingItem>>,
+    pending_leaving: Option<Vec<u32>>,
     /// The leaving span in frame order.
-    leaving: Vec<LeavingItem>,
+    leaving: Vec<u32>,
 }
 
 impl Default for RowEntrance {
@@ -138,12 +131,11 @@ impl RowEntrance {
         Self {
             machine: Entrance::new(),
             spec,
-            max_items: 500,
             slide_dir: spec.slide_dir(),
             generation: None,
             previous_generation: 0,
             started: None,
-            current: Vec::new(),
+            entering: Vec::new(),
             pending_leaving: None,
             leaving: Vec::new(),
         }
@@ -179,10 +171,9 @@ impl super::RowView {
 }
 
 impl Rows {
-    /// Adopt one surface spec and the global ceiling for this pass.
-    pub(super) fn set_animation(&mut self, spec: AnimationSpec, max_items: u32) {
+    /// Adopt one surface spec for this pass.
+    pub(super) fn set_animation(&mut self, spec: AnimationSpec) {
         self.entrance.spec = spec;
-        self.entrance.max_items = usize::try_from(max_items).unwrap_or(usize::MAX);
         self.entrance.slide_dir = spec.slide_dir();
     }
 
@@ -191,42 +182,56 @@ impl Rows {
         self.frozen && self.entrance.generation.is_some_and(|tracked| tracked != generation)
     }
 
-    /// Drive the spans from the listing entries.
-    pub(super) fn drive_entrance_entries(&mut self, entries: &[&Entry], generation: u64) {
-        let spec = self.entrance.spec;
-        let max = self.entrance.max_items;
-        if self.frozen || !spec.enabled() || max == 0 || entries.len() > max {
-            let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
-            self.skip_entrance(&paths, generation);
-            return;
+    /// Reshape only when no frozen replacement is waiting.
+    ///
+    /// `reshape` clears the pool and canvas, so doing it while a drag holds the
+    /// old document would blank the file area until release.
+    #[allow(clippy::fn_params_excessive_bools, reason = "two independent facts from the sync pass")]
+    pub(super) fn apply_shape_guard(&mut self, shape_changed: bool, pending_replacement: bool) {
+        if shape_changed && !pending_replacement {
+            self.reshape();
         }
-        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
-        self.drive_entrance_paths(&paths, generation);
     }
 
-    /// Drive the spans from an already collected path list.
-    pub(super) fn drive_entrance_paths(&mut self, paths: &[PathBuf], generation: u64) {
+    /// The entry indices the current window mounts.
+    fn window_entering(&self) -> Vec<u32> {
+        self.window.rows().map(|rows| self.row_entries(rows)).unwrap_or_default()
+    }
+
+    /// Drive the spans from the current window.
+    pub(super) fn drive_entrance_entries(&mut self, generation: u64) {
+        let entering = self.window_entering();
+        self.drive_entrance_indices(entering, generation);
+    }
+
+    /// Drive the spans from one bounded entering index list.
+    fn drive_entrance_indices(&mut self, entering: Vec<u32>, generation: u64) {
         let spec = self.entrance.spec;
-        let max = self.entrance.max_items;
-        if self.frozen || !spec.enabled() || max == 0 || paths.len() > max {
-            self.skip_entrance(paths, generation);
+        if self.frozen || !spec.enabled() {
+            self.skip_entrance(generation);
             return;
         }
         let changed = self.entrance.generation != Some(generation);
         let boot = self.entrance.generation.is_none();
         if changed || boot {
-            self.start_entrance(paths, generation);
+            self.start_entrance(entering, generation);
             return;
         }
-        // Same generation: keep the tracked document exact even when no span
-        // runs, so the next replacement maps every mounted index to its path.
-        self.entrance.current.clear();
-        self.entrance.current.extend_from_slice(paths);
+        // Same generation: a streamed page or a slide resyncs the window span.
+        self.entrance.entering.clone_from(&entering);
         if self.entrance.machine.is_running() {
-            self.entrance.machine.sync(paths.to_vec());
+            self.entrance.machine.sync(entering);
             let now = self.app.now();
             self.advance_entrance(now);
         }
+    }
+
+    /// Test shim: drive by path list, where the harness mounts index `i` for
+    /// `paths[i]`. Production always drives the window.
+    #[cfg(test)]
+    pub(super) fn drive_entrance_paths(&mut self, paths: &[std::path::PathBuf], generation: u64) {
+        let entering: Vec<u32> = (0..u32::try_from(paths.len()).unwrap_or(u32::MAX)).collect();
+        self.drive_entrance_indices(entering, generation);
     }
 
     /// Drop the spans for a frozen window or a listing above the ceiling.
@@ -235,7 +240,7 @@ impl Rows {
     /// not present the replacement into the pool, so on release the normal
     /// exit and entrance run. An over-limit listing has nothing to animate, so
     /// it becomes the new baseline at once.
-    fn skip_entrance(&mut self, paths: &[PathBuf], generation: u64) {
+    fn skip_entrance(&mut self, generation: u64) {
         if self.entrance_running() || self.pool.iter().any(|slot| slot.state.is_leaving()) {
             self.settle_entrance();
         }
@@ -243,23 +248,35 @@ impl Rows {
             return;
         }
         self.entrance.generation = Some(generation);
-        self.entrance.current = paths.to_vec();
+        self.entrance.entering.clear();
+        self.entrance.pending_leaving = None;
     }
 
     /// Start a new document transition.
-    fn start_entrance(&mut self, paths: &[PathBuf], generation: u64) {
-        self.settle_entrance();
-        let previous = std::mem::take(&mut self.entrance.current);
+    fn start_entrance(&mut self, entering: Vec<u32>, generation: u64) {
         // A navigation captured its outgoing rows before resetting the window;
-        // otherwise fall back to the live mounted set.
-        let leaving = self.entrance.pending_leaving.take().unwrap_or_else(|| self.leaving_items(&previous));
+        // otherwise fall back to the live mounted set. Capture before any
+        // settle so a replacement during a running exit still sees them.
+        let leaving = if self.entrance.generation.is_none() {
+            // Boot replaces nothing: the first window only enters.
+            Vec::new()
+        } else {
+            self.entrance.pending_leaving.take().unwrap_or_else(|| self.leaving_indices())
+        };
+        // Old leaving rows that the new document does not replace are dropped;
+        // the rest are re-stamped below under the new token.
+        for at in 0..self.pool.len() {
+            if let Some(SlotState::Leaving { index, .. }) = self.pool.get(at).map(|slot| slot.state)
+                && !leaving.contains(&index)
+            {
+                self.unmount(at);
+            }
+        }
         let old_generation = self.entrance.generation.unwrap_or(generation);
-        let leaving_ids: Vec<PathBuf> = leaving.iter().map(|item| item.path.clone()).collect();
-        let entering = paths.to_vec();
-        let token = self.entrance.machine.replace(entering.clone(), leaving_ids, &self.entrance.spec);
+        let token = self.entrance.machine.replace(entering.clone(), leaving.clone(), &self.entrance.spec);
         self.entrance.generation = Some(generation);
         self.entrance.previous_generation = old_generation;
-        self.entrance.current = entering;
+        self.entrance.entering = entering;
         if token.is_some() {
             self.entrance.started = Some(self.app.now());
             if self.entrance.spec.exit() {
@@ -284,23 +301,32 @@ impl Rows {
         if self.entrance.pending_leaving.is_some() {
             return;
         }
-        let previous = self.entrance.current.clone();
-        self.entrance.pending_leaving = Some(self.leaving_items(&previous));
+        self.entrance.pending_leaving = Some(self.leaving_indices());
     }
 
     /// The visible mounted rows of the old document, in pool order.
     ///
     /// The exit is capped at the visible rows: overscan rows are dropped at
     /// once instead of growing the pool.
-    fn leaving_items(&self, previous: &[PathBuf]) -> Vec<LeavingItem> {
+    fn leaving_indices(&self) -> Vec<u32> {
         let mut items = Vec::new();
         for slot in &self.pool {
             let Some(index) = slot.state.mounted_index() else { continue };
-            if !self.visible_rows.contains(&self.geometry.row_of(index)) {
-                continue;
+            if self.visible_rows.contains(&self.geometry.row_of(index)) {
+                items.push(index);
             }
-            let Some(path) = previous.get(usize::try_from(index).unwrap_or(usize::MAX)) else { continue };
-            items.push(LeavingItem { index, path: path.clone() });
+        }
+        if items.is_empty() {
+            // Nothing is mounted (a settled run in a test, or a rapid second
+            // replacement): the previous window is still the document that was
+            // shown, so exit the part of it that was visible.
+            items = self
+                .entrance
+                .entering
+                .iter()
+                .copied()
+                .filter(|index| self.visible_rows.contains(&self.geometry.row_of(*index)))
+                .collect();
         }
         items
     }
@@ -309,12 +335,19 @@ impl Rows {
     fn begin_leaving(&mut self) {
         let Some(started) = self.entrance.started else { return };
         let generation = self.entrance.previous_generation;
-        let indices: BTreeSet<u32> = self.entrance.leaving.iter().map(|item| item.index).collect();
+        let indices: BTreeSet<u32> = self.entrance.leaving.iter().copied().collect();
         for slot in &mut self.pool {
-            let SlotState::Mounted { index } = slot.state else { continue };
-            if indices.contains(&index) {
-                slot.state = SlotState::Leaving { index, generation, started };
-                slot.target.set(RowTarget::Inert);
+            match slot.state {
+                SlotState::Mounted { index } if indices.contains(&index) => {
+                    slot.state = SlotState::Leaving { index, generation, started };
+                    slot.target.set(RowTarget::Inert);
+                }
+                SlotState::Leaving { index, .. } if indices.contains(&index) => {
+                    // A replacement during a running exit keeps the row and
+                    // restamps it under the new token.
+                    slot.state = SlotState::Leaving { index, generation, started };
+                }
+                _ => {}
             }
         }
     }
@@ -347,16 +380,21 @@ impl Rows {
     }
 
     /// Paint one frame onto every row it names.
+    ///
+    /// The maps are built from the bounded entering and leaving lists, so a
+    /// tick costs O(pool), never O(document).
     fn apply_entrance_frame(&mut self, frame: &Frame) {
         let dir = self.entrance.slide_dir;
         let started = self.entrance.started;
         let generation = self.entrance.previous_generation;
+        let entering: BTreeMap<u32, Paint> =
+            self.entrance.entering.iter().copied().zip(frame.entering().iter().copied()).collect();
         let leaving: BTreeMap<u32, Paint> =
-            self.entrance.leaving.iter().zip(frame.leaving()).map(|(item, paint)| (item.index, *paint)).collect();
+            self.entrance.leaving.iter().copied().zip(frame.leaving().iter().copied()).collect();
         for slot in &mut self.pool {
             match slot.state {
                 SlotState::Mounted { index } => {
-                    if let Some(paint) = frame.entering().get(usize::try_from(index).unwrap_or(usize::MAX)).copied() {
+                    if let Some(paint) = entering.get(&index).copied() {
                         paint_root(slot, paint, dir, false);
                     }
                 }
@@ -426,7 +464,7 @@ mod tests {
     use opentui::testing::TestApp;
     use opentui::widget::{Container, Widget};
     use std::cell::Cell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::time::Duration;
@@ -495,24 +533,8 @@ mod tests {
         names.iter().map(PathBuf::from).collect()
     }
 
-    /// Real entries for the sync entry point, which takes `&[&Entry]`.
-    fn named_entries(names: &[&str]) -> Vec<crate::fs::listing::Entry> {
-        names
-            .iter()
-            .map(|name| crate::fs::listing::Entry {
-                path: PathBuf::from(name),
-                name: std::ffi::OsString::from(name),
-                kind: crate::fs::listing::EntryKind::File,
-                access: crate::fs::listing::EntryAccess::Unknown,
-                size: None,
-                modified: None,
-                executable: false,
-            })
-            .collect()
-    }
-
-    /// Every entering paint by path, from a clone of the live machine.
-    fn frame_paints(rows: &Rows) -> BTreeMap<PathBuf, (u8, u16)> {
+    /// Every entering paint by entry index, from a clone of the live machine.
+    fn frame_paints(rows: &Rows) -> BTreeMap<u32, (u8, u16)> {
         let token = rows.entrance.machine.token().expect("a running entrance");
         let started = rows.entrance.started.expect("a transition start");
         let elapsed = u32::try_from(rows.app.now().saturating_duration_since(started).as_millis()).unwrap_or(u32::MAX);
@@ -520,9 +542,9 @@ mod tests {
         let mut machine = rows.entrance.machine.clone();
         let frame = machine.frame(token, elapsed, |progress| ease::milli(easing, progress)).expect("a frame");
         rows.entrance
-            .current
+            .entering
             .iter()
-            .cloned()
+            .copied()
             .zip(frame.entering().iter().map(|paint| (paint.opacity(), paint.translate())))
             .collect()
     }
@@ -531,7 +553,7 @@ mod tests {
     fn a_new_listing_starts_and_a_streamed_page_never_restarts() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(enabled(), 500);
+        rows.set_animation(enabled());
         rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
         let token = rows.entrance.machine.token().expect("the listing starts an entrance");
         assert!(rows.ticker.is_some(), "the entrance owns the ticker");
@@ -547,40 +569,31 @@ mod tests {
     #[test]
     fn a_settled_document_tracks_appended_pages_before_the_next_replacement() {
         let (app, view) = harness(4, true);
-        let first = named_entries(&["a", "b", "c", "d"]);
-        let page = named_entries(&["a", "b", "c", "d", "e", "f"]);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting(), 500);
-            let refs: Vec<&crate::fs::listing::Entry> = first.iter().collect();
-            rows.drive_entrance_entries(&refs, 1);
+            rows.set_animation(exiting());
+            rows.drive_entrance_entries(1);
         }
         let _ = app.idle(Duration::from_millis(400));
         {
             let mut rows = view.rows.borrow_mut();
             assert!(!rows.entrance.machine.is_running(), "the first document settled");
-            // A streamed page appends while no span runs, through the same
-            // entry point the sync pass uses.
-            let refs: Vec<&crate::fs::listing::Entry> = page.iter().collect();
-            rows.drive_entrance_entries(&refs, 1);
-            // The window grows to show the appended rows.
+            // The window grows to show the appended rows, then a streamed
+            // page arrives through the same entry point the sync pass uses.
             rows.entry_count = 6;
             rows.total_rows = 6;
             rows.visible_rows = 0..6;
             rows.window = RowWindow::Sliding { first: 0, count: 6 };
+            rows.drive_entrance_entries(1);
             for index in 4..6 {
                 let at = rows.free_slot().expect("a free slot");
                 rows.mount_at(at, index);
             }
             // A navigation replaces the document.
-            let next = named_entries(&["g", "h"]);
-            let refs: Vec<&crate::fs::listing::Entry> = next.iter().collect();
-            rows.drive_entrance_entries(&refs, 2);
-            let leaving: BTreeMap<u32, PathBuf> =
-                rows.entrance.leaving.iter().map(|item| (item.index, item.path.clone())).collect();
+            rows.drive_entrance_entries(2);
+            let leaving: BTreeSet<u32> = rows.entrance.leaving.iter().copied().collect();
             for index in 0..6 {
-                let own = page.get(usize::try_from(index).unwrap_or(0)).map(|entry| entry.path.clone());
-                assert_eq!(leaving.get(&index), own.as_ref(), "row {index} leaves as its own path");
+                assert!(leaving.contains(&index), "row {index} leaves as its own index");
                 assert!(
                     rows.pool.iter().any(|slot| matches!(
                         slot.state,
@@ -597,7 +610,7 @@ mod tests {
         let (app, view) = harness(3, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(staggered(), 500);
+            rows.set_animation(staggered());
             rows.drive_entrance_paths(&paths(&["a", "b", "c"]), 1);
         }
         app.advance(Duration::from_millis(90));
@@ -613,19 +626,18 @@ mod tests {
             let rows = view.rows.borrow();
             frame_paints(&rows)
         };
-        for name in ["a", "b", "c"] {
-            let path = PathBuf::from(name);
-            assert_eq!(before.get(&path), after.get(&path), "{name} keeps its paint through the resort");
+        for index in 0..3 {
+            assert_eq!(before.get(&index), after.get(&index), "index {index} keeps its paint through the resort");
         }
-        assert_ne!(before.get(&PathBuf::from("a")), before.get(&PathBuf::from("c")), "the paints differ at 90 ms");
+        assert_ne!(before.get(&0), before.get(&2), "the paints differ at 90 ms");
     }
 
     #[test]
-    fn a_replacement_reads_the_new_paths_paint() {
+    fn a_replacement_reads_the_new_windows_paint() {
         let (app, view) = harness(2, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(staggered(), 500);
+            rows.set_animation(staggered());
             rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
         }
         app.advance(Duration::from_millis(200));
@@ -641,8 +653,8 @@ mod tests {
             rows.settle_entrance();
             rows.drive_entrance_paths(&paths(&["e", "f"]), 3);
             let paints = frame_paints(&rows);
-            assert!(paints.contains_key(&PathBuf::from("e")), "index 0 now paints e");
-            assert!(!paints.contains_key(&PathBuf::from("c")), "the old path is gone");
+            assert!(paints.contains_key(&0), "index 0 enters");
+            assert!(!paints.contains_key(&2), "no paint outside the window");
         }
     }
 
@@ -650,7 +662,7 @@ mod tests {
     fn leaving_slots_are_never_reused() {
         let (_app, view) = harness(6, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(exiting(), 500);
+        rows.set_animation(exiting());
         rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
         rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);
         let leaving: Vec<usize> =
@@ -680,7 +692,7 @@ mod tests {
         });
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting(), 500);
+            rows.set_animation(exiting());
             rows.drive_entrance_paths(&paths(&["old"]), 1);
             rows.drive_entrance_paths(&paths(&["new"]), 2);
             let slot = rows.pool.first().expect("one slot");
@@ -697,7 +709,7 @@ mod tests {
         let (app, view) = harness(6, true);
         let base = {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting(), 500);
+            rows.set_animation(exiting());
             let base = rows.bound();
             rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
             rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);
@@ -718,7 +730,7 @@ mod tests {
         let (_app, mut view) = harness(4, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(exiting(), 500);
+            rows.set_animation(exiting());
             rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
             rows.drive_entrance_paths(&paths(&["e", "f", "g", "h"]), 2);
             assert!(rows.entrance_running());
@@ -734,14 +746,14 @@ mod tests {
     fn a_frozen_replacement_animates_after_release() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(enabled(), 500);
+        rows.set_animation(enabled());
         rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
         rows.settle_entrance();
 
         rows.frozen = true;
         rows.drive_entrance_paths(&paths(&["c", "d"]), 2);
         assert_eq!(rows.entrance.generation, Some(1), "the old document stays the baseline");
-        assert_eq!(rows.entrance.current, paths(&["a", "b"]));
+        assert_eq!(rows.entrance.entering, vec![0, 1]);
         // Even when the new listing changes geometry, the sync must hold the
         // pool: a reshape would clear the rows the release is about to exit.
         let pool = rows.pool.len();
@@ -752,8 +764,7 @@ mod tests {
         assert!(!rows.pending_replacement(2), "the release stops holding");
         rows.drive_entrance_paths(&paths(&["c", "d"]), 2);
         assert!(rows.entrance.machine.is_running(), "the release runs the exit and entrance");
-        let leaving: Vec<PathBuf> = rows.entrance.leaving.iter().map(|item| item.path.clone()).collect();
-        assert_eq!(leaving, paths(&["a", "b"]), "the old document exits");
+        assert_eq!(rows.entrance.leaving, vec![0, 1, 2, 3], "every mounted row exits");
     }
 
     #[test]
@@ -761,7 +772,7 @@ mod tests {
         let (_app, mut view) = harness(4, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(enabled(), 500);
+            rows.set_animation(enabled());
             rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
             rows.settle_entrance();
             // The old directory was scrolled to rows 2 and 3.
@@ -772,19 +783,14 @@ mod tests {
         let mut rows = view.rows.borrow_mut();
         rows.visible_rows = 0..1;
         rows.drive_entrance_paths(&paths(&["e"]), 2);
-        let leaving: Vec<PathBuf> = rows.entrance.leaving.iter().map(|item| item.path.clone()).collect();
-        assert_eq!(
-            leaving,
-            vec![PathBuf::from("c"), PathBuf::from("d")],
-            "the leaving span uses the old visible rows, not the new window"
-        );
+        assert_eq!(rows.entrance.leaving, vec![2, 3], "the leaving span uses the old visible rows, not the new window");
     }
 
     #[test]
     fn the_wheel_waits_for_a_running_transition() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(enabled(), 500);
+        rows.set_animation(enabled());
         rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
         let before = rows.current_cells();
         rows.push_wheel(1);
@@ -799,7 +805,7 @@ mod tests {
         let (_app, view) = harness(4, true);
         {
             let mut rows = view.rows.borrow_mut();
-            rows.set_animation(enabled(), 500);
+            rows.set_animation(enabled());
             rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
         }
         assert!(view.is_transitioning(), "input waits while the document enters");
@@ -811,14 +817,51 @@ mod tests {
     }
 
     #[test]
-    fn above_max_items_nothing_runs() {
+    fn a_frozen_replacement_holds_the_shape_until_release() {
         let (_app, view) = harness(4, true);
         let mut rows = view.rows.borrow_mut();
-        rows.set_animation(enabled(), 2);
-        rows.drive_entrance_paths(&paths(&["a", "b", "c"]), 1);
-        assert!(!rows.entrance_running(), "over the ceiling no span starts");
-        assert!(rows.ticker.is_none());
-        assert_eq!(rows.pool.len(), rows.bound(), "the pool stays at its base");
+        rows.set_animation(enabled());
+        rows.drive_entrance_paths(&paths(&["a", "b"]), 1);
+        rows.settle_entrance();
+        rows.frozen = true;
+
+        assert!(rows.pending_replacement(2), "the replacement is waiting");
+        let root = rows.pool.first().expect("a slot").root.clone();
+        assert!(root.is_visible(), "the old rows are mounted");
+        rows.apply_shape_guard(true, true);
+        assert!(root.is_visible(), "a shape change does not reshape while the press holds");
+        assert_eq!(rows.pool.first().and_then(|slot| slot.state.mounted_index()), Some(0));
+
+        rows.frozen = false;
+        rows.apply_shape_guard(true, false);
+        assert!(!root.is_visible(), "after release the shape rebuild runs");
+    }
+
+    #[test]
+    fn a_huge_document_animates_only_its_window() {
+        let (_app, view) = harness(20, true);
+        let mut rows = view.rows.borrow_mut();
+        // A 100k document with a realistic viewport window over a 20-slot pool.
+        rows.entry_count = 100_000;
+        rows.total_rows = 100_000;
+        rows.window = RowWindow::Sliding { first: 0, count: 20 };
+        rows.visible_rows = 0..20;
+        rows.set_animation(enabled());
+
+        rows.drive_entrance_entries(1);
+        let bound = rows.bound();
+        assert!(rows.entrance.entering.len() <= bound, "span length is bounded by the pool, not 100k");
+        assert!(rows.entrance.entering.len() < 100_000);
+        let painted: Vec<u32> = frame_paints(&rows).keys().copied().collect();
+        assert_eq!(painted, (0..20).collect::<Vec<u32>>(), "every window slot is painted");
+        assert!(!painted.contains(&20), "nothing outside the window is tracked");
+
+        // Slide the window forward: the tracked list stays window-sized.
+        rows.window = RowWindow::Sliding { first: 10, count: 20 };
+        rows.visible_rows = 10..30;
+        rows.drive_entrance_entries(1);
+        assert_eq!(rows.entrance.entering, (10..30).collect::<Vec<u32>>(), "the window resynced");
+        assert_eq!(rows.entrance.entering.len(), 20, "a slide does not grow the span");
     }
 
     #[test]
@@ -827,7 +870,7 @@ mod tests {
             let (app, view) = harness(6, windowed);
             let base = {
                 let mut rows = view.rows.borrow_mut();
-                rows.set_animation(exiting(), 500);
+                rows.set_animation(exiting());
                 let base = rows.bound();
                 rows.drive_entrance_paths(&paths(&["a", "b", "c", "d", "e", "f"]), 1);
                 rows.drive_entrance_paths(&paths(&["g", "h", "i", "j", "k", "l"]), 2);

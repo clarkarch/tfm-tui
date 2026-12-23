@@ -27,8 +27,6 @@
 //! - `fade` and `stagger` land in `0..=100` percent.
 //! - `slide` and `ms` keep the whole `u16` range; their field type is the only
 //!   bound.
-//! - The item-count ceiling is not a surface field: one
-//!   `[performance] animation-max-items` applies to every adapter.
 //! - The terminal is forced off: `enabled` never reads true, and an adapter
 //!   ignores its other fields.
 //! - A surface with one item clamps stagger to that one item. The engine does
@@ -467,15 +465,6 @@ impl AnimationSpec {
         self
     }
 
-    /// Whether a list of `items` entries is small enough to animate.
-    ///
-    /// The one global ceiling comes from `[performance] animation-max-items`.
-    /// `0` means never animate, not "only empty lists".
-    #[must_use]
-    pub fn runs_for(self, items: usize, max_items: u32) -> bool {
-        self.enabled && max_items > 0 && items <= usize::try_from(max_items).unwrap_or(usize::MAX)
-    }
-
     /// One field as a typed value.
     #[must_use]
     pub const fn value(self, field: AnimationField) -> AnimationValue {
@@ -740,14 +729,11 @@ mod tests {
     }
 
     #[test]
-    fn the_global_max_items_gates_the_run_and_zero_never_runs() {
+    fn the_run_only_needs_the_surface_enabled() {
         let mut settings = AnimationSettings::default();
         let files = AnimationSurface::Files;
-        assert!(!settings.spec(files).runs_for(0, 500), "the surface is disabled");
+        assert!(!settings.spec(files).enabled(), "the surface is disabled");
         settings.set(files, AnimationValue::Enabled(true));
-        assert!(settings.spec(files).runs_for(3, 3));
-        assert!(!settings.spec(files).runs_for(4, 3));
-        assert!(!settings.spec(files).runs_for(0, 0), "zero means never animate");
-        assert!(!settings.spec(files).runs_for(3, 0));
+        assert!(settings.spec(files).enabled());
     }
 }

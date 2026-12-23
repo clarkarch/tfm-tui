@@ -95,7 +95,6 @@ macro_rules! settings_context {
             /// How the archive member index is cached.
             archive_index_cache: crate::thumbs::CacheMode,
             /// The shared animation item ceiling.
-            animation_max_items: u32,
             /// The running modal-scrim settings.
             scrim: crate::config::ScrimSettings,
             /// Whether the tab strip is forced visible.
@@ -114,8 +113,7 @@ macro_rules! settings_context {
                 Self {
                     $($field,)*
                     archive_index_cache: crate::config::ARCHIVE_INDEX_CACHE_DEFAULT,
-                    animation_max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
-                    scrim: crate::config::ScrimSettings::default(),
+                            scrim: crate::config::ScrimSettings::default(),
                     tab_bar: false,
                     dual_pane: false,
                     restore_session: false,
@@ -586,7 +584,6 @@ impl SettingsModel {
                 change: ConfigChange::LogConsole(!context.log_console()),
             }),
             SettingsRowId::WindowedRendering
-            | SettingsRowId::AnimationMaxItems
             | SettingsRowId::StreamedLoading
             | SettingsRowId::Thumbnails
             | SettingsRowId::ThumbnailFileCap
@@ -905,7 +902,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 266);
+        assert_eq!(rows.len(), 265);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -1227,27 +1224,21 @@ mod tests {
         let model = model();
         let on = context(UiStyle::Solid);
         let rows = model.rows("", &on, Some(super::SettingsCategory::Performance));
-        assert_eq!(
-            rows.len(),
-            8,
-            "the category holds windowing, the animation ceiling, streaming, thumbnails, the cap, three caches"
-        );
+        assert_eq!(rows.len(), 7, "the category holds windowing, streaming, thumbnails, the cap, three caches");
         assert_eq!(rows[0].id, SettingsRowId::WindowedRendering);
         assert_eq!(rows[0].value, "On");
-        assert_eq!(rows[1].id, SettingsRowId::AnimationMaxItems);
-        assert_eq!(rows[1].value, "500");
-        assert_eq!(rows[2].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[1].id, SettingsRowId::StreamedLoading);
+        assert_eq!(rows[1].value, "On");
+        assert_eq!(rows[2].id, SettingsRowId::Thumbnails);
         assert_eq!(rows[2].value, "On");
-        assert_eq!(rows[3].id, SettingsRowId::Thumbnails);
-        assert_eq!(rows[3].value, "On");
-        assert_eq!(rows[4].id, SettingsRowId::ThumbnailFileCap);
-        assert_eq!(rows[4].value, "25 MiB");
-        assert_eq!(rows[5].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[3].id, SettingsRowId::ThumbnailFileCap);
+        assert_eq!(rows[3].value, "25 MiB");
+        assert_eq!(rows[4].id, SettingsRowId::ThumbnailCache);
+        assert_eq!(rows[4].value, "Disk");
+        assert_eq!(rows[5].id, SettingsRowId::IconCache);
         assert_eq!(rows[5].value, "Disk");
-        assert_eq!(rows[6].id, SettingsRowId::IconCache);
-        assert_eq!(rows[6].value, "Disk");
-        assert_eq!(rows[7].id, SettingsRowId::ArchiveIndexCache);
-        assert_eq!(rows[7].value, "Memory");
+        assert_eq!(rows[6].id, SettingsRowId::ArchiveIndexCache);
+        assert_eq!(rows[6].value, "Memory");
 
         let off = context_full(
             UiStyle::Solid,
@@ -1261,9 +1252,9 @@ mod tests {
             160,
         );
         let rows = model.rows("", &off, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows[0].value, "Off");
-        assert_eq!(rows[1].value, "500", "the animation ceiling is not gated");
-        assert_eq!(rows[2].value, "Off");
+        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
+        assert_eq!(value(SettingsRowId::WindowedRendering), "Off");
+        assert_eq!(value(SettingsRowId::StreamedLoading), "Off");
 
         let without = context_full(
             UiStyle::Solid,
@@ -1277,16 +1268,13 @@ mod tests {
             160,
         );
         let rows = model.rows("", &without, Some(super::SettingsCategory::Performance));
-        assert_eq!(rows.len(), 6, "the thumbnails gate hides its cap and cache rows, not the archive cache");
-        assert_eq!(rows[3].value, "Off");
+        assert_eq!(rows.len(), 5, "the thumbnails gate hides its cap and cache rows, not the archive cache");
+        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
+        assert_eq!(value(SettingsRowId::Thumbnails), "Off");
 
         let adjustment =
             model.adjust(SettingsRowId::WindowedRendering, SettingDirection::Next, &on).expect("the toggle flips");
         assert_eq!(adjustment.change, ConfigChange::WindowedRendering(false));
-        let adjustment = model
-            .adjust(SettingsRowId::AnimationMaxItems, SettingDirection::Next, &on)
-            .expect("the animation ceiling steps");
-        assert_eq!(adjustment.change, ConfigChange::AnimationMaxItems(600));
         let adjustment = model
             .adjust(SettingsRowId::StreamedLoading, SettingDirection::Next, &on)
             .expect("the streaming toggle flips");

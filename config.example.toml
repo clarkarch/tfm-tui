@@ -267,7 +267,6 @@ reorder-ms = 120                           # Reorder animation in milliseconds, 
 [performance]
 # Cache and rendering settings.
 windowed-rendering = true                  # Draw only the visible rows plus a few more.
-animation-max-items = 500                  # Above this many items a surface skips its animation; 0 never animates.
 streamed-loading = true                    # Show files and search results page by page as they arrive.
 thumbnails = true                          # Show image and video thumbnails instead of icons.
 thumbnail-file-cap = 25                    # Largest file in MiB that still gets a thumbnail, from 1 to 256.

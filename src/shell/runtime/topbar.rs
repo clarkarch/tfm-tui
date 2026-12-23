@@ -125,11 +125,10 @@ impl ShellRuntime {
         // Directory-bar keys alias this one spec: the top bar is mounted inside
         // that container, so there is one crumb entrance (TD-175).
         let animation = self.state.animation_spec(crate::config::AnimationSurface::TopBar);
-        let max_items = self.state.animation_max_items();
         let index = self.active_side().index();
         #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
         let pane = &mut self.panes[index];
-        pane.top_bar.set_animation_spec(animation, max_items);
+        pane.top_bar.set_animation_spec(animation);
         let location = pane.tabs.browser().location().clone();
         let model = TopBarModel {
             location: &location,

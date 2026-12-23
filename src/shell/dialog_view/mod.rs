@@ -83,7 +83,6 @@ pub(crate) struct DialogView {
     body_rows: Vec<View>,
     animation: std::rc::Rc<std::cell::RefCell<OverlayEntrance>>,
     animation_spec: AnimationSpec,
-    animation_max_items: u32,
     /// Whether the scrim fills, so only then does the container fade it.
     scrim_fades: bool,
     phase: OverlayPhase,
@@ -208,7 +207,6 @@ impl DialogView {
                 |token| ShellEvent::DialogExitSettled { token },
             ))),
             animation_spec: AnimationSpec::for_surface(AnimationSurface::Dialog),
-            animation_max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
             scrim_fades: false,
             phase: OverlayPhase::Open,
         };
@@ -517,11 +515,6 @@ impl DialogView {
         self.animation_spec = spec;
     }
 
-    /// Adopt the global animation item ceiling.
-    pub(crate) fn set_animation_max_items(&mut self, max_items: u32) {
-        self.animation_max_items = max_items;
-    }
-
     /// Tell the container whether the live scrim fills.
     pub(crate) fn set_scrim_fades(&mut self, fades: bool) {
         self.scrim_fades = fades;
@@ -539,7 +532,6 @@ impl DialogView {
         let arm = {
             let mut animation = self.animation.borrow_mut();
             animation.set_spec(self.animation_spec);
-            animation.set_max_items(self.animation_max_items);
             match self.phase {
                 OverlayPhase::Closing { token } => animation.exit(token, container),
                 OverlayPhase::Open => animation.enter(document, container),

@@ -295,10 +295,8 @@ impl TabStripView {
     }
 
     /// Adopt the live tab-strip animation spec and item ceiling.
-    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec, max_items: u32) {
-        let mut animation = self.animation.borrow_mut();
-        animation.set_spec(spec);
-        animation.set_max_items(max_items);
+    pub(crate) fn set_animation_spec(&self, spec: crate::config::AnimationSpec) {
+        self.animation.borrow_mut().set_spec(spec);
     }
 
     /// Point the strip's pointer closures at another pane after a pane swap.

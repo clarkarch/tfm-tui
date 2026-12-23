@@ -78,7 +78,6 @@ pub(crate) struct ContextMenuView {
     animation: Option<Rc<RefCell<OverlayEntrance>>>,
     phase: OverlayPhase,
     animation_spec: crate::config::AnimationSpec,
-    max_items: u32,
 }
 
 impl ContextMenuView {
@@ -166,7 +165,6 @@ impl ContextMenuView {
             animation: None,
             phase: OverlayPhase::Open,
             animation_spec: crate::config::AnimationSpec::for_surface(AnimationSurface::ContextMenu),
-            max_items: crate::config::performance::ANIMATION_MAX_ITEMS_DEFAULT,
         }
     }
 
@@ -193,11 +191,6 @@ impl ContextMenuView {
     /// Adopts the live right-click animation spec.
     pub(crate) fn set_animation_spec(&mut self, spec: crate::config::AnimationSpec) {
         self.animation_spec = spec;
-    }
-
-    /// Adopts the global animation item ceiling.
-    pub(crate) fn set_animation_max_items(&mut self, max_items: u32) {
-        self.max_items = max_items;
     }
 
     /// The layer root, for the outside-click handler.
@@ -283,7 +276,6 @@ impl ContextMenuView {
             app,
             proxy,
             self.animation_spec,
-            self.max_items,
             |token| ShellEvent::ContextMenuExitSettled { token },
             self.phase,
             document,
