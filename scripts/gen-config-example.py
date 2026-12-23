@@ -60,28 +60,24 @@ def kebab(name):
 surfaces = animation_names('SURFACE_COUNT')
 fields = animation_names('FIELD_COUNT')
 # Mirrors `default_text`; the schema drift test fails if it drifts.
-animation_defaults = {'Enabled': 'false', 'Exit': 'true', 'Fade': '100', 'Slide': '2',
-                      'Stagger': '60', 'Ease': 'out-quad', 'Ms': '160'}
-# Mirrors AnimationSurface::slide_dir.
-animation_dirs = {'Files': 'down', 'Sidebar': 'left', 'TopBar': 'right', 'DirectoryBar': 'right',
-                  'TabStrip': 'right', 'StatusBar': 'down', 'Menu': 'left', 'ContextMenu': 'left',
-                  'Dialog': 'up', 'Preview': 'right', 'Terminal': 'right'}
+animation_defaults = {'Enabled': 'false', 'Exit': 'true', 'Fade': '100', 'Slide': '32',
+                      'SlideDir': 'up', 'Stagger': '100', 'Ease': 'out-quad', 'Ms': '160'}
 animation_kinds = {'Enabled': 'Boolean', 'Exit': 'Boolean', 'Fade': 'Integer', 'Slide': 'Integer',
                    'Stagger': 'Integer', 'Ms': 'Integer',
                    'SlideDir': 'AnimationSlideDir', 'Ease': 'AnimationEase'}
 animation_help = {
     'Enabled': 'Animate this surface\'s items.',
     'Fade': 'Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.',
-    'Slide': 'Travel in cells: 0 is no translate. The Settings row steps 0 to 16.',
+    'Slide': 'Travel in cells: 0 is no translate. The Settings row steps 0 to 32.',
     'SlideDir': 'Choose left, right, up, or down.',
     'Stagger': 'Spread the item starts over this percent of the duration.',
     'Ease': 'Pick the easing curve.',
-    'Ms': 'Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.',
+    'Ms': 'Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.',
     'Exit': 'Reverse the entrance settings for the old document; off shows the new one at once.',
 }
 for surface in surfaces:
     for name in fields:
-        default = animation_dirs[surface] if name == 'SlideDir' else animation_defaults[name]
+        default = animation_defaults[name]
         specs.append(dict(section='animations.' + kebab(surface), toml=kebab(name),
                           default=default,
                           help=('Terminal output is not animated; this setting is ignored.'

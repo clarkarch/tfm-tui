@@ -529,11 +529,9 @@ impl DialogView {
 
     /// Run the entrance or exit over the mounted body rows and container.
     fn sync_animation(&mut self, dialog: &Dialog) {
-        let document = format!(
-            "{}:{:?}",
-            dialog.title(),
-            body_rows(dialog).iter().map(|row| (&row.role, &row.text)).collect::<Vec<_>>()
-        );
+        // A dialog's identity is its title, never its body text: a body
+        // change must not restart the container entrance.
+        let document = dialog.title().clone();
         let container = crate::shell::overlay_entrance::ContainerPaint {
             panel: Some(self.panel.clone()),
             scrim: self.scrim_fades.then(|| self.scrim.clone()),

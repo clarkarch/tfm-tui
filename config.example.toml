@@ -286,119 +286,119 @@ log-console = false                        # Show the log console.
 # Entrance and exit settings for the files surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "down"                         # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.sidebar]
 # Entrance and exit settings for the sidebar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "left"                         # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.top-bar]
 # Entrance and exit settings for the top-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "right"                        # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.directory-bar]
 # Entrance and exit settings for the directory-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "right"                        # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.tab-strip]
 # Entrance and exit settings for the tab-strip surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "right"                        # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.status-bar]
 # Entrance and exit settings for the status-bar surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "down"                         # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.menu]
 # Entrance and exit settings for the menu surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "left"                         # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.context-menu]
 # Entrance and exit settings for the context-menu surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "left"                         # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.dialog]
 # Entrance and exit settings for the dialog surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
 slide-dir = "up"                           # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.preview]
 # Entrance and exit settings for the preview surface.
 enabled = false                            # Animate this surface's items.
 fade = 100                                 # Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.
-slide = 2                                  # Travel in cells: 0 is no translate. The Settings row steps 0 to 16.
-slide-dir = "right"                        # Choose left, right, up, or down.
-stagger = 60                               # Spread the item starts over this percent of the duration.
+slide = 32                                 # Travel in cells: 0 is no translate. The Settings row steps 0 to 32.
+slide-dir = "up"                           # Choose left, right, up, or down.
+stagger = 100                              # Spread the item starts over this percent of the duration.
 ease = "out-quad"                          # Pick the easing curve.
-ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 1000 by 20.
+ms = 160                                   # Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100.
 exit = true                                # Reverse the entrance settings for the old document; off shows the new one at once.
 
 [animations.terminal]
 # The terminal keeps this spec for shape consistency but never animates its output.
 enabled = false                            # Terminal output is not animated; this setting is ignored.
 fade = 100                                 # Terminal output is not animated; this setting is ignored.
-slide = 2                                  # Terminal output is not animated; this setting is ignored.
-slide-dir = "right"                        # Terminal output is not animated; this setting is ignored.
-stagger = 60                               # Terminal output is not animated; this setting is ignored.
+slide = 32                                 # Terminal output is not animated; this setting is ignored.
+slide-dir = "up"                           # Terminal output is not animated; this setting is ignored.
+stagger = 100                              # Terminal output is not animated; this setting is ignored.
 ease = "out-quad"                          # Terminal output is not animated; this setting is ignored.
 ms = 160                                   # Terminal output is not animated; this setting is ignored.
 exit = true                                # Terminal output is not animated; this setting is ignored.

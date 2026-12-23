@@ -50,9 +50,9 @@ pub const FIELD_COUNT: usize = 8;
 /// The default fade strength in percent.
 pub const FADE_DEFAULT: u8 = 100;
 /// The default slide travel in cells.
-pub const SLIDE_DEFAULT: u16 = 2;
+pub const SLIDE_DEFAULT: u16 = 32;
 /// The default stagger spread in percent.
-pub const STAGGER_DEFAULT: u8 = 60;
+pub const STAGGER_DEFAULT: u8 = 100;
 /// The default total wait in milliseconds, shared by the exit and entrance.
 pub const MS_DEFAULT: u16 = 160;
 /// The inclusive fade range in percent.
@@ -65,8 +65,8 @@ pub const STAGGER_RANGE: (u8, u8) = (0, 100);
 const ENABLED_TEXT: &str = "false";
 const EXIT_TEXT: &str = "true";
 const FADE_TEXT: &str = "100";
-const SLIDE_TEXT: &str = "2";
-const STAGGER_TEXT: &str = "60";
+const SLIDE_TEXT: &str = "32";
+const STAGGER_TEXT: &str = "100";
 const EASE_TEXT: &str = "out-quad";
 const MS_TEXT: &str = "160";
 
@@ -148,22 +148,6 @@ impl AnimationSurface {
             Self::Terminal => "Terminal",
         }
     }
-
-    /// The surface's natural slide direction.
-    ///
-    /// This is the concrete default a spec starts with; an explicit
-    /// `slide-dir` in the config still overrides it.
-    #[must_use]
-    pub const fn slide_dir(self) -> SlideDir {
-        match self {
-            Self::Files | Self::StatusBar => SlideDir::Down,
-            // Overlays anchor on the right, so they enter from it: start right
-            // and travel left. The sidebar enters from its left edge.
-            Self::Sidebar | Self::Menu | Self::ContextMenu => SlideDir::Left,
-            Self::TopBar | Self::DirectoryBar | Self::TabStrip | Self::Preview | Self::Terminal => SlideDir::Right,
-            Self::Dialog => SlideDir::Up,
-        }
-    }
 }
 
 /// One configurable field of an animation spec.
@@ -228,12 +212,12 @@ impl AnimationField {
         match self {
             Self::Enabled => "Animate this surface's items.",
             Self::Fade => "Fade amount: 0 keeps items fully visible, 100 fades them in from invisible.",
-            Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 16.",
+            Self::Slide => "Travel in cells: 0 is no translate. The Settings row steps 0 to 32.",
             Self::SlideDir => "Choose left, right, up, or down.",
             Self::Stagger => "Spread the item starts over this percent of the duration.",
             Self::Ease => "Pick the easing curve.",
             Self::Ms => {
-                "Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 5000 by 100."
+                "Total milliseconds for one replacement, shared by the exit and the entrance; 0 shows the final frame at once. The Settings row steps 0 to 10000 by 100."
             }
             Self::Exit => "Reverse the entrance settings for the old document; off shows the new one at once.",
         }
@@ -258,9 +242,9 @@ pub enum SlideDir {
     /// Travel left.
     Left,
     /// Travel right.
-    #[default]
     Right,
     /// Travel up.
+    #[default]
     Up,
     /// Travel down.
     Down,
@@ -382,12 +366,12 @@ impl Ease {
 
 /// The default value text for one surface field.
 #[must_use]
-pub const fn default_text(surface: AnimationSurface, field: AnimationField) -> &'static str {
+pub const fn default_text(_surface: AnimationSurface, field: AnimationField) -> &'static str {
     match field {
         AnimationField::Enabled => ENABLED_TEXT,
         AnimationField::Fade => FADE_TEXT,
         AnimationField::Slide => SLIDE_TEXT,
-        AnimationField::SlideDir => surface.slide_dir().as_str(),
+        AnimationField::SlideDir => SlideDir::Up.as_str(),
         AnimationField::Stagger => STAGGER_TEXT,
         AnimationField::Ease => EASE_TEXT,
         AnimationField::Ms => MS_TEXT,
@@ -412,12 +396,12 @@ pub struct AnimationSpec {
 impl AnimationSpec {
     /// The default spec for one surface, with every clamp applied.
     #[must_use]
-    pub const fn for_surface(surface: AnimationSurface) -> Self {
+    pub const fn for_surface(_surface: AnimationSurface) -> Self {
         Self {
             enabled: false,
             fade: FADE_DEFAULT,
             slide: SLIDE_DEFAULT,
-            slide_dir: surface.slide_dir(),
+            slide_dir: SlideDir::Up,
             stagger: STAGGER_DEFAULT,
             ease: Ease::OutQuad,
             ms: MS_DEFAULT,
@@ -706,7 +690,7 @@ mod tests {
             }
         }
         assert_eq!(FADE_DEFAULT, 100);
-        assert_eq!(STAGGER_DEFAULT, 60);
+        assert_eq!(STAGGER_DEFAULT, 100);
         assert_eq!(MS_DEFAULT, 160);
     }
 
@@ -746,7 +730,7 @@ mod tests {
             assert_eq!(SlideDir::parse(direction.as_str()), Some(direction));
         }
         assert_eq!(SlideDir::parse("sideways"), None);
-        assert_eq!(SlideDir::default(), SlideDir::Right);
+        assert_eq!(SlideDir::default(), SlideDir::Up);
         for ease in Ease::ALL {
             assert_eq!(Ease::parse(ease.as_str()), Some(ease), "{ease:?}");
         }

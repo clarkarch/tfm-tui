@@ -5,7 +5,7 @@ use super::{
     labels::{mode_label, next_index, step_size, theme_label},
     on_off, performance,
 };
-use crate::config::animation::{AnimationField, AnimationSurface, AnimationValue, Ease, SlideDir};
+use crate::config::animation::{AnimationField, AnimationSpec, AnimationSurface, AnimationValue, Ease, SlideDir};
 use crate::config::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, NotificationKey, PreviewKey, SettingSpec,
     SidebarKey, StatusBarKey, TerminalKey,
@@ -335,7 +335,7 @@ pub(super) fn animation_adjustment(
     direction: SettingDirection,
     context: &SettingsContext,
 ) -> SettingsAdjustment {
-    let value = adjust_animation(surface, field, direction, context);
+    let value = adjust_animation(context.animations.spec(surface), field, direction);
     let key = crate::config::AnimationKey::new(surface, field);
     SettingsAdjustment {
         settings: model.settings.clone(),
@@ -347,13 +347,7 @@ pub(super) fn animation_adjustment(
 ///
 /// The cycle bounds are practical editing ranges, not validation limits: a
 /// typed config can still hold any value the schema accepts.
-fn adjust_animation(
-    surface: AnimationSurface,
-    field: AnimationField,
-    direction: SettingDirection,
-    context: &SettingsContext,
-) -> AnimationValue {
-    let spec = context.animations.spec(surface);
+fn adjust_animation(spec: AnimationSpec, field: AnimationField, direction: SettingDirection) -> AnimationValue {
     match field {
         AnimationField::Enabled => AnimationValue::Enabled(!spec.enabled()),
         AnimationField::Fade => {
@@ -362,8 +356,8 @@ fn adjust_animation(
         AnimationField::Stagger => AnimationValue::Stagger(
             u8::try_from(step_size(u16::from(spec.stagger()), (0, 100), 10, direction)).unwrap_or(0),
         ),
-        AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 16), 1, direction)),
-        AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 5000), 100, direction)),
+        AnimationField::Slide => AnimationValue::Slide(step_size(spec.slide(), (0, 32), 1, direction)),
+        AnimationField::Ms => AnimationValue::Ms(step_size(spec.ms(), (0, 10000), 100, direction)),
         AnimationField::Exit => AnimationValue::Exit(!spec.exit()),
         AnimationField::SlideDir => {
             let choices = [SlideDir::Left, SlideDir::Right, SlideDir::Up, SlideDir::Down];
@@ -626,5 +620,58 @@ impl SettingsRowId {
     /// click activates it instead of selecting it.
     pub(crate) const fn is_button(self) -> bool {
         matches!(self, Self::ResetDefaults | Self::ClearCache)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnimationField, AnimationSurface, AnimationValue, SettingDirection, adjust_animation};
+
+    fn spec(value: AnimationValue) -> crate::config::AnimationSpec {
+        let mut settings = crate::config::AnimationSettings::default();
+        settings.set(AnimationSurface::Files, value);
+        settings.spec(AnimationSurface::Files)
+    }
+
+    fn stepped(field: AnimationField, current: AnimationValue, direction: SettingDirection) -> AnimationValue {
+        adjust_animation(spec(current), field, direction)
+    }
+
+    #[test]
+    fn the_animation_step_ranges_wrap_and_keep_their_step() {
+        for (field, low, mid, high, step) in [
+            (
+                AnimationField::Slide,
+                AnimationValue::Slide(0),
+                AnimationValue::Slide(10),
+                AnimationValue::Slide(32),
+                AnimationValue::Slide(11),
+            ),
+            (
+                AnimationField::Ms,
+                AnimationValue::Ms(0),
+                AnimationValue::Ms(500),
+                AnimationValue::Ms(10_000),
+                AnimationValue::Ms(600),
+            ),
+            (
+                AnimationField::Fade,
+                AnimationValue::Fade(0),
+                AnimationValue::Fade(50),
+                AnimationValue::Fade(100),
+                AnimationValue::Fade(60),
+            ),
+            (
+                AnimationField::Stagger,
+                AnimationValue::Stagger(0),
+                AnimationValue::Stagger(50),
+                AnimationValue::Stagger(100),
+                AnimationValue::Stagger(60),
+            ),
+        ] {
+            assert_eq!(stepped(field, high, SettingDirection::Next), low, "{field:?} wraps at the top");
+            assert_eq!(stepped(field, low, SettingDirection::Previous), high, "{field:?} wraps at the bottom");
+            assert_eq!(stepped(field, mid, SettingDirection::Next), step, "{field:?} moves by one step");
+        }
     }
 }

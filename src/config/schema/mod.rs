@@ -2773,6 +2773,21 @@ mod tests {
 
         let example = include_str!("../../../config.example.toml");
         let table: toml::Table = toml::from_str(example).expect("the example is valid TOML");
+        // The inline comment is the schema help, so a stale generator drifts
+        // here even when the TOML values still match.
+        let mut helps: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
+        let mut section = String::new();
+        for line in example.lines() {
+            let trimmed = line.trim();
+            if let Some(name) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                section = name.to_owned();
+                continue;
+            }
+            let Some((code, help)) = trimmed.split_once('#') else { continue };
+            if let Some((key, _)) = code.trim().split_once('=') {
+                helps.insert((section.clone(), key.trim().to_owned()), help.trim().to_owned());
+            }
+        }
         let keys = crate::keys::config::KeyConfig::default();
         for spec in specs() {
             match spec.key {
@@ -2852,6 +2867,9 @@ mod tests {
                     assert_eq!(value, &default, "{}.{} shows its default", spec.section, spec.toml_key);
                     validate(spec.key, value).unwrap_or_else(|_| panic!("{}.{} is valid", spec.section, spec.toml_key));
                 }
+            }
+            if let Some(help) = helps.get(&(spec.section.to_owned(), spec.toml_key.to_owned())) {
+                assert_eq!(help, spec.help, "{}.{} help matches the schema", spec.section, spec.toml_key);
             }
         }
         for (section, value) in &table {

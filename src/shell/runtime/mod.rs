@@ -7021,6 +7021,39 @@ mod tests {
     }
 
     #[test]
+    fn the_scrim_shade_holds_through_the_exit_and_drops_when_it_settles() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(crate::config::AnimationSurface::Menu, crate::config::AnimationValue::Enabled(true));
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::AnimationsChanged(animations)));
+        app.advance(Duration::from_millis(20));
+
+        open_escape_menu(&app);
+        assert!(runtime.borrow().icon_runtime.scrim_shade().is_some(), "the target shade applies at open");
+
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::EscapeMenu));
+        app.advance(Duration::from_millis(20));
+        assert!(matches!(runtime.borrow().state.menu_phase(), Some(crate::shell::state::OverlayPhase::Closing { .. })));
+        assert!(
+            runtime.borrow().icon_runtime.scrim_shade().is_some(),
+            "the shade stays for the whole exit, matching the fading scrim"
+        );
+
+        // The entrance ticker itself is covered by the overlay unit tests; here
+        // the settled token is delivered directly so the shade drop is exact.
+        let token = match runtime.borrow().state.menu_phase() {
+            Some(crate::shell::state::OverlayPhase::Closing { token }) => token,
+            other => panic!("expected a closing menu, got {other:?}"),
+        };
+        let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::MenuExitSettled { token }));
+        app.advance(Duration::from_millis(20));
+        assert!(runtime.borrow().state.menu_view().is_none(), "the exit settled");
+        assert!(runtime.borrow().icon_runtime.scrim_shade().is_none(), "the shade drops exactly at the end");
+    }
+
+    #[test]
     fn the_palette_opens_on_the_first_row() {
         use crate::keys::action::Action;
         let app = TestApp::new(120, 24);
