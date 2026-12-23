@@ -109,13 +109,15 @@ pub(super) fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direc
     *selected = match direction {
         Move::First => Some(first),
         Move::Last => Some(last),
-        Move::Up => match selected.and_then(|current| indices.iter().rev().find(|index| **index < current)) {
-            Some(index) => Some(*index),
-            None => *selected,
+        // The first move in a direction starts at its edge, so a fresh menu
+        // never swallows the first Up or Down.
+        Move::Up => match *selected {
+            None => Some(last),
+            Some(current) => indices.iter().rev().find(|index| **index < current).copied().or(Some(current)),
         },
-        Move::Down => match selected.and_then(|current| indices.iter().find(|index| **index > current)) {
-            Some(index) => Some(*index),
-            None => *selected,
+        Move::Down => match *selected {
+            None => Some(first),
+            Some(current) => indices.iter().find(|index| **index > current).copied().or(Some(current)),
         },
     };
 }

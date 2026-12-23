@@ -333,7 +333,12 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
         match value.as_table() {
             Some(surfaces) => {
                 let mut surfaces: Vec<_> = surfaces.iter().collect();
-                surfaces.sort_by(|first, second| first.0.cmp(second.0));
+                // The directory bar is the top bar's container and shares its
+                // spec, so it sorts last: when both sections set the same
+                // field, the alias applies after and wins.
+                surfaces.sort_by(|first, second| {
+                    (first.0 == "directory-bar", first.0).cmp(&(second.0 == "directory-bar", second.0))
+                });
                 for (surface, value) in surfaces {
                     collect_section(&format!("animations.{surface}"), value, buckets, warnings);
                 }
@@ -438,7 +443,12 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
         };
         let bucket = bucket_for(buckets, config_key);
         if moved {
-            if bucket.iter().any(|(owned, _, _)| *owned == config_key) {
+            // A current-section entry wins only when it validates. An invalid
+            // one still leaves its warning, and the legacy value lands after
+            // it, so the two paths agree on what survives a save.
+            let current_wins =
+                bucket.iter().any(|(owned, _, value)| *owned == config_key && validate(config_key, value).is_ok());
+            if current_wins {
                 continue;
             }
             warnings.push(ConfigWarning::MovedSetting {
@@ -446,7 +456,8 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
                 to: format!("{}.{}", super::schema::section_of(config_key), super::schema::toml_key_of(config_key)),
             });
         }
-        bucket.push((config_key, format!("{section}.{toml_key}"), value.clone()));
+        let value = if moved { super::schema::legacy_value(config_key, value) } else { value.clone() };
+        bucket.push((config_key, format!("{section}.{toml_key}"), value));
     }
 }
 
@@ -480,9 +491,12 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     {
         collect_section(section, value, &mut buckets, &mut warnings);
     }
-    for (section, value) in
-        sections.iter().filter(|(section, _)| matches!(section.as_str(), "theme" | "ui" | "browser"))
-    {
+    // Legacy sections follow the same precedence the save normalizer uses, so
+    // a duplicate alias resolves identically before and after a save.
+    let mut legacy: Vec<(&String, &Value)> =
+        sections.iter().filter(|(section, _)| super::schema::legacy_section_rank(section).is_some()).copied().collect();
+    legacy.sort_by_key(|(section, _)| super::schema::legacy_section_rank(section).unwrap_or(u8::MAX));
+    for (section, value) in legacy {
         collect_section(section, value, &mut buckets, &mut warnings);
     }
 
@@ -1395,14 +1409,47 @@ mod tests {
     fn an_invalid_ui_style_falls_back_to_solid_with_an_exact_warning() {
         let path = TestPath::new("invalid-ui-style");
         let loaded =
-            load_text(&path, "[appearance]\nui-style = \"outline-partial\"\n").expect("the UI style should fall back");
+            load_text(&path, "[appearance]\nui-style = \"outline-whole\"\n").expect("the UI style should fall back");
 
         assert_eq!(loaded.config.ui.style(), UiStyle::Solid);
         assert_eq!(loaded.warnings.len(), 1);
         assert_eq!(
             loaded.warnings[0].to_string(),
-            "Settings warning: 'appearance.ui-style' = 'outline-partial' isn't valid; expected one of solid, outline. Using 'solid'."
+            "Settings warning: 'appearance.ui-style' = 'outline-whole' isn't valid; expected one of solid, outline. Using 'solid'."
         );
+    }
+
+    #[test]
+    fn legacy_sort_and_ui_style_spellings_load_canonically() {
+        let path = TestPath::new("legacy-sort-and-style");
+        let loaded = load_text(&path, "[ui]\nsort-mode = \"mtime\"\nui-style = \"outline-partial\"\n")
+            .expect("the legacy spellings should load");
+
+        assert_eq!(loaded.config.browser.sort(), crate::browser::SortMode::Modified);
+        assert_eq!(loaded.config.ui.style(), UiStyle::Outline);
+        assert!(
+            loaded.warnings.iter().all(|warning| matches!(warning, ConfigWarning::MovedSetting { .. })),
+            "aliases load without an invalid-value warning: {:?}",
+            loaded.warnings
+        );
+    }
+
+    #[test]
+    fn the_legacy_follow_terminal_flag_selects_the_system_theme() {
+        let path = TestPath::new("follow-terminal");
+        let loaded = load_text(&path, "[ui]\nfollow-terminal = true\n").expect("the flag should load");
+        assert!(loaded.config.theme.name().is_system(), "true follows the terminal palette");
+        assert!(
+            loaded.warnings.iter().any(
+                |warning| matches!(warning, ConfigWarning::MovedSetting { from, .. } if from == "ui.follow-terminal")
+            ),
+            "the move is reported: {:?}",
+            loaded.warnings
+        );
+
+        let path = TestPath::new("follow-terminal-off");
+        let loaded = load_text(&path, "[ui]\nfollow-terminal = false\n").expect("the flag should load");
+        assert_eq!(loaded.config.theme.name(), &ThemeName::default(), "false keeps the default palette");
     }
 
     #[test]
@@ -2398,6 +2445,19 @@ mod tests {
             warning,
             ConfigWarning::InvalidValue { setting, .. } if setting == "context-menu.layout"
         )));
+    }
+
+    #[test]
+    fn the_directory_bar_alias_wins_a_shared_animation_field() {
+        let path = TestPath::new("animation-alias");
+        let loaded =
+            load_text(&path, "[animations.top-bar]\nfade = 20\nms = 300\n\n[animations.directory-bar]\nfade = 80\n")
+                .expect("both sections should load");
+
+        let spec = loaded.config.animations.spec(crate::config::AnimationSurface::TopBar);
+        assert_eq!(spec.fade(), 80, "the alias section applies last");
+        assert_eq!(spec.ms(), 300, "a field only the top bar sets survives");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]

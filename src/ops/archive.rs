@@ -183,38 +183,65 @@ fn run_extract(sink: &EventSink, controls: &OpControls, job: &ExtractJob) -> Res
     }
     let cancel = controls.cancel_flag();
     let file = crate::sys::path::canonicalize(&job.archive).unwrap_or_else(|_| job.archive.clone());
-    // An exotic tar filter has no in-process codec, so its decompression is
-    // external and everything after it is the ordinary tar path.
-    if crate::fs::archive::format::is_exotic_tar(&file) {
-        // Only decompression is external: the filter's stdout feeds the same
-        // in-process tar walk and no-follow stage as every other format.
-        let source =
-            crate::fs::archive::external::open_exotic_tar(&file, controls.cancel_token()).map_err(archive_fault)?;
-        check_free_space(&job.destination, 0).map_err(archive_fault)?;
-        let stage = Stage::create(&file, &job.destination).map_err(archive_fault)?;
-        return run_stage(sink, controls, job.id, stage, source, &Selection::All, PathBuf::new(), 0);
-    }
     let metadata = crate::sys::stat::stat(&file)?;
     let identity = ArchiveIdentity {
         file: file.clone(),
         size: metadata.st_size.cast_unsigned(),
         modified: crate::sys::stat::modified_time(&metadata),
     };
-    // The member table is built here, on the pool, never on the UI thread.
-    let index = crate::fs::archive::index::build(&file, identity, cancel).map_err(archive_fault)?;
-    let (selection, strip, expected, single_file) = plan(job, &index);
-    if let ExtractMembers::One(member) = &job.members
-        && !index.members().any(|(path, _)| path == member)
-    {
-        return Err(archive_fault(ArchiveError::NoSuchFolder));
-    }
+    // An exotic tar filter has no in-process codec, so its decompression is
+    // external and everything after it is the ordinary tar path. Its stream is
+    // indexed first so the same selection, strip, and size estimate apply.
+    let exotic = crate::fs::archive::format::is_exotic_tar(&file);
+    let index = if exotic {
+        let mut source =
+            crate::fs::archive::external::open_exotic_tar(&file, controls.cancel_token()).map_err(archive_fault)?;
+        ArchiveIndex::from_source(file.clone(), identity.clone(), source.as_mut(), cancel).map_err(archive_fault)?
+    } else {
+        // The member table is built here, on the pool, never on the UI thread.
+        crate::fs::archive::index::build(&file, identity.clone(), cancel).map_err(archive_fault)?
+    };
+    let (selection, strip, expected, single_file) = checked_plan(job, &index)?;
     check_free_space(&job.destination, expected).map_err(archive_fault)?;
-    let source = open_archive(&file).map_err(archive_fault)?;
+    let source = if exotic {
+        crate::fs::archive::external::open_exotic_tar(&file, controls.cancel_token()).map_err(archive_fault)?
+    } else {
+        open_archive(&file).map_err(archive_fault)?
+    };
+    // The archive is opened again by path: a file swapped since the index was
+    // built would stream members the plan never saw.
+    let reopened = crate::sys::stat::stat(&file)?;
+    if !unchanged(&metadata, &reopened) {
+        return Err(archive_fault(ArchiveError::SourceChanged));
+    }
     if let Some(final_name) = single_file {
         return run_single_file(sink, controls, job, source, &selection, final_name, expected);
     }
     let stage = Stage::create(&file, &job.destination).map_err(archive_fault)?;
     run_stage(sink, controls, job.id, stage, source, &selection, strip, expected)
+}
+
+/// The plan for one extraction, refusing an exact member the archive lacks.
+fn checked_plan(job: &ExtractJob, index: &ArchiveIndex) -> Result<(Selection, PathBuf, u64, Option<PathBuf>), Fault> {
+    let planned = plan(job, index);
+    if let ExtractMembers::One(member) = &job.members
+        && !index.members().any(|(path, _)| path == member)
+    {
+        return Err(archive_fault(ArchiveError::NoSuchFolder));
+    }
+    Ok(planned)
+}
+
+/// Whether `after` still describes the archive `before` did.
+///
+/// The index is built from one open of the file and the member stream from
+/// another, so the reopen is compared by identity, size, and modification time.
+fn unchanged(before: &rustix::fs::Stat, after: &rustix::fs::Stat) -> bool {
+    before.st_dev == after.st_dev
+        && before.st_ino == after.st_ino
+        && before.st_size == after.st_size
+        && before.st_mtime == after.st_mtime
+        && before.st_mtime_nsec == after.st_mtime_nsec
 }
 
 /// Stream one member into an exclusive temp sibling.
@@ -506,6 +533,76 @@ mod tests {
         assert_eq!(strip, PathBuf::new(), "the common parent of the selected rows");
         assert_eq!(expected, 3, "every selected regular file counts its size");
         assert_eq!(single, None);
+    }
+
+    #[test]
+    fn a_reopened_archive_must_still_be_the_indexed_one() {
+        let root = std::env::temp_dir().join(format!("tfm-ops-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the temp tree");
+        let path = root.join("a.zip");
+        std::fs::write(&path, b"first").expect("the archive");
+        let before = crate::sys::stat::stat(&path).expect("the stat");
+        let same = crate::sys::stat::stat(&path).expect("the stat again");
+        assert!(super::unchanged(&before, &same), "the same file is unchanged");
+
+        std::fs::write(&path, b"a much longer second").expect("the rewrite");
+        let after = crate::sys::stat::stat(&path).expect("the stat");
+        assert!(!super::unchanged(&before, &after), "a rewritten archive is not the indexed one");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_exotic_tar_extracts_only_the_selection() {
+        use crate::fs::archive::external::{self, ExternalFilter};
+        use crate::ops::{EventSink, OpControls};
+        use std::sync::{Arc, Mutex};
+
+        if !ExternalFilter::Lz4.available() || !external::tar_available() {
+            // The lz4 filter is a real external program; without it this path
+            // cannot be exercised at all.
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("tfm-ops-exotic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("out")).expect("the destination");
+        std::fs::create_dir_all(root.join("payload/dir")).expect("the tree");
+        std::fs::write(root.join("payload/dir/a.txt"), b"a").expect("the file");
+        std::fs::write(root.join("payload/other.txt"), b"other").expect("the file");
+        let parent = crate::sys::dir::open_dir(&root).expect("the parent");
+        let claimed =
+            crate::sys::file::create_exclusive_at(&parent, std::path::Path::new("a.tar.lz4")).expect("the claim");
+        external::create_tar(
+            &claimed,
+            &root.join("payload"),
+            &[PathBuf::from("dir"), PathBuf::from("other.txt")],
+            ExternalFilter::Lz4,
+            &AtomicBool::new(false),
+        )
+        .expect("the exotic tar");
+        drop(claimed);
+
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&stages);
+        let sink: EventSink = Arc::new(move |event| {
+            if let crate::ops::OpEvent::Staged { stage, .. } = event {
+                collected.lock().expect("the stage list").push(stage);
+            }
+        });
+        let job = ExtractJob {
+            id: OpId::new(1),
+            archive: root.join("a.tar.lz4"),
+            members: ExtractMembers::Under(PathBuf::from("dir")),
+            destination: root.join("out"),
+        };
+
+        super::run_extract(&sink, &OpControls::new(), &job).expect("the extraction");
+
+        let stage = stages.lock().expect("the stage list").first().cloned().expect("one stage");
+        assert!(stage.join("a.txt").is_file(), "the selected member lands");
+        assert!(!stage.join("other.txt").exists(), "an unselected member is never extracted");
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

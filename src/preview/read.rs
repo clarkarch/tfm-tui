@@ -32,10 +32,15 @@ use crate::fs::archive::member::{MemberChunk, MemberData, Selection};
 use crate::fs::archive::reader::{ArchiveError, open_archive};
 use crate::fs::archive::{ArchiveIndexCache, index_for, scheme};
 use crate::sys::file::{CappedRead, read_capped};
+use crate::sys::proc;
 use rustix::io::Errno;
 use std::path::Path;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// The longest one privileged read child may run before it is killed.
+pub(super) const CHILD_READ_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One quiet, non-interactive privileged read.
 ///
@@ -78,23 +83,43 @@ impl PrivilegedRead for SudoRead {
 /// The read end is dropped before waiting, so a writer larger than the cap sees
 /// the closed pipe and dies of SIGPIPE; that non-success status is not a read
 /// failure, so a head with bytes is kept. Only an empty read with a failed
-/// status yields `None`, as when sudo refuses. A read error kills and reaps the
-/// child.
+/// status yields `None`, as when sudo refuses. The child runs under a deadline:
+/// on expiry it is killed and reaped, so one wedged child cannot disable every
+/// later preview.
 pub(super) fn read_child_head(child: &mut Child, cap: usize) -> Option<CappedRead> {
+    read_child_head_deadline(child, cap, CHILD_READ_DEADLINE)
+}
+
+/// [`read_child_head`] with an explicit deadline, so a test can wedge a child.
+pub(super) fn read_child_head_deadline(child: &mut Child, cap: usize, deadline: Duration) -> Option<CappedRead> {
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = proc::kill_and_wait(child);
         return None;
     };
-    let read = read_capped(&stdout, cap);
+    if proc::set_nonblock(&stdout).is_err() {
+        drop(stdout);
+        let _ = proc::kill_and_wait(child);
+        return None;
+    }
+    let started = Instant::now();
+    // Read one byte past the cap so an exactly-cap child is complete, not
+    // truncated, while a longer one is known to be truncated.
+    let mut bytes = Vec::new();
+    let outcome = proc::read_until_deadline(&stdout, &mut bytes, cap.saturating_add(1), deadline);
     drop(stdout);
-    if let Ok(read) = read {
-        let success = child.wait().is_ok_and(|status| status.success());
-        if success || !read.bytes.is_empty() { Some(read) } else { None }
-    } else {
-        let _ = child.kill();
-        let _ = child.wait();
-        None
+    match outcome {
+        Ok(proc::LimitedRead::Complete) => {}
+        Ok(proc::LimitedRead::Expired) | Err(_) => {
+            let _ = proc::kill_and_wait(child);
+            return None;
+        }
+    }
+    let truncated = bytes.len() > cap;
+    bytes.truncate(cap);
+    let remaining = deadline.saturating_sub(started.elapsed());
+    match proc::wait_deadline(child, remaining) {
+        Ok(Some(status)) if status.success() || !bytes.is_empty() => Some(CappedRead { bytes, truncated }),
+        _ => None,
     }
 }
 

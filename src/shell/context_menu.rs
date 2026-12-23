@@ -2,10 +2,10 @@
 //!
 //! ## States
 //!
-//! A menu is one [`ContextMenu`]. `selected` is `None` or an actionable row;
-//! `selected` is `None` or a command or submenu row, never a separator. `submenu` names one live submenu
-//! row. Movement skips non-actionable rows. Opening another parent closes the
-//! previous submenu and closing closes the submenu first.
+//! A menu is one [`ContextMenu`]. `selected` is `None` or an actionable row,
+//! never a separator. `submenu` names one live submenu row. Movement skips
+//! non-actionable rows. Opening another parent closes the previous submenu and
+//! closing closes the submenu first.
 //!
 //! ## Events and owners
 //!
@@ -21,18 +21,14 @@
 //! - The submenu parent is a live, visible submenu row.
 //! - `submenu` depth is one.
 
+// The menu model is crate-visible only, and its builder table is one cohesive
+// match with repeated row shapes.
 #![allow(
     unreachable_pub,
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
     clippy::struct_excessive_bools,
-    clippy::indexing_slicing,
     clippy::match_same_arms,
-    clippy::needless_pass_by_value,
     clippy::collapsible_if,
-    clippy::len_zero,
-    clippy::assert_is_empty,
-    reason = "the menu builder table is one cohesive structure"
+    reason = "the menu model is crate-visible and its row table is one cohesive match"
 )]
 
 mod build;
@@ -394,12 +390,12 @@ impl ContextMenu {
         let row = self.rows.get(index)?.clone();
         match row {
             MenuRow::Submenu { action: Some(command), enabled: true, .. } => Some(self.command_activation(command)),
-            MenuRow::Submenu { id, .. } => {
+            MenuRow::Submenu { id, enabled: true, .. } => {
                 self.open_submenu(id);
                 Some(Activation::Submenu(id))
             }
             MenuRow::Command { command, enabled: true, .. } => Some(self.command_activation(command)),
-            MenuRow::Command { .. } | MenuRow::Divider | MenuRow::Blank => None,
+            MenuRow::Submenu { .. } | MenuRow::Command { .. } | MenuRow::Divider | MenuRow::Blank => None,
         }
     }
 
@@ -742,6 +738,7 @@ fn actionable(rows: &[MenuRow]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::assert_is_empty, reason = "tests assert emptiness of built rows directly")]
     use super::{Activation, Build, ContextMenu, MENU_WIDTH, MenuArea, MenuTargets, Move};
     use crate::config::context_menu::{
         BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommand, MenuCommand, MenuEntry, MenuSurface,
@@ -822,6 +819,70 @@ mod tests {
         let second = menu.selected().expect("the cursor should move");
         assert!(second > first);
         assert!(menu.rows()[second].actionable());
+    }
+
+    #[test]
+    fn the_first_move_starts_at_the_near_edge() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.move_selection(Move::Down);
+        let first = menu.rows().iter().position(super::MenuRow::actionable).expect("an actionable row");
+        assert_eq!(menu.selected(), Some(first), "the first Down selects the first row");
+
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.move_selection(Move::Up);
+        let last = menu.rows().iter().rposition(super::MenuRow::actionable).expect("an actionable row");
+        assert_eq!(menu.selected(), Some(last), "the first Up selects the last row");
+    }
+
+    #[test]
+    fn the_first_flyout_move_starts_at_the_near_edge() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        open_default_submenu(&document, &mut menu);
+        assert_eq!(menu.submenu().and_then(super::MenuSubmenu::selected), None);
+        menu.move_selection(Move::Down);
+        let first = menu
+            .submenu()
+            .expect("the submenu stays open")
+            .rows()
+            .iter()
+            .position(super::MenuRow::actionable)
+            .expect("an actionable row");
+        assert_eq!(menu.submenu().and_then(super::MenuSubmenu::selected), Some(first));
+
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        open_default_submenu(&document, &mut menu);
+        menu.move_selection(Move::Up);
+        let last = menu
+            .submenu()
+            .expect("the submenu stays open")
+            .rows()
+            .iter()
+            .rposition(super::MenuRow::actionable)
+            .expect("an actionable row");
+        assert_eq!(menu.submenu().and_then(super::MenuSubmenu::selected), Some(last));
+    }
+
+    #[test]
+    fn a_disabled_submenu_row_does_not_open() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("elsewhere".to_owned(), "Elsewhere".to_owned());
+        // The surface list decides the row's enabled state, while a relevant
+        // child keeps it a submenu row instead of degrading it.
+        submenu.surfaces = vec![MenuSurface::Sidebar];
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.push(MenuEntry::Submenu(id));
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let index = menu
+            .rows()
+            .iter()
+            .position(|row| matches!(row, super::MenuRow::Submenu { id: row_id, enabled: false, .. } if *row_id == id))
+            .expect("the submenu row is disabled");
+        assert_eq!(menu.activate(MenuArea::Main, Some(index)), None);
+        assert!(menu.submenu().is_none(), "a disabled submenu never opens");
     }
 
     #[test]

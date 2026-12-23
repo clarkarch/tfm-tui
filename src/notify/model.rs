@@ -36,9 +36,11 @@
 //! - `clear` removes every toast and every timer immediately.
 
 mod geometry;
+mod progress;
+
+pub use progress::{ProgressControl, ProgressEvent, ProgressOutcome, ProgressStatus, ProgressUnit};
 
 use super::desktop::DesktopOutcome;
-use super::progress::{ProgressSnapshot, ProgressStart};
 use crate::config::notification::{BarStyle, ToastPosition};
 
 /// The visual and severity level of one toast.
@@ -119,42 +121,6 @@ pub struct ToastBody {
     compact_rows: usize,
     expanded_rows: usize,
     can_expand: bool,
-}
-
-/// The unit a progress toast counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressUnit {
-    /// Bytes.
-    Bytes,
-    /// Filesystem members.
-    Members,
-}
-
-/// A settled progress state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressStatus {
-    /// Still moving.
-    Running,
-    /// Blocked at a checkpoint.
-    Paused,
-    /// Finished successfully.
-    Done,
-    /// Stopped by a failure.
-    Failed,
-    /// Stopped by the user.
-    Cancelled,
-}
-
-/// What a progress toast can ask of its operation.
-pub trait ProgressControl: Send + Sync + std::fmt::Debug {
-    /// Ask the operation to pause.
-    fn pause(&self);
-    /// Ask the operation to resume.
-    fn resume(&self);
-    /// Ask the operation to cancel.
-    fn cancel(&self);
-    /// Whether the operation is paused.
-    fn paused(&self) -> bool;
 }
 
 /// The plain or progress payload of one toast.
@@ -874,103 +840,6 @@ impl ToastModel {
         }
     }
 
-    /// Start one progress toast.
-    pub fn progress_started(&mut self, start: ProgressStart<'_>) -> (ToastId, Vec<Effect>) {
-        let ProgressStart { verb, unit, total, control, width, height, measure } = start;
-        self.width = width;
-        self.height = height;
-        let message = ProgressSnapshot { done: 0, total, unit }.sentence(&verb, ProgressStatus::Running);
-        let body = self.body(&message, 6, measure);
-        let incoming =
-            u16::try_from(body.compact_rows()).unwrap_or(u16::MAX).saturating_add(6).saturating_add(self.border);
-        let mut effects = self.evict_for_capacity(incoming);
-        let id = ToastId(self.next_id);
-        self.next_id = self.next_id.wrapping_add(1);
-        self.toasts.push(Toast {
-            id,
-            level: Level::Info,
-            title: verb.clone(),
-            message,
-            body,
-            count: 1,
-            phase: Phase::Visible { lifetime: Lifetime::Sticky, holds: std::collections::BTreeSet::new() },
-            kind: ToastKind::Progress { verb, done: 0, total, unit, status: ProgressStatus::Running, control },
-            collapse_generation: 0,
-        });
-        (id, {
-            effects.push(self.bump());
-            effects
-        })
-    }
-
-    /// Apply one progress counter or state event.
-    ///
-    /// Every event rebuilds the sentence and re-wraps the body, so the card
-    /// grows and shrinks with its text.
-    pub fn progress(&mut self, id: ToastId, event: ProgressEvent, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        let Some(index) = self.find(id) else {
-            return Vec::new();
-        };
-        let mut effects = Vec::new();
-        {
-            let Some(toast) = self.toasts.get_mut(index) else {
-                return Vec::new();
-            };
-            let ToastKind::Progress { done, total, status, .. } = &mut toast.kind else {
-                return Vec::new();
-            };
-            match event {
-                ProgressEvent::Counted { done: next, total: next_total } => {
-                    *done = next;
-                    if let Some(next_total) = next_total {
-                        *total = Some(next_total);
-                    }
-                }
-                ProgressEvent::Paused => *status = ProgressStatus::Paused,
-                ProgressEvent::Resumed => *status = ProgressStatus::Running,
-                ProgressEvent::Settled(outcome) => {
-                    *status = match outcome {
-                        ProgressOutcome::Done => ProgressStatus::Done,
-                        ProgressOutcome::Failed => ProgressStatus::Failed,
-                        ProgressOutcome::Cancelled => ProgressStatus::Cancelled,
-                    };
-                    if matches!(outcome, ProgressOutcome::Done | ProgressOutcome::Cancelled) {
-                        // Keep pointer and expansion holds; only the focus hold
-                        // is rebuilt for the new timed phase.
-                        let mut holds = match &toast.phase {
-                            Phase::Visible { holds, .. } => holds.clone(),
-                            Phase::Fading { .. } => std::collections::BTreeSet::new(),
-                        };
-                        let _ = holds.remove(&HoldReason::Unfocused);
-                        if !self.focused {
-                            let _ = holds.insert(HoldReason::Unfocused);
-                        }
-                        toast.phase =
-                            Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: 1000, generation: 1 }, holds };
-                        if self.focused && !toast.expanded() {
-                            effects.push(Effect::ArmExpiry { id, generation: 1, after_ms: 1000 });
-                        }
-                    }
-                }
-            }
-        }
-        let sentence = self.toasts.get(index).and_then(|toast| match &toast.kind {
-            ToastKind::Progress { verb, done, total, unit, status, .. } => {
-                Some(ProgressSnapshot { done: *done, total: *total, unit: *unit }.sentence(verb, *status))
-            }
-            ToastKind::Plain => None,
-        });
-        if let Some(sentence) = sentence {
-            let body = self.body(&sentence, 6, measure);
-            if let Some(toast) = self.toasts.get_mut(index) {
-                toast.message = sentence;
-                toast.body = body;
-            }
-        }
-        effects.push(self.bump());
-        effects
-    }
-
     fn start_fade(&mut self, index: usize) -> Vec<Effect> {
         let Some(toast) = self.toasts.get_mut(index) else {
             return Vec::new();
@@ -988,35 +857,6 @@ impl ToastModel {
     }
 }
 
-/// One progress model event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressEvent {
-    /// New counters.
-    Counted {
-        /// Completed units.
-        done: u64,
-        /// The total, when known.
-        total: Option<u64>,
-    },
-    /// The operation paused.
-    Paused,
-    /// The operation resumed.
-    Resumed,
-    /// The operation settled.
-    Settled(ProgressOutcome),
-}
-
-/// How a progress operation settled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressOutcome {
-    /// Finished.
-    Done,
-    /// Failed.
-    Failed,
-    /// Cancelled.
-    Cancelled,
-}
-
 /// A simple ASCII and wide-character measure for model-only tests.
 #[must_use]
 pub fn plain_width(text: &str) -> u32 {
@@ -1029,9 +869,10 @@ fn is_wide(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Effect, HoldReason, Level, Lifetime, Phase, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStart,
-        ProgressStatus, ProgressUnit, Toast, ToastDraft, ToastId, ToastKind, ToastModel,
+        Effect, HoldReason, Level, Lifetime, Phase, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStatus,
+        ProgressUnit, Toast, ToastDraft, ToastId, ToastKind, ToastModel,
     };
+    use crate::notify::progress::ProgressStart;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1506,6 +1347,43 @@ mod tests {
         }
         let fade = model.expire(id, 1);
         assert!(fade.iter().any(|effect| matches!(effect, Effect::Fade { .. })));
+    }
+
+    /// The expiry generation one effect list armed.
+    fn expiry_generation(effects: &[Effect]) -> Option<u64> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::ArmExpiry { generation, .. } => Some(*generation),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_progress_event_never_resurrects_a_fading_toast() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Bytes, Some(10), control);
+        let settle = model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width);
+        let generation = expiry_generation(&settle).expect("the settle arms an expiry");
+        let fade = model.expire(id, generation);
+        assert!(fade.iter().any(|effect| matches!(effect, Effect::Fade { .. })));
+        assert!(matches!(model.toasts()[0].phase(), Phase::Fading { .. }));
+        assert_eq!(model.progress(id, ProgressEvent::Counted { done: 5, total: Some(10) }, &width), Vec::new());
+        assert_eq!(model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width), Vec::new());
+        assert!(matches!(model.toasts()[0].phase(), Phase::Fading { .. }), "the fade is not resurrected");
+    }
+
+    #[test]
+    fn a_second_settle_uses_the_next_generation() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Bytes, Some(10), control);
+        let first = expiry_generation(&model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width))
+            .expect("the first settle arms an expiry");
+        let second = expiry_generation(&model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width))
+            .expect("the second settle re-arms");
+        assert!(second > first, "the new clock retires the old generation");
+        assert!(model.expire(id, first).is_empty(), "the retired timer cannot expire it");
+        assert!(model.expire(id, second).iter().any(|effect| matches!(effect, Effect::Fade { .. })));
     }
 
     #[test]

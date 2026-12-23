@@ -21,6 +21,7 @@ pub(super) fn build_files(
     theme: &Theme,
     resolved: &ResolvedTheme,
     proxy: &AppProxy,
+    side: crate::panes::layout::PaneSide,
 ) -> FileWidgets {
     let tab_strip =
         View::new(app).row().height(1).min_height(1).bg(theme.background).padding_x(TAB_STRIP_PAD_X).visible(false);
@@ -73,6 +74,7 @@ pub(super) fn build_files(
 
     FileWidgets {
         root,
+        side: std::rc::Rc::new(std::cell::Cell::new(side)),
         tab_strip,
         directory_bar,
         body,

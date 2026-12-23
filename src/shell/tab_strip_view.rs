@@ -77,8 +77,8 @@ const CLOSE_ICON_SLOT: IconSlotSize = IconSlotSize::new(CLOSE_SLOT_W, 1);
 const PLUS_ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 
 /// The last rebuilt shape: chip identities with titles, the active index, the
-/// chip widths, and the first shown tab. A hover changes none of it.
-type StripSignature = (Vec<(u64, String)>, usize, Vec<u16>, usize);
+/// chip widths, and the shown window. A hover changes none of it.
+type StripSignature = (Vec<(u64, String)>, usize, Vec<u16>, usize, usize);
 
 /// One pointer input from the strip, resolved against real tab indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,6 +336,7 @@ impl TabStripView {
             model.active,
             layout.widths.clone(),
             layout.start,
+            layout.end,
         );
         if self.signature.as_ref() != Some(&signature) {
             self.rebuild(model, ids, &layout, paint);
@@ -353,7 +354,7 @@ impl TabStripView {
             .iter()
             .enumerate()
             .find(|(_, chip)| point_inside(chip.root.rect(), column, row))
-            .map(|(shown, _)| self.signature.as_ref().map_or(shown, |(_, _, _, start)| start.saturating_add(shown)))
+            .map(|(shown, _)| self.signature.as_ref().map_or(shown, |(_, _, _, start, _)| start.saturating_add(shown)))
     }
 
     fn rebuild(
@@ -539,7 +540,7 @@ impl TabStripView {
         #[cfg(test)]
         self.close_flatten.clear();
         for (shown, chip) in self.chips.iter_mut().enumerate() {
-            let index = self.signature.as_ref().map_or(shown, |(_, _, _, start)| start.saturating_add(shown));
+            let index = self.signature.as_ref().map_or(shown, |(_, _, _, start, _)| start.saturating_add(shown));
             let emphasis = if index == self.active {
                 Emphasis::Selected
             } else if self.hovered == Some(index) {
@@ -1235,5 +1236,16 @@ mod tests {
             "the chip reports the rebound pane: {:?}",
             sides.borrow()
         );
+    }
+
+    #[test]
+    fn a_window_end_change_rebuilds_the_strip() {
+        let app = TestApp::new(80, 24);
+        let (mut strip, _) = mounted_strip_titled(&app, &["a", "b", "c", "d", "e"], None);
+        // At the minimum width the window is `fit` chips from the active one.
+        sync_strip(&mut strip, &app, &["a", "b", "c", "d", "e"], 21);
+        assert_eq!(strip.chips.len(), 2, "avail 21 fits two chips");
+        sync_strip(&mut strip, &app, &["a", "b", "c", "d", "e"], 30);
+        assert_eq!(strip.chips.len(), 3, "the same start with a wider end remounts the strip");
     }
 }

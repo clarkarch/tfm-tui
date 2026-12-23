@@ -207,11 +207,13 @@ pub(super) fn install_input_handlers(
     let key_context = context_gate;
     let key_dialog = dialog_gate;
     app.on_key_capture(move |cx, key| {
+        let console_visible = cx.app().console().is_visible();
         // Releases exist only because repeat reporting is on. The workspace
         // routes presses itself, so a release would otherwise fire twice. The
         // terminal drawer is a real terminal: it needs releases and every
-        // repeat, so both gates skip it.
-        if gates_keys(focus.target()) {
+        // repeat, so both gates skip it. The console overlay above it is not a
+        // terminal, so its keys stay gated even while the drawer has focus.
+        if gates_input(focus.target(), console_visible) {
             if key.kind == KeyEventKind::Release {
                 cx.prevent_default();
                 return;
@@ -225,7 +227,7 @@ pub(super) fn install_input_handlers(
         // owns input: its focused body and frame handle Escape, +/-, Ctrl+O/P,
         // and Ctrl+S. Only closing it still routes through the shell, so the
         // focus it took can be given back.
-        if cx.app().console().is_visible() {
+        if console_visible {
             let stroke = opentui::keymap::Stroke::from_event(key).to_string();
             if key.matches("escape") || key_menu_input.app_action(&stroke) == Some(Action::Console) {
                 // Stop here so the focused console frame cannot act on the
@@ -438,16 +440,18 @@ pub(super) fn install_input_handlers(
             return;
         }
         if key_menu_input.is_active() {
+            let search = key_menu_input.search_focused();
             if key.matches("escape") {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
-            } else if key.matches("backspace") && key_menu_input.search_focused() {
-                // The focused search Input owns its own deletion.
-            } else if (key.matches("ctrl+c") || key.matches("ctrl+z")) && !key_menu_input.search_focused() {
+            } else if search && search_input_owns(key) {
+                // The focused search Input owns its editing keys: cursor
+                // movement, selection, deletion, clipboard, and undo.
+            } else if (key.matches("ctrl+c") || key.matches("ctrl+z")) && !search {
                 // Without a focused search Input the app default would quit or
                 // suspend; the focused Input owns copy and undo instead.
                 cx.prevent_default();
-            } else if key_menu_input.search_focused() && is_plain_char(key) {
+            } else if search && is_plain_char(key) {
                 // The search Input owns printable text so a bound letter still
                 // reaches the field.
             } else if let Some(menu_key) = menu_key(key) {
@@ -458,9 +462,7 @@ pub(super) fn install_input_handlers(
             {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::Action(action));
-            } else if !key_menu_input.search_focused()
-                && let Some(character) = typed_char(key)
-            {
+            } else if !search && let Some(character) = typed_char(key) {
                 cx.prevent_default();
                 let _ = key_proxy.send(RuntimeEvent::MenuKey(MenuKey::Char(character)));
             }
@@ -468,17 +470,37 @@ pub(super) fn install_input_handlers(
         }
 
         if key.matches("escape") {
-            if focus.target() != FocusTarget::Terminal {
-                cx.prevent_default();
-                if gesture_gate.is_live() {
-                    let _ = key_proxy.send(RuntimeEvent::GestureCancel);
-                } else if toast_gate.visible() {
-                    let _ = key_proxy.send(RuntimeEvent::ToastDismissNewest);
-                } else {
-                    let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
-                }
+            if focus.target() == FocusTarget::Terminal {
+                // The drawer owns its own Escape.
+                return;
             }
-            return;
+            if gesture_gate.is_live() {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::GestureCancel);
+                return;
+            }
+            if toast_gate.visible() {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::ToastDismissNewest);
+                return;
+            }
+            // Otherwise the live `Menu` binding decides: a default Escape
+            // opens the menu, a rebound or unbound Escape does not. The
+            // keymap check keeps the shortcut routing in one place.
+            let stroke = opentui::keymap::Stroke::from_event(key);
+            let menu_bound = keymap
+                .command_bindings(opentui::keymap::Visibility::Reachable, &[Action::Menu.command_name()])
+                .get(Action::Menu.command_name())
+                .is_some_and(|bindings| {
+                    bindings
+                        .iter()
+                        .any(|binding| matches!(binding.sequence.as_slice(), [part] if part.stroke == stroke))
+                });
+            if menu_bound {
+                cx.prevent_default();
+                let _ = key_proxy.send(RuntimeEvent::OpenMenu(super::MenuOpenSource::Escape));
+                return;
+            }
         }
 
         if focus.target() == FocusTarget::Terminal {
@@ -625,6 +647,14 @@ fn gates_keys(target: FocusTarget) -> bool {
     target != FocusTarget::Terminal
 }
 
+/// Whether one key must pass the release and repeat gates first.
+///
+/// The console overlay is not a terminal: while it is open its keys are gated
+/// even when the terminal drawer owns focus underneath it.
+fn gates_input(target: FocusTarget, console_visible: bool) -> bool {
+    gates_keys(target) || console_visible
+}
+
 /// The file action one arrow key carries while the search box hands it away.
 ///
 /// Shift keeps the range meaning, matching the file area's own bindings.
@@ -663,6 +693,17 @@ fn is_plain_char(key: &KeyEvent) -> bool {
     typed_char(key).is_some()
 }
 
+/// Whether the focused Settings search Input owns this key.
+///
+/// The Input is a real text widget, so its editing strokes must reach it
+/// untouched instead of being read as menu movement or an app shortcut. The
+/// menu keeps only the keys that move focus or confirm.
+fn search_input_owns(key: &KeyEvent) -> bool {
+    ["left", "right", "home", "end", "delete", "insert", "backspace", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z"]
+        .iter()
+        .any(|stroke| key.matches(*stroke))
+}
+
 /// The character this key types when no modifier owns it.
 ///
 /// The one owner of "plain": a character with no Ctrl, Alt, Super, Hyper, or
@@ -699,6 +740,30 @@ mod tests {
         assert_eq!(super::search_arrow_action(&key("shift+right").expect("shift+right")), Some(Action::RangeRight));
         assert_eq!(super::search_arrow_action(&key("home").expect("home")), None);
         assert_eq!(super::search_arrow_action(&key("a").expect("a")), None);
+    }
+
+    #[test]
+    fn the_focused_search_input_owns_editing_keys() {
+        let key = opentui::input::KeyEvent::from_shortcut;
+        for stroke in [
+            "left",
+            "right",
+            "home",
+            "end",
+            "delete",
+            "insert",
+            "backspace",
+            "ctrl+a",
+            "ctrl+c",
+            "ctrl+v",
+            "ctrl+x",
+            "ctrl+z",
+        ] {
+            assert!(super::search_input_owns(&key(stroke).expect(stroke)), "{stroke} stays with the Input");
+        }
+        for stroke in ["up", "down", "enter", "tab", "shift+tab", "escape", "a"] {
+            assert!(!super::search_input_owns(&key(stroke).expect(stroke)), "{stroke} stays with the menu");
+        }
     }
 
     #[test]
@@ -757,6 +822,49 @@ mod tests {
         assert!(!super::gates_keys(FocusTarget::Terminal), "the terminal drawer is a real terminal");
         assert!(super::gates_keys(FocusTarget::Workspace(WorkspaceRegion::Files)));
         assert!(super::gates_keys(FocusTarget::Menu));
+    }
+
+    #[test]
+    fn the_console_is_gated_even_over_the_terminal() {
+        use crate::shell::state::FocusTarget;
+        assert!(super::gates_input(FocusTarget::Terminal, true), "the console is not a terminal");
+        assert!(!super::gates_input(FocusTarget::Terminal, false), "a bare terminal keeps its releases");
+        assert!(super::gates_input(FocusTarget::Menu, false));
+    }
+
+    #[test]
+    fn escape_follows_the_live_menu_binding() {
+        use crate::config::writer::ConfigChange;
+        use crate::keys::action::Action;
+        use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+        use opentui::testing::TestApp;
+        use std::time::Duration;
+
+        fn runtime_with_menu_binding(
+            shortcuts: &[&str],
+        ) -> (TestApp, TempTree, std::rc::Rc<std::cell::RefCell<super::super::ShellRuntime>>) {
+            let app = TestApp::new(120, 24);
+            let tree = TempTree::new();
+            let runtime = thumbnail_runtime(&app, &tree);
+            app.proxy()
+                .send(crate::shell::runtime::RuntimeEvent::KeyChange(ConfigChange::Binding {
+                    action: Action::Menu,
+                    shortcuts: shortcuts.iter().map(|shortcut| (*shortcut).to_owned()).collect(),
+                }))
+                .expect("the binding sends");
+            app.advance(Duration::ZERO);
+            (app, tree, runtime)
+        }
+
+        let (app, _tree, runtime) = runtime_with_menu_binding(&["m"]);
+        app.press("escape");
+        assert!(runtime.borrow().state.menu_view().is_none(), "a rebound Escape does not open the menu");
+        app.press("m");
+        assert!(runtime.borrow().state.menu_view().is_some(), "the rebound Menu key opens it");
+
+        let (app, _tree, runtime) = runtime_with_menu_binding(&[]);
+        app.press("escape");
+        assert!(runtime.borrow().state.menu_view().is_none(), "an unbound Escape does nothing");
     }
 
     #[test]

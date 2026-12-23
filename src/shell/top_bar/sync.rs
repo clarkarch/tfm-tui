@@ -35,15 +35,19 @@ impl TopBarView {
             let generation = self.generation;
             let click_proxy = self.proxy.clone();
             let target = crumb.target.clone();
-            let side = self.side;
+            let click_side = self.side.clone();
             root.on_click(move |cx, _| {
                 cx.stop_propagation();
-                let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Crumb(target.clone()) });
+                let _ = click_proxy.send(RuntimeEvent::TopBarClick {
+                    side: click_side.get(),
+                    click: TopBarClick::Crumb(target.clone()),
+                });
             });
             let hover_proxy = self.proxy.clone();
+            let hover_side = self.side.clone();
             root.on_hover(move |_, hovered| {
                 let _ = hover_proxy.send(RuntimeEvent::TopBarHover {
-                    side,
+                    side: hover_side.get(),
                     target: TopBarHover::Crumb { generation, index },
                     hovered,
                 });
@@ -223,7 +227,7 @@ impl TopBarView {
         let border = u16::from(matches!(model.ui_style, UiStyle::Outline));
         let popup_width = POPUP_CONTENT_WIDTH.saturating_add(border.saturating_mul(2));
         let popup_height = POPUP_CONTENT_HEIGHT.saturating_add(border.saturating_mul(2));
-        let (left, top) = layout::sort_popup_position(
+        let (fallback_left, fallback_top) = layout::sort_popup_position(
             model.viewport,
             model.layout,
             model.ui_style,
@@ -234,6 +238,28 @@ impl TopBarView {
             popup_width,
             popup_height,
         );
+        // The bar's own mounted rect is pane-aware, while the layout math only
+        // knows the whole file region. Anchor to the real sort control when it
+        // has been laid out, so the popup follows the active pane in a split.
+        let bar = self.root.rect();
+        let sort = self.sort_control.rect();
+        let (left, top) = if bar.width > 0.0 && sort.width > 0.0 {
+            // Clamp inside this pane, not the whole viewport: the popup belongs
+            // to the pane that owns the sort control.
+            let bar_left = layout::screen_cell(bar.screen_x);
+            let bar_right = bar_left.saturating_add(layout::screen_cell(f64::from(bar.width)));
+            let left = layout::screen_cell(sort.screen_x).min(bar_right.saturating_sub(popup_width)).max(bar_left);
+            let bar_top = layout::screen_cell(bar.screen_y);
+            let below = bar_top.saturating_add(1);
+            let top = if below.saturating_add(popup_height) <= model.viewport.height {
+                below
+            } else {
+                bar_top.saturating_sub(popup_height)
+            };
+            (left, top.min(model.viewport.height.saturating_sub(popup_height)))
+        } else {
+            (fallback_left, fallback_top)
+        };
         // A floating popup keeps its raised fill in both styles. Outline only
         // adds the border, because the dimmed workspace stays outside it.
         let surface = theme.surface;

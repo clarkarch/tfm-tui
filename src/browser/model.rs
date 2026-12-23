@@ -158,7 +158,8 @@ impl SortMode {
         match text {
             "name" => Some(Self::Name),
             "size" => Some(Self::Size),
-            "modified" => Some(Self::Modified),
+            // `mtime` is the legacy spelling written by the old config.
+            "modified" | "mtime" => Some(Self::Modified),
             "type" => Some(Self::Type),
             _ => None,
         }

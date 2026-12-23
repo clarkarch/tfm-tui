@@ -13,10 +13,27 @@ use crate::sys;
 use crate::work::Priority;
 use opentui::prelude::App;
 use opentui::prelude::Cx;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Why a batch submission was refused before it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell::runtime) enum SubmitError {
+    /// No entry would have been submitted, so the batch could never settle.
+    Empty,
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("a batch needs at least one entry"),
+        }
+    }
+}
+
+impl std::error::Error for SubmitError {}
 
 impl ShellRuntime {
     #[allow(
@@ -33,9 +50,17 @@ impl ShellRuntime {
         moving: bool,
         destination: PathBuf,
         entries: Vec<(PathBuf, PathBuf)>,
-        tag: BatchTag,
+        mut tag: BatchTag,
     ) {
-        let mut claimed: Vec<PathBuf> = self.batches.values().flat_map(|batch| batch.planned.iter().cloned()).collect();
+        // One conflict owns the pending slot. A second submission would
+        // overwrite it and orphan the first prep's stages and entries.
+        if self.pending_entries.is_some() {
+            let _ = clean_stages(std::mem::take(&mut tag.stages), false);
+            self.push_info(app, "Finish the open conflict first.");
+            return;
+        }
+        let mut claimed: HashSet<PathBuf> =
+            self.batches.values().flat_map(|batch| batch.planned.iter().cloned()).collect();
         if let Some(PendingConflict::Transfer(prep)) = &self.pending_entries {
             claimed.extend(prep.claimed.iter().cloned());
             claimed.extend(prep.entries.iter().map(|entry| entry.to.clone()));
@@ -44,7 +69,7 @@ impl ShellRuntime {
         for (from, to) in entries {
             let (to, mode) = if !moving && from == to {
                 let fresh = unique_path_claimed(&from, &claimed);
-                claimed.push(fresh.clone());
+                claimed.insert(fresh.clone());
                 (fresh, EntryMode::Unique)
             } else if sys::stat::lstat(&to).is_ok() {
                 (to, EntryMode::Pending)
@@ -204,7 +229,7 @@ impl ShellRuntime {
         };
         if mode == EntryMode::Unique {
             entry.to = unique_path_claimed(&entry.to, &prep.claimed);
-            prep.claimed.push(entry.to.clone());
+            prep.claimed.insert(entry.to.clone());
         }
         entry.mode = mode;
     }
@@ -278,7 +303,7 @@ impl ShellRuntime {
             self.push_info(app, "Nothing to do: every item was skipped.");
             return;
         }
-        self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
+        let _ = self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
     }
 
     #[allow(clippy::too_many_arguments, reason = "one batch carries its label, unit, mode, destination, and entries")]
@@ -293,7 +318,13 @@ impl ShellRuntime {
         entries: Vec<PreparedEntry>,
         staging: Option<PathBuf>,
         mut tag: BatchTag,
-    ) {
+    ) -> Result<(), SubmitError> {
+        if entries.is_empty() {
+            // Nothing would be submitted, so the batch would arm a toast that
+            // can never settle. Clean the stages instead of leaking them.
+            let _ = clean_stages(std::mem::take(&mut tag.stages), false);
+            return Err(SubmitError::Empty);
+        }
         let notes = std::mem::take(&mut tag.notes);
         let history_generation = self.undo_history.fork();
         let replay_epoch = self.undo_history.replay_epoch();
@@ -385,6 +416,7 @@ impl ShellRuntime {
         }
         batch.timer = Some(timer);
         self.batches.insert(batch_id, batch);
+        Ok(())
     }
 
     /// Submit prepared jobs as one batch.
@@ -475,5 +507,67 @@ impl ShellRuntime {
         }
         batch.timer = Some(timer);
         self.batches.insert(batch_id, batch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BatchTag, PendingConflict, RenamePrep, SubmitError};
+    use crate::notify::ProgressUnit;
+    use opentui::testing::TestApp;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_second_conflict_is_refused_instead_of_overwriting_the_first() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let mut runtime = runtime.borrow_mut();
+        let first = PathBuf::from("/first");
+        runtime.pending_entries = Some(PendingConflict::Rename(RenamePrep {
+            from: first.clone(),
+            to: first.clone(),
+            destination: tree.root.clone(),
+        }));
+
+        runtime.start_batch(
+            &app,
+            "Copying",
+            "Copy",
+            ProgressUnit::Bytes,
+            false,
+            tree.root.clone(),
+            vec![(tree.root.join("a"), tree.root.join("b"))],
+            BatchTag::default(),
+        );
+
+        match &runtime.pending_entries {
+            Some(PendingConflict::Rename(prep)) => assert_eq!(prep.from, first, "the first conflict keeps the slot"),
+            _ => panic!("the first conflict must not be overwritten"),
+        }
+        assert!(runtime.batches.is_empty(), "the refused submission started nothing");
+    }
+
+    #[test]
+    fn an_empty_batch_is_refused_instead_of_arming_an_unsettleable_toast() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let mut runtime = runtime.borrow_mut();
+
+        let result = runtime.submit_batch_inner(
+            &app,
+            "Copying",
+            "Copy",
+            ProgressUnit::Bytes,
+            false,
+            tree.root.clone(),
+            Vec::new(),
+            None,
+            BatchTag::default(),
+        );
+
+        assert_eq!(result, Err(SubmitError::Empty), "an empty entry list is refused");
+        assert!(runtime.batches.is_empty(), "no batch was armed");
     }
 }

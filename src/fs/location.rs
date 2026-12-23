@@ -229,13 +229,27 @@ pub fn resolve_target(text: &str, current: &Location, home: Option<&Path>) -> Re
     if text.starts_with(scheme::SCHEME) {
         return resolve_archive(text, current, home);
     }
-    if let Some((scheme, _)) = text.split_once("://")
-        && !scheme.is_empty()
-        && scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
-    {
-        return Err(TargetError::UnsupportedScheme(scheme.to_owned()));
+    match resolve_path_target(text, current, home) {
+        Ok(location) => Ok(location),
+        // A path that really exists wins over the scheme heuristic, so a
+        // relative directory containing `://` is still enterable.
+        Err(error) => match unsupported_scheme(text) {
+            Some(scheme) => Err(TargetError::UnsupportedScheme(scheme)),
+            None => Err(error),
+        },
     }
+}
 
+/// The scheme of a `scheme://` token that is not a supported location.
+fn unsupported_scheme(text: &str) -> Option<String> {
+    let (scheme, _) = text.split_once("://")?;
+    let shaped = !scheme.is_empty()
+        && scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+    shaped.then(|| scheme.to_owned())
+}
+
+/// Resolve text as a real path, the shared arm of [`resolve_target`].
+fn resolve_path_target(text: &str, current: &Location, home: Option<&Path>) -> Result<Location, TargetError> {
     let decoded = path_display::decode_os_string(text).map_err(|source| TargetError::InvalidText { source })?;
     let mut path = PathBuf::from(decoded);
 
@@ -466,6 +480,25 @@ mod tests {
     fn the_file_scheme_still_fails_honestly() {
         let current = Location::Directory(PathBuf::from("/tmp"));
         assert!(matches!(resolve_target("file:///tmp", &current, None), Err(TargetError::UnsupportedScheme(_))));
+    }
+
+    #[test]
+    fn an_existing_relative_directory_with_a_scheme_shaped_name_resolves() {
+        let tree = TempTree::new();
+        // `odd://name` is two components, `odd:` then `name`, so the real
+        // directory is `odd:/name`; a single file name can never contain `/`.
+        let dir = tree.root.join("odd:").join("name");
+        std::fs::create_dir_all(&dir).expect("the directory should be created");
+        let current = Location::Directory(tree.root.clone());
+
+        let resolved = resolve_target("odd://name", &current, Some(&tree.root))
+            .expect("an existing path wins over the scheme guess");
+
+        assert_eq!(resolved, Location::Directory(std::fs::canonicalize(&dir).expect("canonical")));
+        assert!(
+            matches!(resolve_target("odd://missing", &current, None), Err(TargetError::UnsupportedScheme(_))),
+            "a missing scheme-shaped token is still an honest scheme error"
+        );
     }
 
     #[test]

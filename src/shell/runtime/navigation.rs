@@ -11,6 +11,10 @@
 //! `OpenFile`. [`ShellRuntime::open_in_default_app`] is the one system
 //! hand-off, also used by the `Open With Default App` menu row.
 
+mod open;
+
+pub(super) use open::{OpenOutcome, launch_detached};
+
 use super::ShellRuntime;
 use crate::browser::history::{History, HistoryEffect, HistoryEvent};
 use crate::browser::{Effect as BrowserEffect, Event as BrowserEvent};
@@ -23,85 +27,10 @@ use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-/// Set to suppress the desktop opener. Integration tests set it so pressing
-/// Enter on a file does not open a real browser tab per test process.
-pub(crate) const NO_OPEN_ENV: &str = "TFM_NO_OPEN";
-
-/// Whether an open settled by spawning the desktop handler or was gated off.
-#[derive(Debug)]
-pub(super) enum OpenOutcome {
-    /// The handler process is running and needs reaping.
-    Spawned(std::process::Child),
-    /// `TFM_NO_OPEN` is set; nothing was started.
-    Suppressed,
-}
-
-/// Start one program detached, unless the test gate is on.
-pub(super) fn launch_detached(program: &str, args: &[std::ffi::OsString]) -> std::io::Result<OpenOutcome> {
-    if std::env::var_os(NO_OPEN_ENV).is_some_and(|value| value != "0") {
-        return Ok(OpenOutcome::Suppressed);
-    }
-    let child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    Ok(OpenOutcome::Spawned(child))
-}
-
-impl ShellRuntime {
-    /// Opens one path with the desktop default application.
-    ///
-    /// This is the one system hand-off for Open, so a tfm-owned viewer can
-    /// claim a file before it runs. The `Open With Default App` menu row calls it
-    /// directly, which keeps the system handler reachable for a file tfm opens
-    /// itself.
-    pub(super) fn open_in_default_app(&mut self, app: &App, path: &Path) {
-        match launch_detached("xdg-open", &[path.as_os_str().to_owned()]) {
-            Ok(OpenOutcome::Spawned(child)) => {
-                // The desktop handler is the visible outcome. One shared reaper
-                // worker waits children out so none becomes a zombie.
-                self.reap_child(child);
-                self.push_success(app, &format!("Launching {}.", path_name(path)));
-            }
-            // A gated open still settles successfully, so no toast appears.
-            Ok(OpenOutcome::Suppressed) => {}
-            Err(error) => {
-                self.push_error(app, &format!("Couldn't open {}: {error}.", path_name(path)));
-            }
-        }
-    }
-
-    /// The one shared worker that reaps detached children.
-    pub(super) fn child_reaper(&mut self) -> Option<Arc<WorkPool<std::process::Child>>> {
-        if self.reaper.is_none() {
-            let processor: Arc<dyn Fn(std::process::Child) + Send + Sync> =
-                Arc::new(|mut child: std::process::Child| {
-                    let _ = child.wait();
-                });
-            self.reaper = WorkPool::try_new(1, processor).ok().map(Arc::new);
-        }
-        self.reaper.clone()
-    }
-
-    /// Reap one launched child, on the pool or on a last-resort thread.
-    pub(super) fn reap_child(&mut self, child: std::process::Child) {
-        match self.child_reaper() {
-            Some(reaper) => reaper.enqueue(child, Priority::Backlog, Duration::ZERO),
-            None => {
-                std::thread::spawn(move || {
-                    let mut child = child;
-                    let _ = child.wait();
-                });
-            }
-        }
-    }
-}
 
 /// Seed the navigation history with the launch location as its first entry.
 pub(super) fn seed_history(target: &Target) -> History {
@@ -205,7 +134,24 @@ impl ShellRuntime {
         }
         let streamed = self.state.streamed_loading();
         let Some(pool) = self.ensure_listing_pool() else {
-            self.push_error(app, "Couldn't start the folder reader.");
+            // No worker means no job will ever settle this generation, so roll
+            // back everything armed for it and close the browser instead of
+            // leaving a spinner ticking forever.
+            self.active_pane_mut().listing_cancel = None;
+            self.active_pane_mut().stats_full_requested = false;
+            self.active_pane_mut().stats_full_scan = false;
+            self.active_pane_mut().stats_in_flight.clear();
+            let path = match &location {
+                Location::Directory(path) => path.clone(),
+                Location::Recent | Location::Starred | Location::Archive { .. } => PathBuf::from("."),
+            };
+            let epoch = self.active_pane_mut().listing_epoch;
+            self.apply_listing_failed(
+                app,
+                epoch,
+                generation,
+                ListingError::Open { path, source: rustix::io::Errno::AGAIN },
+            );
             return;
         };
         pool.enqueue(
@@ -240,9 +186,9 @@ impl ShellRuntime {
     pub(super) fn arm_loading_timer(&mut self, app: &App, generation: u64, delay_ms: u16) {
         let proxy = self.proxy.clone();
         let epoch = self.active_pane_mut().listing_epoch;
-        let side = self.active_side();
+        let side = Rc::clone(&self.active_pane().side);
         let timer = app.set_timeout(Duration::from_millis(u64::from(delay_ms)), move |_| {
-            let _ = proxy.send(super::RuntimeEvent::LoadingPlaceholderDue { side, epoch, generation });
+            let _ = proxy.send(super::RuntimeEvent::LoadingPlaceholderDue { side: side.get(), epoch, generation });
         });
         self.active_pane_mut().loading_timer = Some((timer, generation));
     }
@@ -401,9 +347,45 @@ impl ShellRuntime {
         };
         crate::log::warn("listing", &text);
         self.push_error(app, &text);
+        let failed = self.active_pane_mut().tabs.browser().location().clone();
         self.apply_browser_event(app, BrowserEvent::ListingFailed { generation, error });
+        let restored = self.active_pane_mut().tabs.browser().location().clone();
+        self.drop_failed_visit(&failed, &restored);
         self.stop_spinner(app);
         self.settled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Remove the history entries a failed load recorded.
+    ///
+    /// A fresh navigation records its visit before the read starts. When the
+    /// read fails and the browser rolls back, those entries name locations the
+    /// browser left, so Back/Forward would replay them. Truncate the history
+    /// back to the restored entry and put the cursor on it. A failure that
+    /// kept a partial listing does not roll back, and a repeated visit that
+    /// only updated the current entry is left alone.
+    fn drop_failed_visit(&mut self, failed: &Location, restored: &Location) {
+        if failed == restored {
+            return;
+        }
+        let history = self.active_pane_mut().tabs.history_mut();
+        let cursor = history.cursor();
+        let entries = history.entries();
+        if entries.get(cursor).is_none_or(|entry| &entry.location != failed) {
+            return;
+        }
+        let Some(reachable) = entries.get(..=cursor) else {
+            return;
+        };
+        let Some(index) = reachable.iter().rposition(|entry| &entry.location == restored) else {
+            return;
+        };
+        if index == cursor {
+            return;
+        }
+        let Some(kept) = reachable.get(..=index) else {
+            return;
+        };
+        *history = History::restore(kept.to_vec(), index);
     }
 
     /// Apply one stats settle, recording which paths must not be fetched again.
@@ -420,8 +402,15 @@ impl ShellRuntime {
         {
             return;
         }
+        let invalidated = self.active_pane_mut().stats_invalidated;
         for update in updates {
             self.active_pane_mut().stats_in_flight.remove(&update.path);
+            if invalidated {
+                // The path may have changed before this pass read it, so the
+                // metadata is left out of the memo and the next window pass
+                // re-stats it.
+                continue;
+            }
             if update.size.is_none() && update.modified.is_none() {
                 self.active_pane_mut().stats_failed.insert(update.path.clone());
             } else {
@@ -430,12 +419,7 @@ impl ShellRuntime {
         }
         if full {
             self.active_pane_mut().stats_full_requested = false;
-            if self.active_pane_mut().stats_invalidated {
-                // The pass may have stat'ed a path before a change landed, so
-                // it cannot settle the generation.
-                self.active_pane_mut().stats_invalidated = false;
-                self.active_pane_mut().stats_complete = false;
-            } else {
+            if !invalidated {
                 self.active_pane_mut().stats_complete = true;
             }
         }
@@ -443,7 +427,11 @@ impl ShellRuntime {
             app,
             BrowserEvent::StatsLoaded { generation, updates: updates.to_vec(), resort: full },
         );
-        if full && !self.active_pane_mut().stats_complete {
+        if invalidated {
+            self.active_pane_mut().stats_invalidated = false;
+            self.active_pane_mut().stats_complete = false;
+            self.request_window_stats(app);
+        } else if full && !self.active_pane_mut().stats_complete {
             self.request_window_stats(app);
         }
     }
@@ -695,39 +683,5 @@ impl ShellRuntime {
         crate::log::debug("nav", &format!("history {} {target}", if forward { "forward" } else { "back" }));
         self.announce_navigation(app, target, changed);
         self.apply_browser_event(app, BrowserEvent::Navigate { location, selected });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{NO_OPEN_ENV, OpenOutcome, launch_detached};
-    use std::sync::Mutex;
-
-    static ENV: Mutex<()> = Mutex::new(());
-
-    #[allow(unsafe_code, reason = "edition 2024 makes process environment mutation unsafe")]
-    fn with_gate<T>(value: Option<&str>, run: impl FnOnce() -> T) -> T {
-        let _guard = ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match value {
-            Some(value) => unsafe { std::env::set_var(NO_OPEN_ENV, value) },
-            None => unsafe { std::env::remove_var(NO_OPEN_ENV) },
-        }
-        run()
-    }
-
-    #[test]
-    fn the_gate_suppresses_the_handler_and_still_succeeds() {
-        let outcome = with_gate(Some("1"), || launch_detached("definitely-not-an-opener", &[]))
-            .expect("the gated open succeeds without a process");
-        assert!(matches!(outcome, OpenOutcome::Suppressed));
-    }
-
-    #[test]
-    fn the_ungated_path_still_spawns_and_reaps() {
-        let outcome = with_gate(None, || launch_detached("true", &[])).expect("the probe process starts");
-        let OpenOutcome::Spawned(mut child) = outcome else {
-            panic!("the ungated open must spawn");
-        };
-        assert!(child.wait().is_ok());
     }
 }

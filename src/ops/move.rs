@@ -55,9 +55,10 @@ pub(super) fn run(
         let (parent, name) = split(&job.from)?;
         let dirfd = dir::open_dir(&parent)?;
         check_guard(&dirfd, &name, job.guard)?;
-        if let Ok(identity) = identity_at(&dirfd, &name) {
-            (sink)(OpEvent::Landed { id: job.id, path: job.to.clone(), identity });
-        }
+        // The source must still be there: a missing one is a failed move, not
+        // a silent success.
+        let identity = identity_at(&dirfd, &name)?;
+        (sink)(OpEvent::Landed { id: job.id, path: job.to.clone(), identity });
         (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
         return Ok(());
     }
@@ -122,8 +123,9 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
             Ok(()) => break to_parent_path.join(&final_name),
             Err(error) => {
                 // Only a name that is really taken is a conflict; any other
-                // failure must not stash or retry.
-                if stat::stat_at(&to_parent, Path::new(&final_name)).is_err() {
+                // failure (a denied parent, a stale handle) must not stash or
+                // retry, even when something sits at the destination name.
+                if !is_name_conflict(error) || stat::stat_at(&to_parent, Path::new(&final_name)).is_err() {
                     return Err(Fault::from(error));
                 }
                 match (job.landing, job.conflict) {
@@ -137,7 +139,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
                         let Some(root) = job.trash_root.as_ref() else {
                             return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
                         };
-                        stash_victim(
+                        let victim = stash_victim(
                             &to_parent,
                             &final_name,
                             &to_parent_path.join(&final_name),
@@ -146,6 +148,11 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
                             job.id,
                             controls,
                         )?;
+                        (sink)(OpEvent::VictimStashed {
+                            id: job.id,
+                            original: to_parent_path.join(&final_name),
+                            trashed: victim.path(),
+                        });
                     }
                 }
             }
@@ -157,6 +164,15 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     }
     (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
     Ok(())
+}
+
+/// Whether a no-replace rename failed only because the destination name is
+/// taken.
+///
+/// Every other errno (a denied parent, a read-only filesystem, a bad handle)
+/// is a plain failure: the destination is not a victim to stash.
+fn is_name_conflict(error: Errno) -> bool {
+    matches!(error, Errno::EXIST | Errno::NOTEMPTY | Errno::ISDIR)
 }
 
 /// Renames with `RENAME_NOREPLACE`, never replacing when the kernel rejects
@@ -243,6 +259,35 @@ mod tests {
     }
 
     #[test]
+    fn a_move_onto_itself_needs_a_real_source() {
+        use super::run;
+        use crate::ops::OpEvent;
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let root = temp_root();
+        let devices = Mutex::new(HashMap::new());
+        let controls = OpControls::new();
+        let events = Arc::new(Mutex::new(Vec::<OpEvent>::new()));
+        let collected = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |event| {
+            collected.lock().expect("the event list").push(event);
+        });
+        let missing = root.join("missing.txt");
+        let job = MoveJob::new(missing.clone(), missing, false, Landing::Exact, Conflict::Fail);
+
+        assert!(matches!(run(&sink, &devices, &controls, &job), Err(Fault::Failed(_))), "a missing source fails");
+        assert!(!events.lock().expect("the event list").iter().any(|event| matches!(event, OpEvent::Landed { .. })));
+
+        let present = root.join("present.txt");
+        std::fs::write(&present, b"x").expect("the file");
+        let job = MoveJob::new(present.clone(), present, false, Landing::Exact, Conflict::Fail);
+        assert!(run(&sink, &devices, &controls, &job).is_ok(), "a real source still moves onto itself");
+        assert!(events.lock().expect("the event list").iter().any(|event| matches!(event, OpEvent::Landed { .. })));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_replace_keeps_the_victim_when_the_source_is_gone() {
         let root = temp_root();
         let target = root.join("target.txt");
@@ -259,6 +304,50 @@ mod tests {
         assert_eq!(std::fs::read(&target).expect("the victim stays"), b"victim");
         assert!(!root.join("info").exists(), "nothing was claimed");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_non_conflict_rename_error_keeps_the_destination() {
+        use std::os::unix::fs::MetadataExt;
+
+        // A cross-device rename is EXDEV with the destination present: the one
+        // non-conflict error a writable pair can produce.
+        let source_root = temp_root();
+        let dest_root = PathBuf::from("/dev/shm").join(format!("tfm-move-xdev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest_root);
+        if std::fs::create_dir_all(&dest_root).is_err() {
+            let _ = std::fs::remove_dir_all(&source_root);
+            return;
+        }
+        let source_dev = std::fs::metadata(&source_root).expect("the source root").dev();
+        let dest_dev = std::fs::metadata(&dest_root).expect("the destination root").dev();
+        if source_dev == dest_dev {
+            // One filesystem here: no EXDEV to inject.
+            let _ = std::fs::remove_dir_all(&source_root);
+            let _ = std::fs::remove_dir_all(&dest_root);
+            return;
+        }
+        std::fs::write(source_root.join("source"), b"new").expect("the source");
+        std::fs::write(dest_root.join("victim"), b"victim").expect("the victim");
+        let trash = TrashRoot { files: dest_root.join("files"), info: dest_root.join("info") };
+        let mut job = MoveJob::new(
+            source_root.join("source"),
+            dest_root.join("victim"),
+            false,
+            Landing::Exact,
+            Conflict::Replace,
+        );
+        job.trash_root = Some(trash);
+        let sink: EventSink = Arc::new(|_| {});
+        let controls = OpControls::new();
+
+        let result = rename(&sink, &controls, &job);
+
+        assert!(matches!(result, Err(Fault::Failed(_))), "the real error is reported: {result:?}");
+        assert_eq!(std::fs::read(dest_root.join("victim")).expect("the victim stays"), b"victim");
+        assert!(!dest_root.join("info").exists(), "nothing was claimed in the Trash");
+        let _ = std::fs::remove_dir_all(&source_root);
+        let _ = std::fs::remove_dir_all(&dest_root);
     }
 
     #[test]

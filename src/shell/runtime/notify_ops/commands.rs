@@ -188,6 +188,22 @@ impl ShellRuntime {
             return;
         };
         let generation = self.undo_history.generation();
+        // Peek before consuming: a batch whose every step fails to resolve a
+        // root would build no job, so it must go back on the history instead of
+        // vanishing.
+        let can_build = batch.steps.iter().any(|step| match step {
+            UndoStep::Trashed { trash_name, .. } | UndoStep::VictimStashed { trash_name, .. } => {
+                Self::trash_root_of(trash_name).is_some()
+            }
+            UndoStep::Restored { original, .. } => self.root_for(original).is_some(),
+            _ => true,
+        });
+        if !can_build {
+            let replay_epoch = self.undo_history.replay_epoch();
+            let _ = self.undo_history.register_at(generation, batch, replay_epoch);
+            self.push_info(cx.app(), "Nothing to undo: no step can be replayed.");
+            return;
+        }
         let mut jobs = Vec::new();
         // The redo plan stays in lockstep with `jobs`: a step with no resolved
         // root pushes neither, so the plan index always names the same twin.
@@ -232,6 +248,22 @@ impl ShellRuntime {
             return;
         };
         let generation = self.undo_history.generation();
+        // Peek before consuming, as in undo: a plan with no buildable job is
+        // kept on the redo stack.
+        let can_build = batch.steps.iter().any(|step| match step {
+            UndoStep::Trashed { original, .. } | UndoStep::VictimStashed { original, .. } => {
+                self.root_for(original).is_some()
+            }
+            UndoStep::Restored { trash_name, .. } => Self::trash_root_of(trash_name).is_some(),
+            UndoStep::Extracted { .. } => false,
+            _ => true,
+        });
+        if !can_build {
+            let fork_epoch = self.undo_history.fork_epoch();
+            let _ = self.undo_history.register_redo(generation, batch, fork_epoch);
+            self.push_info(cx.app(), "Nothing to redo: no step can be replayed.");
+            return;
+        }
         let mut jobs = Vec::new();
         // The new undo plan stays in lockstep with `jobs`: a step with no
         // resolved root pushes neither, so a skipped step cannot shift the

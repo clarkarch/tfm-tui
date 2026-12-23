@@ -36,6 +36,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The most entries one created archive may hold.
 pub const MAX_WRITE_MEMBERS: usize = 1_000_000;
 
+/// The deepest source tree one walk descends.
+///
+/// The walk holds one descriptor and one stack frame per level, so an
+/// unbounded tree would abort the worker on its stack.
+pub const MAX_WALK_DEPTH: usize = 512;
+
 /// The formats this build can create, default first.
 pub const WRITE_FORMATS: [ArchiveFormat; 7] = [
     ArchiveFormat::TarGz,
@@ -118,6 +124,8 @@ pub struct WalkEntry {
     pub name: PathBuf,
     /// What it is.
     pub kind: WalkKind,
+    /// The identity the walk saw, re-checked when the entry is opened.
+    pub identity: crate::fs::identity::FileId,
 }
 
 /// The kind of one walked entry.
@@ -203,12 +211,18 @@ pub fn walk(sources: &[PathBuf], root: &Path, cancel: &AtomicBool) -> Result<(Ve
         if name.as_os_str().is_empty() {
             continue;
         }
+        // A stored name is relative to the root and carries no `..`: an
+        // unnormalized source like `root/../elsewhere` would otherwise be
+        // stored as `../elsewhere`.
+        if name.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+            return Err(ArchiveError::Io(rustix::io::Errno::INVAL));
+        }
         let parent = match source.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
         let parent_fd = dir::open_dir(parent).map_err(ArchiveError::Io)?;
-        walk_one(&parent_fd, &source, name, &mut entries, &mut total, cancel)?;
+        walk_one(&parent_fd, &source, name, &mut entries, &mut total, cancel, 0)?;
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     Ok((entries, total))
@@ -221,7 +235,11 @@ fn walk_one(
     entries: &mut Vec<WalkEntry>,
     total: &mut u64,
     cancel: &AtomicBool,
+    depth: usize,
 ) -> Result<(), ArchiveError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(ArchiveError::TooLarge);
+    }
     if cancel.load(Ordering::Relaxed) {
         return Err(ArchiveError::Cancelled);
     }
@@ -229,18 +247,24 @@ fn walk_one(
         return Ok(());
     };
     let metadata = stat::stat_at(dirfd, child).map_err(ArchiveError::Io)?;
+    let identity = crate::fs::identity::FileId::from_stat(&metadata);
     if stat::is_symlink(&metadata) {
         let target = dir::readlinkat(dirfd, child).map_err(ArchiveError::Io)?;
         let target = PathBuf::from(OsStr::from_bytes(target.to_bytes()));
         return push_entry(
             entries,
-            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Symlink { target } },
+            WalkEntry {
+                path: path.to_path_buf(),
+                name: name.to_path_buf(),
+                kind: WalkKind::Symlink { target },
+                identity,
+            },
         );
     }
     if stat::is_dir(&metadata) {
         push_entry(
             entries,
-            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Directory },
+            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::Directory, identity },
         )?;
         let child_fd = dir::open_dir_at_nofollow(dirfd, child).map_err(ArchiveError::Io)?;
         let mut buffer = Vec::new();
@@ -252,13 +276,16 @@ fn walk_one(
         for child_name in names {
             let child_path = path.join(&child_name);
             let child_rel = name.join(&child_name);
-            walk_one(&child_fd, &child_path, &child_rel, entries, total, cancel)?;
+            walk_one(&child_fd, &child_path, &child_rel, entries, total, cancel, depth.saturating_add(1))?;
         }
         return Ok(());
     }
     if stat::is_file(&metadata) {
         *total = total.saturating_add(metadata.st_size.cast_unsigned());
-        push_entry(entries, WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::File })?;
+        push_entry(
+            entries,
+            WalkEntry { path: path.to_path_buf(), name: name.to_path_buf(), kind: WalkKind::File, identity },
+        )?;
     }
     Ok(())
 }
@@ -304,8 +331,13 @@ fn mode_of(metadata: &rustix::fs::Stat) -> u32 {
     metadata.st_mode & 0o777
 }
 
-/// Open one regular file no-follow through its parent.
-fn open_entry(path: &Path) -> Result<file::File, ArchiveError> {
+/// Open one walked regular file no-follow through its parent.
+///
+/// The walk proved the entry with a descriptor, but this open resolves the
+/// stored path again, so the opened identity must still be the one the walk
+/// saw: a swapped ancestor is a changed source, never a read of another file.
+fn open_entry(entry: &WalkEntry) -> Result<file::File, ArchiveError> {
+    let path = &entry.path;
     let parent_path = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -314,10 +346,16 @@ fn open_entry(path: &Path) -> Result<file::File, ArchiveError> {
         return Err(ArchiveError::Io(rustix::io::Errno::INVAL));
     };
     let parent = dir::open_dir(parent_path).map_err(ArchiveError::Io)?;
-    let fd = file::open_at_nofollow(&parent, name).map_err(|error| match error {
-        rustix::io::Errno::LOOP => ArchiveError::SourceChanged,
+    // A regular-file open is non-blocking and re-checks the kind: a source
+    // swapped for a FIFO would otherwise block this open forever.
+    let fd = file::open_regular_at_nofollow(&parent, name).map_err(|error| match error {
+        rustix::io::Errno::LOOP | rustix::io::Errno::INVAL => ArchiveError::SourceChanged,
         other => ArchiveError::Io(other),
     })?;
+    let opened = rustix::fs::fstat(&fd).map_err(ArchiveError::Io)?;
+    if !entry.identity.matches(&opened) {
+        return Err(ArchiveError::SourceChanged);
+    }
     Ok(file::File::from(fd))
 }
 
@@ -451,7 +489,7 @@ fn tar_into<W: Write>(
             }
             WalkKind::File => {
                 let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
-                let file = open_entry(&entry.path)?;
+                let file = open_entry(entry)?;
                 let size = metadata.st_size.cast_unsigned();
                 let before = *done;
                 let mut failure = None;
@@ -521,7 +559,7 @@ fn zip_into(
             }
             WalkKind::File => {
                 writer.start_file_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
-                let handle = open_entry(&entry.path)?;
+                let handle = open_entry(entry)?;
                 let mut failure = None;
                 let mut reader = CountingReader { fd: handle, cancel, done, total, progress, failure: &mut failure };
                 let copied = std::io::copy(&mut reader, &mut writer);
@@ -573,7 +611,7 @@ fn sevenz_into(
                     .map_err(|_| ArchiveError::Corrupt)?;
             }
             WalkKind::File => {
-                let handle = open_entry(&entry.path)?;
+                let handle = open_entry(entry)?;
                 let mut failure = None;
                 let mut reader = CountingReader { fd: handle, cancel, done, total, progress, failure: &mut failure };
                 let archive_entry = ArchiveEntry::from_path(&entry.path, name);
@@ -694,6 +732,17 @@ mod tests {
         }
     }
 
+    /// One regular-file entry with the identity its path carries now.
+    fn file_entry(path: PathBuf, name: &str) -> super::WalkEntry {
+        let metadata = sys::stat::lstat(&path).expect("the fixture entry stats");
+        super::WalkEntry {
+            path,
+            name: PathBuf::from(name),
+            kind: super::WalkKind::File,
+            identity: crate::fs::identity::FileId::from_stat(&metadata),
+        }
+    }
+
     #[test]
     fn the_common_parent_of_a_selection() {
         assert_eq!(common_parent(&[PathBuf::from("/a/b/one.txt")]), PathBuf::from("/a/b"));
@@ -761,7 +810,7 @@ mod tests {
 
     #[test]
     fn a_file_that_grows_between_stat_and_read_cannot_corrupt_the_tar() {
-        use super::{WalkEntry, WalkKind, tar_into};
+        use super::tar_into;
         use std::io::Write;
 
         let tree = TempTree::new();
@@ -769,10 +818,7 @@ mod tests {
         std::fs::write(&growing, vec![b'a'; 16 * 1024]).expect("the file");
         let after = tree.root.join("after.txt");
         std::fs::write(&after, b"after").expect("the file");
-        let entries = vec![
-            WalkEntry { path: growing.clone(), name: PathBuf::from("a.bin"), kind: WalkKind::File },
-            WalkEntry { path: after, name: PathBuf::from("z.txt"), kind: WalkKind::File },
-        ];
+        let entries = vec![file_entry(growing.clone(), "a.bin"), file_entry(after, "z.txt")];
         let mut grown = false;
         let mut progress = |_done: u64, _total: u64| {
             if !grown {
@@ -799,12 +845,11 @@ mod tests {
 
     #[test]
     fn a_progress_error_keeps_its_identity() {
-        use super::{WalkEntry, WalkKind, tar_into};
+        use super::tar_into;
         use crate::fs::archive::ArchiveError;
 
         let tree = TempTree::new();
-        let entries =
-            vec![WalkEntry { path: tree.root.join("tree/a.txt"), name: PathBuf::from("a.txt"), kind: WalkKind::File }];
+        let entries = vec![file_entry(tree.root.join("tree/a.txt"), "a.txt")];
         let mut done = 0_u64;
         let mut progress = |_done: u64, _total: u64| Err(ArchiveError::Corrupt);
         let result = tar_into(Vec::new(), &entries, 5, &mut done, &AtomicBool::new(false), &mut progress);
@@ -812,6 +857,67 @@ mod tests {
         assert!(
             matches!(result, Err(ArchiveError::Corrupt)),
             "a progress failure is reported as itself, not rewritten as a cancel"
+        );
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_walk_cap_is_refused() {
+        let tree = TempTree::new();
+        let mut path = tree.root.clone();
+        for step in 0..super::MAX_WALK_DEPTH + 8 {
+            path.push(format!("d{step}"));
+            std::fs::create_dir(&path).expect("the nested directory");
+        }
+
+        let result = walk(&[tree.root.join("d0")], &tree.root, &AtomicBool::new(false));
+
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::TooLarge)), "the depth cap is a typed error");
+    }
+
+    #[test]
+    fn a_source_swapped_for_a_fifo_is_never_opened() {
+        use rustix::fs::Mode;
+
+        let tree = TempTree::new();
+        let fifo = tree.root.join("fifo");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, Mode::RWXU, 0).expect("the fifo");
+        let metadata = sys::stat::lstat(&fifo).expect("the fifo stats");
+        let entry = super::WalkEntry {
+            path: fifo,
+            name: PathBuf::from("fifo"),
+            kind: super::WalkKind::File,
+            identity: crate::fs::identity::FileId::from_stat(&metadata),
+        };
+
+        assert!(
+            matches!(super::open_entry(&entry), Err(crate::fs::archive::ArchiveError::SourceChanged)),
+            "a fifo is refused, not opened forever"
+        );
+    }
+
+    #[test]
+    fn a_dotdot_source_is_never_stored() {
+        let tree = TempTree::new();
+        let source = tree.root.join("tree").join("..").join("tree");
+
+        let result = walk(&[source], &tree.root, &AtomicBool::new(false));
+
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::Io(_))), "a name with .. is refused");
+    }
+
+    #[test]
+    fn a_source_swapped_after_the_walk_is_not_read() {
+        use super::open_entry;
+
+        let tree = TempTree::new();
+        let path = tree.root.join("tree/a.txt");
+        let entry = file_entry(path.clone(), "a.txt");
+        std::fs::rename(&path, tree.root.join("tree/moved.txt")).expect("the swap");
+        std::fs::write(&path, b"other").expect("the replacement");
+
+        assert!(
+            matches!(open_entry(&entry), Err(crate::fs::archive::ArchiveError::SourceChanged)),
+            "the opened identity decides, not the path"
         );
     }
 

@@ -1,7 +1,7 @@
 //! Observable tests for the preview domain invariants.
 
 use super::folder::read_folder;
-use super::read::{PrivilegedRead, read_child_head, read_file};
+use super::read::{PrivilegedRead, read_child_head, read_child_head_deadline, read_file};
 use super::{
     BINARY_PROBE, ContentKey, FOLDER_CAP, FolderEntry, FolderEntryKind, InfoMode, MediaKind, PreviewContent, TEXT_HEAD,
     TextHead, code_filetype, header_rows, is_markdown, is_text_like, media_kind,
@@ -108,6 +108,18 @@ fn a_child_of_exactly_the_cap_reports_complete() {
 fn a_failing_child_with_no_output_yields_none() {
     let mut child = spawn_head("exit 1");
     assert!(read_child_head(&mut child, 4096).is_none());
+}
+
+#[test]
+fn a_wedged_child_is_killed_at_the_deadline() {
+    let mut child = spawn_head("exec sleep 30");
+    let started = std::time::Instant::now();
+    assert!(
+        read_child_head_deadline(&mut child, 4096, Duration::from_millis(100)).is_none(),
+        "a child that never writes is abandoned at the deadline"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "the deadline returns promptly");
+    assert!(child.try_wait().expect("the child state reads").is_some(), "the child was reaped");
 }
 
 #[test]

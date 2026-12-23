@@ -1,21 +1,16 @@
 //! The one external archive lister, for exotic tar filters.
 //!
-//! lz4, lzo, lz, brotli, and compress have no in-process codec here, and `tar`
-//! already reads every one of them. It runs once per archive, never once per
-//! member, and it cannot read member data: extraction of those filters stays
-//! with the external fallback the spec records.
+//! lz4, lzo, lz, brotli, and compress have no in-process codec here, so one
+//! filter program decompresses the archive. The decoded stream then goes
+//! through the same in-process tar reader every other tar format uses, so
+//! listing, sanitizing, and the member caps are identical. Only reading member
+//! data stays unsupported, because it would need a second helper process.
 
-use super::MemberKind;
 use super::member::{MemberChunk, MemberData, ReadReport, Selection};
 use super::reader::{ArchiveError, MemberSource, RawMember};
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
-
-/// The most lines one external lister may print.
-const EXTERNAL_MAX_LINES: usize = 1_000_000;
 
 /// One external lister job for an exotic tar filter no chosen codec reads.
 pub(super) struct ExternalTarSource {
@@ -28,69 +23,26 @@ impl MemberSource for ExternalTarSource {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
     ) -> Result<(), ArchiveError> {
-        use std::io::{BufRead, BufReader};
-        use std::process::Stdio;
-
-        // One line at a time over a pipe: the cap and the cancel flag are
-        // checked per line, and a child that keeps printing is killed. Stderr
-        // is discarded so a chatty tar can never fill a pipe and block.
-        let mut child = Command::new("tar")
-            .arg("-tf")
-            .arg(&self.file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| ArchiveError::Tool)?;
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ArchiveError::Tool);
-        };
-        let mut reader = BufReader::new(stdout);
-        let mut line = Vec::new();
-        let mut lines = 0_usize;
-        let mut outcome = Ok(());
-        loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(_) => {
-                    outcome = Err(ArchiveError::Tool);
-                    break;
-                }
-            }
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                outcome = Err(ArchiveError::Cancelled);
-                break;
-            }
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.is_empty() {
-                continue;
-            }
-            lines = lines.saturating_add(1);
-            if lines > EXTERNAL_MAX_LINES {
-                outcome = Err(ArchiveError::TooLarge);
-                break;
-            }
-            let is_dir = line.ends_with(b"/");
-            let name = OsString::from_vec(line.clone());
-            if let Err(error) = sink(RawMember {
-                name,
-                kind: if is_dir { MemberKind::Directory } else { MemberKind::File },
-                size: None,
-                modified: None,
-                mode: None,
-            }) {
-                outcome = Err(error);
-                break;
-            }
-        }
-        settle_child(&mut child, outcome)
+        let filter = ExternalFilter::from_path(&self.file).ok_or(ArchiveError::Unsupported)?;
+        // The decompressor gets its own flag: the tar walk checks the caller's
+        // `cancel` between members, the same granularity the old line reader
+        // had. A blocked pipe read was never interruptible either way.
+        let stream = decompress(&self.file, filter, std::sync::Arc::new(AtomicBool::new(false)))?;
+        list_tar(Box::new(stream), cancel, sink)
     }
+}
+
+/// Walk one decompressed tar stream into the sink.
+///
+/// The in-process tar reader keeps every name as raw bytes, so a newline, a
+/// backslash, or a non-UTF-8 name lists exactly as the archive stores it.
+fn list_tar(
+    reader: Box<dyn std::io::Read>,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
+) -> Result<(), ArchiveError> {
+    let mut tar = super::reader::TarSource { reader };
+    tar.for_each_member(cancel, sink)
 }
 
 impl MemberData for ExternalTarSource {
@@ -490,5 +442,37 @@ mod tests {
         let error = stream.read(&mut buffer).expect_err("a non-zero exit is not a clean end");
 
         assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn tar_names_with_newlines_and_raw_bytes_list_intact() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut bytes);
+            for name in
+                [OsString::from("line\nbreak.txt"), OsString::from_vec(vec![b'r', 0xff, b'.', b'b', b'i', b'n'])]
+            {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(1);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, &name, &b"x"[..]).expect("the member");
+            }
+            builder.finish().expect("the tar finishes");
+        }
+        let mut names = Vec::new();
+        super::list_tar(Box::new(std::io::Cursor::new(bytes)), &AtomicBool::new(false), &mut |raw| {
+            names.push(raw.name);
+            Ok(())
+        })
+        .expect("the tar lists");
+
+        assert_eq!(
+            names,
+            vec![OsString::from("line\nbreak.txt"), OsString::from_vec(vec![b'r', 0xff, b'.', b'b', b'i', b'n'])]
+        );
     }
 }

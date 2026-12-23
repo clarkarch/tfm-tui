@@ -2,6 +2,12 @@
 //!
 //! [`ShellRuntime::new`] mounts the shell and starts its initial work; the
 //! router and the effect sink live in the parent module.
+//!
+//! The ops engine starts with a single worker, so every operation is
+//! serialized behind the one ahead of it: a long copy delays a later trash,
+//! rename, or create. This is deliberate for now (one ordered undo history and
+//! one batch settle order); a second worker would need the batches to stop
+//! assuming that order.
 
 use super::{
     App, AppProxy, Arc, Browser, CaptureGate, ConfigWriter, Engine, GraphicsSupport, GridView, KeyBindings, ListView,
@@ -112,7 +118,9 @@ impl ShellRuntime {
         let desktop_sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let op_proxy = proxy.clone();
         let op_sink: OpEventSink = Arc::new(move |event| {
-            let _ = op_proxy.send(RuntimeEvent::Op(event));
+            // An op settle must never be dropped: a lost one leaves its batch
+            // stuck forever, so retry while the bounded proxy queue is full.
+            super::listing::send_must_deliver(&op_proxy, RuntimeEvent::Op(event));
         });
         let ops = Engine::new(1, op_sink);
 
@@ -199,6 +207,7 @@ impl ShellRuntime {
             config_signature: None,
             config_file_signature: None,
             config_watch_error: false,
+            config_warnings: Vec::new(),
             resolve,
             panes: [
                 super::pane::PaneRuntime::new(first_tabs, grid, list, top_bar, tab_strip),

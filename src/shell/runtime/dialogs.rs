@@ -190,10 +190,13 @@ impl ShellRuntime {
                 self.conflict_answer(cx, answer);
             }
             DialogKind::Confirm { .. } => {
-                if index == 1
-                    && let Some(followup) = self.pending_dialog.take()
-                {
-                    self.run_followup(cx, followup);
+                if index == 1 {
+                    // The action is affirmative: never return to the stacked
+                    // editor afterwards.
+                    self.state.discard_stacked_dialog();
+                    if let Some(followup) = self.pending_dialog.take() {
+                        self.run_followup(cx, followup);
+                    }
                 }
                 self.close_dialog(cx);
             }
@@ -299,7 +302,10 @@ impl ShellRuntime {
                 };
                 let label = dialog.editor().map_or_else(String::new, |editor| editor.command.label.clone());
                 self.pending_dialog = Some(DialogFollowup::DeleteCommand(id));
-                for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
+                // Stack the confirm over the editor: cancelling restores the
+                // whole draft, not a fresh editor.
+                for effect in self.state.transition(ShellEvent::OpenDialog(Dialog::confirm_over(
+                    dialog,
                     "Delete command?",
                     &format!("'{label}' is removed from every menu."),
                     "Delete",
@@ -315,6 +321,8 @@ impl ShellRuntime {
     }
 
     pub(super) fn replace_dialog(&mut self, cx: &mut Cx<'_>, dialog: Dialog) {
+        // A followup belongs to the dialog being replaced.
+        self.pending_dialog = None;
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }
@@ -324,14 +332,33 @@ impl ShellRuntime {
     }
 
     pub(super) fn close_dialog(&mut self, cx: &mut Cx<'_>) {
+        self.discard_dialog_followups();
+        for effect in self.state.transition(ShellEvent::CloseDialog) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Close the dialog at once, skipping its exit animation.
+    ///
+    /// A chained action follows in the same step (a palette command), so
+    /// leaving the dialog `Closing` would drop it.
+    pub(super) fn close_dialog_now(&mut self, cx: &mut Cx<'_>) {
+        self.discard_dialog_followups();
+        for effect in self.state.close_overlay_now() {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Drop the per-dialog followups before either close path.
+    fn discard_dialog_followups(&mut self) {
         // Drop any in-flight command test: its editor is going away.
         self.test_generation = self.test_generation.wrapping_add(1);
         // A chmod follow-up belongs to the dialog that asked for it; a closed
         // dialog must never run it against a later one.
         self.props_followup = None;
-        for effect in self.state.transition(ShellEvent::CloseDialog) {
-            self.apply_effect(cx.app(), effect);
-        }
+        // The same rule for a confirm's followup: a canceled confirm must not
+        // leave a destructive action armed for the next one.
+        self.pending_dialog = None;
     }
 
     fn conflict_answer(&mut self, cx: &mut Cx<'_>, answer: Option<ConflictChoice>) {
@@ -560,5 +587,164 @@ impl ShellRuntime {
             BatchKind::User,
             true,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DialogFollowup;
+    use crate::shell::dialog::Dialog;
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use crate::shell::state::ShellEvent;
+    use opentui::testing::TestApp;
+    use std::time::Duration;
+
+    fn send(app: &TestApp, event: RuntimeEvent) {
+        app.proxy().send(event).expect("the event sends");
+        app.advance(Duration::ZERO);
+    }
+
+    #[test]
+    fn cancelling_the_delete_confirm_returns_to_the_editor_draft() {
+        use crate::shell::dialog::DialogKind;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut command = crate::config::CustomCommand::new("draft".to_owned(), "Draft".to_owned(), "true".to_owned());
+        command.label = "Draft".to_owned();
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.context_settings_mut().upsert_command(command.clone());
+            runtime.open_command_editor(&app, Some(command));
+        }
+
+        // Type into the focused label field, then open the delete confirm.
+        send(&app, RuntimeEvent::DialogType('!'));
+        send(&app, RuntimeEvent::DialogActivate(2));
+        assert!(
+            matches!(runtime.borrow().state.dialog().map(Dialog::kind), Some(DialogKind::Confirm { .. })),
+            "delete stacks a confirm over the editor"
+        );
+
+        // Escape the confirm. A skipped exit takes one more press; stop as
+        // soon as the editor is back so the editor itself stays open.
+        for _ in 0..3 {
+            if matches!(runtime.borrow().state.dialog().map(Dialog::kind), Some(DialogKind::Command(_))) {
+                break;
+            }
+            send(&app, RuntimeEvent::DialogEscape);
+        }
+
+        let runtime = runtime.borrow();
+        let editor = runtime.state.dialog().and_then(Dialog::editor);
+        assert_eq!(editor.map(|editor| editor.command.label.as_str()), Some("Draft!"), "the draft survives");
+        assert!(matches!(runtime.state.dialog().map(Dialog::kind), Some(DialogKind::Command(_))), "the editor is back");
+    }
+
+    #[test]
+    fn confirming_the_delete_confirm_deletes_the_command() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let command = crate::config::CustomCommand::new("gone".to_owned(), "Gone".to_owned(), "true".to_owned());
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.context_settings_mut().upsert_command(command.clone());
+            runtime.open_command_editor(&app, Some(command.clone()));
+        }
+
+        send(&app, RuntimeEvent::DialogActivate(2));
+        send(&app, RuntimeEvent::DialogActivate(1));
+
+        let runtime = runtime.borrow();
+        assert!(runtime.state.dialog().is_none(), "the confirm and its stacked editor close");
+        assert!(runtime.state.context_settings().command(command.session).is_none(), "the command is deleted");
+    }
+
+    #[test]
+    fn a_canceled_confirm_drops_its_followup() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let victim = tree.root.join("victim");
+        std::fs::write(&victim, "x").expect("the victim file");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.pending_dialog = Some(DialogFollowup::DeleteForever(vec![victim.clone()]));
+            let _ = runtime.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
+                "Delete forever?",
+                "It can't be recovered.",
+                "Delete",
+            )));
+        }
+
+        // Escape starts the exit; the second Escape skips it.
+        send(&app, RuntimeEvent::DialogEscape);
+        send(&app, RuntimeEvent::DialogEscape);
+        assert!(runtime.borrow().pending_dialog.is_none(), "the cancel clears the followup");
+        assert!(runtime.borrow().state.dialog().is_none(), "the confirm is closed");
+
+        // A later confirm with no followup must not inherit the stale one.
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::OpenDialog(Dialog::confirm(
+            "Later?",
+            "Unrelated.",
+            "OK",
+        )));
+        send(&app, RuntimeEvent::DialogActivate(1));
+        assert!(runtime.borrow().pending_dialog.is_none());
+        assert!(runtime.borrow().batches.is_empty(), "no destructive followup ran");
+        assert!(victim.exists(), "the stale delete did not touch the file");
+    }
+
+    #[test]
+    fn a_replaced_dialog_stays_open_with_the_exit_animation_on() {
+        use crate::config::animation::{AnimationSurface, AnimationValue};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::Dialog, AnimationValue::Enabled(true));
+        send(&app, RuntimeEvent::State(ShellEvent::AnimationsChanged(animations)));
+
+        runtime.borrow_mut().open_command_editor(&app, None);
+        let generation = runtime.borrow().test_generation;
+        send(&app, RuntimeEvent::CommandTested { generation, output: "ok".to_owned() });
+
+        let runtime = runtime.borrow();
+        assert!(runtime.state.dialog().is_some(), "the replacement dialog stays open");
+        assert_eq!(
+            runtime.state.dialog_phase(),
+            Some(crate::shell::state::OverlayPhase::Open),
+            "the chained open is not dropped by the closing exit"
+        );
+    }
+
+    #[test]
+    fn the_commands_palette_opens_over_a_closing_menu() {
+        use crate::config::animation::{AnimationSurface, AnimationValue};
+        use crate::shell::state::{MenuOpenSource, RootMenuItem};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::Menu, AnimationValue::Enabled(true));
+        send(&app, RuntimeEvent::State(ShellEvent::AnimationsChanged(animations)));
+
+        send(
+            &app,
+            RuntimeEvent::State(ShellEvent::OpenMenu {
+                source: MenuOpenSource::Escape,
+                settings: crate::theme::ThemeSettings::default(),
+            }),
+        );
+        send(&app, RuntimeEvent::State(ShellEvent::ActivateRoot(RootMenuItem::Commands)));
+
+        let runtime = runtime.borrow();
+        assert!(runtime.state.dialog().is_some(), "the palette opens");
+        assert!(runtime.state.menu_view().is_none(), "the menu exit finished first");
     }
 }

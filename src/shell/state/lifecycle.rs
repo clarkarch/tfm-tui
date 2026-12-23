@@ -16,6 +16,8 @@
 //! - `Close`: from `Open` it starts `Closing` when the surface's exit runs,
 //!   and closes at once otherwise. From `Closing` it skips to `Closed`.
 //! - `Settle { token }`: closes only when `token` matches the live `Closing`.
+//! - An `Open*` for another overlay finishes the closing exit at once and
+//!   opens, so a close-then-open chain is never lost.
 //! - Any other overlay input is dropped while closing; workspace, notice,
 //!   layout, theme, and save events still run.
 //!
@@ -132,6 +134,33 @@ impl ShellState {
         }
     }
 
+    /// The live overlay kind, if one owns the screen.
+    fn overlay_kind(&self) -> Option<OverlayKind> {
+        match &self.mode {
+            ShellMode::Menu { .. } => Some(OverlayKind::Menu),
+            ShellMode::ContextMenu { .. } => Some(OverlayKind::ContextMenu),
+            ShellMode::Dialog { .. } => Some(OverlayKind::Dialog),
+            ShellMode::Workspace { .. }
+            | ShellMode::Terminal { .. }
+            | ShellMode::Toolbar { .. }
+            | ShellMode::InlineEdit { .. } => None,
+        }
+    }
+
+    /// Close the live overlay at once, skipping any exit animation.
+    ///
+    /// A chained open or a dispatched action follows in the same step, so
+    /// leaving the overlay `Closing` would drop it. The tagged phase stays the
+    /// one owner: this drives it straight to `Closed`.
+    pub(crate) fn close_overlay_now(&mut self) -> Vec<super::ShellEffect> {
+        match self.overlay_kind() {
+            Some(OverlayKind::Menu) => self.finish_close_menu(),
+            Some(OverlayKind::ContextMenu) => self.finish_close_context_menu(),
+            Some(OverlayKind::Dialog) => self.finish_close_dialog(),
+            None => Vec::new(),
+        }
+    }
+
     /// Ask one overlay to close: start its exit, skip a running one, or finish.
     pub(super) fn close_step(&mut self, kind: OverlayKind) -> CloseStep {
         let spec = self.animations.spec(kind.surface());
@@ -206,6 +235,15 @@ impl ShellEvent {
                 | Self::NavigatePath(_)
         )
     }
+
+    /// Whether this event opens an overlay, replacing a closing one.
+    ///
+    /// A close-then-open chain (a dialog replaced by another, a menu opening
+    /// the palette or the editor) must not lose its open, so the transition
+    /// finishes the closing exit first.
+    pub(super) fn reopens_overlay(&self) -> bool {
+        matches!(self, Self::OpenMenu { .. } | Self::OpenContextMenu { .. } | Self::OpenDialog(_))
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +290,24 @@ mod tests {
             Some(OverlayPhase::Closing { token }) => token,
             other => panic!("expected a closing phase, got {other:?}"),
         }
+    }
+
+    fn context_menu() -> crate::shell::context_menu::ContextMenu {
+        let document = crate::config::ContextMenuSettings::default();
+        crate::shell::context_menu::ContextMenu::build(crate::shell::context_menu::Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: crate::config::MenuSurface::Files,
+            targets: crate::shell::context_menu::MenuTargets::Items(vec![std::path::PathBuf::from("a")]),
+            clicked: Some(std::path::PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu
     }
 
     #[test]
@@ -371,5 +427,81 @@ mod tests {
 
         assert_eq!(ignored, Vec::new());
         assert_eq!(state.menu_view(), painted.as_ref());
+    }
+
+    #[test]
+    fn a_replaced_dialog_opens_while_the_old_exit_runs() {
+        let mut state = state();
+        enable_exit(&mut state, AnimationSurface::Dialog);
+        let _ = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("One", "Body", "Go")));
+        let _ = state.transition(ShellEvent::CloseDialog);
+        assert!(state.dialog_phase().is_some_and(OverlayPhase::is_closing), "the first dialog is exiting");
+
+        let effects =
+            state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("Two", "Body", "Go")));
+
+        assert!(!effects.is_empty(), "the replacing open is not dropped");
+        assert_eq!(state.dialog().map(crate::shell::dialog::Dialog::title), Some("Two".to_owned()));
+        assert_eq!(state.dialog_phase(), Some(OverlayPhase::Open));
+    }
+
+    #[test]
+    fn the_commands_palette_opens_while_the_menu_exit_runs() {
+        let mut state = state();
+        enable_exit(&mut state, AnimationSurface::Menu);
+        open_menu(&mut state);
+
+        let effects = state.transition(ShellEvent::ActivateRoot(crate::shell::state::RootMenuItem::Commands));
+        assert!(state.menu_phase().is_some_and(OverlayPhase::is_closing), "the menu starts its exit");
+        let dialog = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                ShellEffect::OpenDialog(dialog) => Some(dialog),
+                _ => None,
+            })
+            .expect("the Commands row asks for the palette");
+
+        // The runtime applies the queued open effect while the menu closes.
+        let _ = state.transition(ShellEvent::OpenDialog(dialog));
+
+        assert!(state.dialog().is_some(), "the palette replaces the closing menu");
+        assert!(state.menu_view().is_none(), "the menu finished its exit first");
+    }
+
+    #[test]
+    fn the_context_menu_editor_opens_while_the_menu_exit_runs() {
+        let mut state = state();
+        enable_exit(&mut state, AnimationSurface::ContextMenu);
+        let _ = state.transition(ShellEvent::OpenContextMenu { menu: context_menu() });
+        let _ = state.transition(ShellEvent::CloseContextMenu);
+        assert!(state.context_menu_phase().is_some_and(OverlayPhase::is_closing), "the menu is exiting");
+
+        let effects =
+            state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
+        let _ = state.transition(ShellEvent::ActivateRoot(crate::shell::state::RootMenuItem::Settings));
+        let _ = state.transition(ShellEvent::SelectCategory(SettingsCategory::ContextMenu));
+
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        assert!(
+            matches!(
+                state.menu_view(),
+                Some(crate::shell::state::MenuView::Settings { category: SettingsCategory::ContextMenu, .. })
+            ),
+            "the editor opens instead of being dropped"
+        );
+    }
+
+    #[test]
+    fn a_chained_action_finishes_a_dialog_exit_at_once() {
+        let mut state = state();
+        enable_exit(&mut state, AnimationSurface::Dialog);
+        let _ = state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("Title", "Body", "Go")));
+        let _ = state.transition(ShellEvent::CloseDialog);
+        assert!(state.dialog_phase().is_some_and(OverlayPhase::is_closing));
+
+        let effects = state.close_overlay_now();
+
+        assert!(state.dialog().is_none(), "the exit is skipped, not awaited");
+        assert!(effects.contains(&ShellEffect::DialogClosed));
     }
 }

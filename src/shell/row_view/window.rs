@@ -129,9 +129,37 @@ impl Rows {
         self.sync_ticker();
     }
 
+    /// Rescale the scroll offset so the top row survives a stride change.
+    ///
+    /// Zoom, row height, and gap all change the stride. Keeping the raw cell
+    /// offset would move the top row, so read the row at the old stride and
+    /// restore it at the new one.
+    pub(super) fn rescale_for_stride(&mut self, stride: u32) {
+        if stride == self.stride {
+            return;
+        }
+        let top = current_top(&self.scroll, self.stride);
+        self.stride = stride;
+        self.scroll.scroll_to(0.0, f64::from(top.saturating_mul(stride)));
+    }
+
+    /// The rows the viewport currently touches, by style.
+    pub(super) fn visible_range(&self) -> Range<u32> {
+        match self.style {
+            RowStyle::Grid => visible_rows(&self.scroll, self.stride, self.viewport_height, self.total_rows),
+            RowStyle::List => {
+                let top = current_top(&self.scroll, self.stride);
+                top..top.saturating_add(self.viewport_rows)
+            }
+        }
+    }
+
     /// Follow one scroll move synchronously.
     pub(super) fn follow(&mut self, view: ViewMode) {
         let top = current_top(&self.scroll, self.stride);
+        // Keep the visible range current on every scroll, not just on the next
+        // sync: reveal and hover both read it from the pointer path.
+        self.visible_rows = self.visible_range();
         let observed = self.current_cells();
         let _ = self.glide.observe(observed);
         self.sync_ticker();
@@ -148,10 +176,11 @@ impl Rows {
             }
             WindowEffect::Rebuild => self.apply(&effect),
         }
-        // A hover only survives while its entry stays inside the window.
+        // A hover only survives while its entry stays inside the viewport. The
+        // window keeps overscan rows mounted, so the visible range is the test.
         if let Some(index) = previous {
-            let rows = self.window.rows().unwrap_or(0..0);
-            if self.outside(index, &rows) {
+            let outside = index >= self.entry_count || !self.visible_rows.contains(&self.geometry.row_of(index));
+            if outside {
                 self.hovered = None;
                 let _ = self.proxy.send(RuntimeEvent::FileHover { side: self.side.get(), index: None });
             }

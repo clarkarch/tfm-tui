@@ -24,7 +24,10 @@
 //!   pending request is ignored, so an out-of-order or late frame never
 //!   corrupts the assembly.
 //! - Only the first chunk of a request decides its [`Served`] kind; continuation
-//!   chunks extend the assembly and usually carry no keys at all.
+//!   chunks extend the assembly and usually carry no keys at all, so a keyless
+//!   frame belongs to the one pending request.
+//! - A directory listing stops at the entry budget while it is split, so a far
+//!   machine cannot make the walk materialize an unbounded name vector.
 //! - Exactly one of `Eof`, `Timeout`, `Report`, or `Abort` settles a request.
 //!   A settle that does not match the pending keys does nothing.
 //! - Every request is capped from the bytes assembled so far; the assembled
@@ -354,11 +357,13 @@ impl Fetch {
     /// Extend the pending request with one chunk.
     fn chunk(&mut self, keys: Keys, served: Served, more: bool, payload: Vec<u8>) -> Vec<Effect> {
         let _ = more;
-        let Some(key) = keyed(keys) else {
-            return Vec::new();
-        };
         let Some(pending) = self.pending.as_mut() else {
             return Vec::new();
+        };
+        let key = match keyed(keys) {
+            Some(key) => key,
+            None if keyless(keys) => pending.key,
+            None => return Vec::new(),
         };
         if pending.key != key {
             return Vec::new();
@@ -400,10 +405,12 @@ impl Fetch {
                 effects
             }
             Served::Directory(handle) => {
-                let Some(names) = child_names(&bytes) else {
-                    return self.abort("a remote folder held an unsafe name".to_owned());
+                let budget = ENTRY_CAP.saturating_sub(self.entries);
+                let (names, failure) = match child_names(&bytes, budget) {
+                    Ok(names) => (names, None),
+                    Err(NamesError::Unsafe) => (Vec::new(), Some("a remote folder held an unsafe name".to_owned())),
+                    Err(NamesError::OverCap) => (Vec::new(), Some(over_entries())),
                 };
-                let overflow = over_cap(self.entries, names.len());
                 let mut effects = vec![Effect::Entry {
                     name: pending.name.clone(),
                     directory: true,
@@ -420,9 +427,9 @@ impl Fetch {
                     next: 1,
                     prefix: pending.name,
                 });
-                // The handle is registered first, so the abort releases it.
-                if overflow {
-                    effects.extend(self.abort(over_entries()));
+                // The handle is registered first, so every abort releases it.
+                if let Some(message) = failure {
+                    effects.extend(self.abort(message));
                     return effects;
                 }
                 effects.extend(self.drive());
@@ -433,7 +440,7 @@ impl Fetch {
 
     /// Abort on a terminal error for the pending request.
     fn reported(&mut self, keys: Keys, errno: &str, description: &str) -> Vec<Effect> {
-        if self.take(keys).is_none() {
+        if self.pending_key(keys).is_none() {
             return Vec::new();
         }
         let message = if description.is_empty() { errno.to_owned() } else { format!("{errno} ({description})") };
@@ -452,12 +459,23 @@ impl Fetch {
     }
 
     /// Take the pending request when the keys match it.
+    ///
+    /// A keyless frame belongs to the one pending request, so a continuation
+    /// terminator settles it too.
     fn take(&mut self, keys: Keys) -> Option<Pending> {
-        let key = keyed(keys)?;
-        if self.pending.as_ref()?.key != key {
-            return None;
-        }
+        self.pending_key(keys)?;
         self.pending.take()
+    }
+
+    /// The pending request's key when `keys` names it or names nothing.
+    fn pending_key(&self, keys: Keys) -> Option<Key> {
+        let pending = self.pending.as_ref()?;
+        let key = match keyed(keys) {
+            Some(key) => key,
+            None if keyless(keys) => pending.key,
+            None => return None,
+        };
+        (pending.key == key).then_some(key)
     }
 
     /// Abort: release every open handle, drop the pending request, and report.
@@ -468,6 +486,11 @@ impl Fetch {
         }
         while let Some(frame) = self.parents.pop() {
             effects.push(Effect::ReleaseHandle(frame.handle));
+        }
+        // A directory handle named by the first chunk is not registered in a
+        // frame until its `Eof`, so an abort in between still owns it here.
+        if let Some(Served::Directory(handle)) = self.pending.as_ref().and_then(|pending| pending.served) {
+            effects.push(Effect::ReleaseHandle(handle));
         }
         self.pending = None;
         effects.push(Effect::Abort(message));
@@ -552,6 +575,11 @@ fn keyed(keys: Keys) -> Option<Key> {
     }
 }
 
+/// Whether a response frame carries no keys at all.
+fn keyless(keys: Keys) -> bool {
+    keys.index.is_none() && keys.sub.is_none() && keys.handle.is_none()
+}
+
 /// The validated basename of one remote URI.
 fn root_name(uri: &str) -> Option<OsString> {
     let trimmed = uri.trim().trim_end_matches('/');
@@ -561,8 +589,17 @@ fn root_name(uri: &str) -> Option<OsString> {
     Some(name)
 }
 
-/// The validated child names of one directory payload.
-fn child_names(bytes: &[u8]) -> Option<Vec<OsString>> {
+/// Why a directory payload could not be taken whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamesError {
+    /// One name failed validation.
+    Unsafe,
+    /// The entry budget ran out.
+    OverCap,
+}
+
+/// The validated child names of one directory payload, stopping at `budget`.
+fn child_names(bytes: &[u8], budget: usize) -> Result<Vec<OsString>, NamesError> {
     let mut names = Vec::new();
     for part in bytes.split(|byte| *byte == 0) {
         if part.is_empty() {
@@ -571,11 +608,15 @@ fn child_names(bytes: &[u8]) -> Option<Vec<OsString>> {
         if part == b"." || part == b".." {
             continue;
         }
+        if names.len() == budget {
+            // One more name than the budget allows is already an overflow.
+            return Err(NamesError::OverCap);
+        }
         let name = OsString::from_vec(part.to_vec());
-        name::validate(&name).ok()?;
+        name::validate(&name).map_err(|_| NamesError::Unsafe)?;
         names.push(name);
     }
-    Some(names)
+    Ok(names)
 }
 #[cfg(test)]
 mod tests {
@@ -637,6 +678,31 @@ mod tests {
         );
         assert!(fetch.is_idle());
         assert_eq!(fetch.staged(), 3 + 4);
+    }
+
+    #[test]
+    fn an_empty_file_stages_instead_of_aborting() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/empty"]);
+        // The serve side sends one typed empty chunk before the terminator.
+        assert_eq!(chunk(&mut fetch, uri_keys(1, 1), Served::File, b"", true), Vec::new());
+        assert_eq!(
+            eof(&mut fetch, uri_keys(1, 1)),
+            [vec![entry("empty", EntryKind::File, b"")], vec![Effect::Finish]].concat()
+        );
+        assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn an_empty_directory_stages_and_releases_instead_of_aborting() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/empty"]);
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::Directory(5), b"", true);
+        assert_eq!(
+            eof(&mut fetch, uri_keys(1, 1)),
+            [vec![dir_entry("empty")], vec![Effect::ReleaseHandle(5)], vec![Effect::Finish]].concat()
+        );
+        assert!(fetch.is_idle());
     }
 
     #[test]
@@ -726,6 +792,19 @@ mod tests {
     }
 
     #[test]
+    fn a_keyless_continuation_and_terminator_extend_the_pending_request() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/x"]);
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::File, b"a", true);
+        assert_eq!(chunk(&mut fetch, Keys::default(), Served::File, b"b", true), Vec::new());
+        assert_eq!(
+            eof(&mut fetch, Keys::default()),
+            [vec![entry("x", EntryKind::File, b"ab")], vec![Effect::Finish]].concat(),
+            "the keyless frames belong to the one pending request"
+        );
+    }
+
+    #[test]
     fn out_of_order_and_late_frames_are_ignored() {
         let mut fetch = Fetch::new(1);
         let _ = start(&mut fetch, &["file:///a/x", "file:///a/y"]);
@@ -746,8 +825,9 @@ mod tests {
     fn an_unknown_key_is_ignored() {
         let mut fetch = Fetch::new(1);
         let _ = start(&mut fetch, &["file:///a/x"]);
-        assert_eq!(chunk(&mut fetch, Keys::default(), Served::File, b"x", true), Vec::new());
-        assert_eq!(fetch.transition(Event::Eof { keys: Keys::default() }), Vec::new());
+        assert_eq!(chunk(&mut fetch, uri_keys(1, 2), Served::File, b"x", true), Vec::new());
+        assert_eq!(fetch.transition(Event::Eof { keys: uri_keys(1, 2) }), Vec::new());
+        assert!(fetch.pending.is_some(), "the real request is still pending");
     }
 
     #[test]
@@ -839,6 +919,60 @@ mod tests {
             ]
         );
         assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn an_abort_before_eof_releases_the_directory_handle_named_by_the_first_chunk() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/dir"]);
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::Directory(3), b"a\0", true);
+        assert_eq!(
+            fetch.transition(Event::Shutdown),
+            vec![Effect::ReleaseHandle(3), Effect::Abort("the remote drop was aborted".to_owned())]
+        );
+        assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn a_report_before_eof_releases_the_directory_handle() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/dir"]);
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::Directory(3), b"a\0", true);
+        assert_eq!(
+            fetch.transition(Event::Report {
+                keys: uri_keys(1, 1),
+                errno: "EPERM".to_owned(),
+                description: String::new(),
+            }),
+            vec![Effect::ReleaseHandle(3), Effect::Abort("the remote drop failed: EPERM".to_owned()),]
+        );
+        assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn an_unsafe_child_name_still_releases_the_directory_handle() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/dir"]);
+        let _ = chunk(&mut fetch, uri_keys(1, 1), Served::Directory(3), b"a/b\0", true);
+        assert_eq!(
+            eof(&mut fetch, uri_keys(1, 1)),
+            [
+                vec![dir_entry("dir")],
+                vec![Effect::ReleaseHandle(3)],
+                vec![Effect::Abort("a remote folder held an unsafe name".to_owned())],
+            ]
+            .concat()
+        );
+        assert!(fetch.is_idle());
+    }
+
+    #[test]
+    fn child_names_stop_at_the_budget() {
+        let listing = b"a\0b\0c\0d\0";
+        assert_eq!(super::child_names(listing, 4), Ok(vec!["a".into(), "b".into(), "c".into(), "d".into()]));
+        assert_eq!(super::child_names(listing, 3), Err(super::NamesError::OverCap));
+        assert_eq!(super::child_names(listing, 0), Err(super::NamesError::OverCap));
+        assert_eq!(super::child_names(b"a/b\0", 4), Err(super::NamesError::Unsafe));
     }
 
     #[test]

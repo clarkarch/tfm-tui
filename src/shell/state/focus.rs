@@ -8,7 +8,37 @@
 //!
 //! [`ShellHandle`]: crate::shell::ShellHandle
 
-use super::{FocusTarget, WorkspaceRegion};
+use super::WorkspaceRegion;
+
+/// The current focus target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusTarget {
+    /// A workspace region has focus.
+    Workspace(WorkspaceRegion),
+    /// The terminal drawer has focus.
+    Terminal,
+    /// The floating menu has focus.
+    Menu,
+    /// A top-bar toolbar control has focus.
+    Toolbar,
+    /// An anchored context menu has focus.
+    ContextMenu,
+    /// A modal dialog has focus.
+    Dialog,
+    /// An inline editor has focus.
+    InlineEdit,
+}
+
+impl FocusTarget {
+    /// Whether a bare printable key may start a search from here.
+    ///
+    /// Every workspace region qualifies: a place click leaves the keyboard on
+    /// the sidebar and the preview is read-only, so neither may swallow the
+    /// key that the file area would use to search.
+    pub(crate) const fn accepts_type_search(self) -> bool {
+        matches!(self, Self::Workspace(_))
+    }
+}
 
 /// One keyboard owner in its stable wire representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +65,20 @@ pub(crate) enum KeyboardOwner {
 }
 
 impl KeyboardOwner {
+    /// Every owner exactly once. `from_code` reads this table, so a code is
+    /// never decoded into a variant the table does not name.
+    const ALL: [Self; 9] = [
+        Self::Files,
+        Self::Sidebar,
+        Self::Preview,
+        Self::Terminal,
+        Self::Menu,
+        Self::Toolbar,
+        Self::ContextMenu,
+        Self::Dialog,
+        Self::InlineEdit,
+    ];
+
     /// The owner for one focus target.
     pub(crate) const fn of(target: FocusTarget) -> Self {
         match target {
@@ -59,19 +103,20 @@ impl KeyboardOwner {
     }
 
     /// Decode a wire code. `None` means the handle never saw a published owner.
+    // A `repr(u8)` discriminant is exactly one byte; this is the one place
+    // that compares it.
+    #[allow(clippy::as_conversions, reason = "a repr(u8) enum to its discriminant is exact")]
+    #[allow(clippy::indexing_slicing, reason = "the index is bounded by ALL.len()")]
     pub(crate) const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Files),
-            1 => Some(Self::Sidebar),
-            2 => Some(Self::Preview),
-            3 => Some(Self::Terminal),
-            4 => Some(Self::Menu),
-            5 => Some(Self::Toolbar),
-            6 => Some(Self::ContextMenu),
-            7 => Some(Self::Dialog),
-            8 => Some(Self::InlineEdit),
-            _ => None,
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let owner = Self::ALL[index];
+            if owner as u8 == code {
+                return Some(owner);
+            }
+            index += 1;
         }
+        None
     }
 
     /// The layer name reported by [`ShellHandle::focus_label`].
@@ -89,5 +134,22 @@ impl KeyboardOwner {
             Self::Dialog => "dialog",
             Self::InlineEdit => "inline",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyboardOwner;
+
+    #[test]
+    fn every_owner_round_trips_through_its_wire_code() {
+        for owner in KeyboardOwner::ALL {
+            assert_eq!(KeyboardOwner::from_code(owner.code()), Some(owner), "{owner:?} did not round trip");
+        }
+        let mut codes: Vec<u8> = KeyboardOwner::ALL.iter().map(|owner| owner.code()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), KeyboardOwner::ALL.len(), "every owner has a distinct code");
+        assert_eq!(KeyboardOwner::from_code(9), None, "an unwritten byte is explicit");
     }
 }

@@ -37,9 +37,11 @@ impl ShellRuntime {
         let Some(action) = palette.selected_action() else {
             return;
         };
-        self.close_dialog(cx);
+        // A chosen command runs at once, so finish any overlay exit first
+        // instead of letting it drop the action.
+        self.close_dialog_now(cx);
         if self.state.focus_target() == FocusTarget::Menu {
-            for effect in self.state.transition(ShellEvent::CloseMenu) {
+            for effect in self.state.close_overlay_now() {
                 self.apply_effect(cx.app(), effect);
             }
         }

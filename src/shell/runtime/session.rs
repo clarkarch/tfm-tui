@@ -20,7 +20,8 @@
 //!
 //! ## Invariants
 //!
-//! - Saving is skipped while the active location is virtual.
+//! - A virtual location never blocks the save; its entry is dropped from the
+//!   document and the cursor is remapped over the survivors.
 //! - Saving happens only when `restore-session` is on.
 //! - The final quit write is synchronous and replaces any pending debounce.
 
@@ -29,7 +30,7 @@ use super::event::RuntimeEvent;
 use crate::browser::Browser;
 use crate::browser::history::{History, HistoryEntry};
 use crate::panes::layout::{LayoutEvent, PaneSide};
-use crate::panes::session::{self, Session};
+use crate::panes::session::{self, PaneRecord, Session, TabRecord};
 use crate::panes::tabs::{TabEffect, TabEvent, TabSeed};
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy};
@@ -55,10 +56,64 @@ pub(super) fn processor(proxy: AppProxy) -> impl Fn(SessionJob) + Send + Sync {
     }
 }
 
+/// One document trimmed to what a later launch can restore.
+///
+/// A virtual location is a transient projection: an archive address or a live
+/// recent/starred listing. Each virtual history entry is dropped on its own,
+/// and the cursor, the active tab and the pane slots are remapped over the
+/// survivors, so quitting inside one still persists every other pane, tab and
+/// real directory. `None` means nothing restorable is left.
+fn restorable_session(session: Session) -> Option<Session> {
+    let mut slots: [Option<PaneRecord>; 2] = [None, None];
+    for (slot, pane) in slots.iter_mut().zip(session.panes) {
+        *slot = restorable_pane(pane);
+    }
+    let split = session.split && slots.iter().all(Option::is_some);
+    let panes: Vec<PaneRecord> = slots.into_iter().flatten().collect();
+    if panes.is_empty() {
+        return None;
+    }
+    let active_pane = if split { session.active_pane.min(panes.len().saturating_sub(1)) } else { 0 };
+    Some(Session { panes, active_pane, split })
+}
+
+/// One pane with empty tabs dropped and its active index moved with them.
+fn restorable_pane(pane: PaneRecord) -> Option<PaneRecord> {
+    let (tabs, active_tab) = keep_survivors(pane.tabs.into_iter().map(restorable_tab), pane.active_tab);
+    (!tabs.is_empty()).then_some(PaneRecord { active_tab, tabs })
+}
+
+/// One tab with virtual entries dropped and its cursor moved with them.
+fn restorable_tab(tab: TabRecord) -> Option<TabRecord> {
+    let entries = tab.history.into_iter().map(|entry| (!entry.location.is_virtual()).then_some(entry));
+    let (history, cursor) = keep_survivors(entries, tab.cursor);
+    (!history.is_empty()).then_some(TabRecord { cursor, history })
+}
+
+/// Keep the `Some` items and move `index` onto the survivor at or before it.
+///
+/// An index that named a dropped item lands on the previous survivor, never on
+/// an unvisited one after it, and the result is always a valid index into the
+/// kept list when that list is non-empty.
+fn keep_survivors<T>(items: impl IntoIterator<Item = Option<T>>, index: usize) -> (Vec<T>, usize) {
+    let mut kept = Vec::new();
+    let mut cursor = 0;
+    for (position, item) in items.into_iter().enumerate() {
+        if let Some(item) = item {
+            if position <= index {
+                cursor = kept.len();
+            }
+            kept.push(item);
+        }
+    }
+    let cursor = cursor.min(kept.len().saturating_sub(1));
+    (kept, cursor)
+}
+
 impl ShellRuntime {
     /// Arm or re-arm the save debounce after a change worth persisting.
     pub(super) fn schedule_session_save(&mut self, app: &App) {
-        if !self.state.restore_session() || self.active_pane_mut().tabs.browser().location().is_virtual() {
+        if !self.state.restore_session() {
             return;
         }
         if let Some(timer) = self.session_timer.take() {
@@ -78,10 +133,9 @@ impl ShellRuntime {
             return;
         }
         self.session_timer = None;
-        if self.active_pane_mut().tabs.browser().location().is_virtual() {
+        let Some(document) = restorable_session(self.session_document()) else {
             return;
-        }
-        let document = self.session_document();
+        };
         let Some(environment) = self.places_environment.as_ref() else {
             return;
         };
@@ -142,7 +196,7 @@ impl ShellRuntime {
                 return false;
             }
         };
-        let build = |pane: &session::PaneRecord, preferences| -> Option<(Vec<TabSeed>, usize)> {
+        let build = |pane: &PaneRecord, preferences| -> Option<(Vec<TabSeed>, usize)> {
             let seeds: Vec<TabSeed> = pane
                 .tabs
                 .iter()
@@ -192,9 +246,14 @@ impl ShellRuntime {
                 self.resume_active_tab(app);
             }
         }
-        let target =
-            if self.layout.split_visible() && document.active_pane == 1 { PaneSide::Second } else { PaneSide::First };
-        self.layout.transition(LayoutEvent::Activate(target));
+        let target = if document.active_pane == 1 { PaneSide::Second } else { PaneSide::First };
+        if self.layout.split_visible() {
+            self.layout.transition(LayoutEvent::Activate(target));
+        } else {
+            // While the split is hidden, `Activate` is a no-op. Record the
+            // document's side directly so widening returns to it.
+            self.layout.transition(LayoutEvent::Restore { split: self.layout.is_split(), active: target });
+        }
         self.pane_stops_gate.sync(self.layout.stops());
         self.sync_file_area(app);
         self.sync_preview(app);
@@ -215,10 +274,12 @@ impl ShellRuntime {
 
     /// Write the newest document synchronously, for quit.
     pub(super) fn save_session_now(&mut self) {
-        if !self.state.restore_session() || self.active_pane().tabs.browser().location().is_virtual() {
+        if !self.state.restore_session() {
             return;
         }
-        let document = self.session_document();
+        let Some(document) = restorable_session(self.session_document()) else {
+            return;
+        };
         let Some(environment) = self.places_environment.as_ref() else {
             return;
         };
@@ -303,6 +364,11 @@ mod tests {
 
         let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
         super::super::effects::layout::apply(&mut runtime.borrow_mut(), &app);
+        assert_eq!(
+            runtime.borrow().layout.resolved_active(),
+            PaneSide::Second,
+            "the saved active side survives the narrow restore"
+        );
         assert!(
             app.wait_until(Duration::from_secs(5), || !matches!(
                 runtime.borrow().pane(PaneSide::Second).tabs.browser().phase(),
@@ -325,6 +391,116 @@ mod tests {
         assert!(
             !runtime.borrow_mut().restore_session(&app),
             "a truncated document is refused, never parsed as a prefix"
+        );
+    }
+
+    fn write_zip(path: &std::path::Path, members: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).expect("the zip file creates");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in members {
+            writer.start_file(*name, options).expect("the member starts");
+            std::io::Write::write_all(&mut writer, data).expect("the member writes");
+        }
+        writer.finish().expect("the zip finishes");
+    }
+
+    /// The written document, parsed back through the launch resolver.
+    fn written_session(tree: &TempTree) -> (String, crate::panes::session::Session) {
+        use crate::fs::location::{Location, resolve_target};
+
+        let environment = tree.places();
+        let path = crate::panes::session::session_path(&environment);
+        let text = std::fs::read_to_string(&path).expect("the session was written");
+        let launch = Location::Directory(tree.root.clone());
+        let home = environment.home().to_path_buf();
+        let resolve = |text: &str| resolve_target(text, &launch, Some(home.as_path())).ok();
+        let document = crate::panes::session::parse(&text, &resolve).expect("the written session restores");
+        (text, document)
+    }
+
+    #[test]
+    fn quitting_inside_an_archive_still_writes_the_real_history() {
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_zip(&zip, &[("member.txt", b"x")]);
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            runtime.navigate_fresh(&app, Location::archive(zip, std::path::PathBuf::new()), None);
+        }
+        assert!(
+            app.wait_until(std::time::Duration::from_secs(5), || {
+                let runtime = runtime.borrow();
+                matches!(runtime.active_pane().tabs.browser().location(), Location::Archive { .. })
+                    && matches!(runtime.active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. })
+            }),
+            "the archive lists"
+        );
+
+        runtime.borrow_mut().save_session_now();
+
+        let (text, document) = written_session(&tree);
+        assert!(!text.contains("archive://"), "a virtual entry is not persisted: {text}");
+        assert!(!document.panes.is_empty(), "the rest of the session survives");
+        assert!(
+            document
+                .panes
+                .iter()
+                .flat_map(|pane| &pane.tabs)
+                .flat_map(|tab| &tab.history)
+                .all(|entry| !entry.location.is_virtual()),
+            "every written entry is a real directory"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_save_survives_the_active_pane_turning_virtual() {
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_zip(&zip, &[("member.txt", b"x")]);
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            runtime.navigate_fresh(&app, Location::Directory(child.clone()), None);
+            // Turn virtual before the debounce fires: the armed save must still
+            // run, now without the virtual entry.
+            runtime.navigate_fresh(&app, Location::archive(zip, std::path::PathBuf::new()), None);
+        }
+
+        let path = crate::panes::session::session_path(&tree.places());
+        // The archive pages keep re-arming the debounce as they land on the
+        // app's manual clock, so advance until one armed timer actually fires
+        // and give the worker real time to write.
+        let mut written = false;
+        for _ in 0..10 {
+            app.advance(std::time::Duration::from_millis(500));
+            if app.wait_until(std::time::Duration::from_millis(200), || path.is_file()) {
+                written = true;
+                break;
+            }
+        }
+        assert!(written, "the debounced save still writes while the active location is virtual");
+        let (text, document) = written_session(&tree);
+        assert!(!text.contains("archive://"), "the virtual entry is dropped, not the whole save: {text}");
+        assert!(
+            document
+                .panes
+                .iter()
+                .flat_map(|pane| &pane.tabs)
+                .flat_map(|tab| &tab.history)
+                .any(|entry| matches!(&entry.location, Location::Directory(path) if path == &child)),
+            "the real history before the virtual visit is kept"
         );
     }
 }

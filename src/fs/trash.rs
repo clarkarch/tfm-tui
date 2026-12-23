@@ -371,16 +371,25 @@ fn user_root_usable(per_user: &Path, uid: u32) -> bool {
 
 fn ensure_dir(path: &Path) -> Result<(), Errno> {
     let fd = sys::dir::open_dir(Path::new("/"))?;
-    sys::dir::create_dir_all_at(&fd, path.strip_prefix("/").unwrap_or(path))?;
-    // The trash holds deleted user data, so every directory below the shared
-    // root is owner-only, whatever the umask let the mkdir produce.
+    // The trash holds deleted user data, so every directory is created
+    // owner-only from the first mkdir, never 0777-then-chmod. A symlinked
+    // prefix is followed, because the user's own home layout may be linked.
+    sys::dir::create_dir_all_at_with(
+        &fd,
+        path.strip_prefix("/").unwrap_or(path),
+        Mode::RWXU,
+        sys::dir::DirCreatePolicy::Follow,
+    )?;
+    // An older tree may already exist with a wider mode, so both the leaf and
+    // its parent are tightened through an already-opened handle, never by path.
+    let dirfd = sys::dir::open_dir(path)?;
+    sys::file::fchmod(&dirfd, Mode::RWXU)?;
     if let Some(root) = path.parent()
         && let Ok(root_fd) = sys::dir::open_dir(root)
     {
         sys::file::fchmod(&root_fd, Mode::RWXU)?;
     }
-    let dirfd = sys::dir::open_dir(path)?;
-    sys::file::fchmod(&dirfd, Mode::RWXU)
+    Ok(())
 }
 
 /// Formats a Unix timestamp as `YYYY-MM-DDTHH:MM:SS` in UTC.

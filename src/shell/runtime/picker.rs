@@ -91,7 +91,11 @@ impl ShellRuntime {
             return;
         };
         let target = picker.target().clone();
-        let generation = picker.retry();
+        // The runtime owns the one generation counter, so a retry and the next
+        // open can never share a number.
+        self.picker_generation = self.picker_generation.wrapping_add(1);
+        let generation = self.picker_generation;
+        picker.retry(generation);
         self.replace_dialog(cx, dialog);
         let Some(pool) = self.picker_pool() else {
             self.picker_apps(cx, generation, PickerOutcome::Failed("Couldn't start the worker.".to_owned()));

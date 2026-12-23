@@ -136,7 +136,7 @@ impl ResolveState {
                 Ok(pool) => self.pool = Some(Arc::new(pool)),
                 Err(error) => {
                     // Stay `Resolving`: the error below is this generation's
-                    // settle, and `settle` drops it once the phase is idle.
+                    // settle, so `settle` applies it as the newest failure.
                     let _ = proxy.send(RuntimeEvent::PathResolved {
                         generation,
                         result: Err(format!("couldn't start the path worker: {error}")),
@@ -191,7 +191,10 @@ impl ResolveState {
     }
 
     fn bump(&mut self) {
-        self.next_generation = self.next_generation.saturating_add(1);
+        // Wrap instead of saturating: the phase holds one generation, and a
+        // wrapped stamp still differs from every older settle. Saturating
+        // would freeze the counter at `u64::MAX` and keep matching it forever.
+        self.next_generation = self.next_generation.wrapping_add(1);
     }
 }
 
@@ -260,6 +263,15 @@ mod tests {
 
     fn state_with(processor: ResolveProcessor) -> ResolveState {
         ResolveState::with_processor(processor)
+    }
+
+    #[test]
+    fn the_generation_wraps_instead_of_freezing() {
+        let (processor, _held) = held_processor();
+        let mut state = state_with(processor);
+        state.next_generation = u64::MAX;
+        state.bump();
+        assert_eq!(state.next_generation, 0, "the counter keeps advancing past the maximum");
     }
 
     #[test]

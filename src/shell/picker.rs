@@ -135,13 +135,12 @@ impl Picker {
         true
     }
 
-    /// Stamps a new generation and moves back to `Searching` for a retry.
-    /// Returns the new generation to stamp the job with.
-    pub fn retry(&mut self) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
+    /// Moves back to `Searching` under a generation from the runtime's one
+    /// counter, so a retry can never reuse the generation of the next open.
+    pub fn retry(&mut self, generation: u64) {
+        self.generation = generation;
         self.phase = PickerPhase::Searching;
         self.list.clear();
-        self.generation
     }
 
     /// Replaces the filter and highlights the first match.
@@ -351,9 +350,10 @@ mod tests {
     fn a_retry_returns_to_searching_without_rows() {
         let mut picker = picker();
         picker.settle(7, PickerOutcome::Failed("nope".to_owned()));
-        assert_eq!(picker.retry(), 8, "a retry stamps a new generation");
+        picker.retry(8);
         assert_eq!(picker.phase(), &PickerPhase::Searching);
         assert!(!picker.settle(7, PickerOutcome::Apps(Vec::new())), "the old generation is stale");
+        assert!(picker.settle(8, PickerOutcome::Apps(Vec::new())), "the retry generation settles");
         assert_eq!(picker.choices().len(), 0);
     }
 }

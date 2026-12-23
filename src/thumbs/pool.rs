@@ -120,9 +120,10 @@ pub struct PersistJob {
 
 impl PersistJob {
     /// Build one persist job, or `None` when its key is already queued or the
-    /// backlog is full.
+    /// backlog is full by count or by pinned bytes.
     fn new(key: &ThumbnailKey, pixels: Arc<ThumbnailPixels>, live: Live, persists: &PersistQueue) -> Option<Self> {
-        let claim = persists.claim(key)?;
+        let bytes = u64::try_from(pixels.bytes().len()).unwrap_or(u64::MAX);
+        let claim = persists.claim(key, bytes)?;
         Some(Self { pixels, live, claim })
     }
 }
@@ -200,9 +201,9 @@ struct InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         let (lock, released) = &*self.shared.0;
-        if let Ok(mut set) = lock.lock() {
-            set.remove(&self.key);
-        }
+        let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        set.remove(&self.key);
+        drop(set);
         released.notify_all();
     }
 }
@@ -235,14 +236,9 @@ impl ByteBudget {
     /// resident, so a big source cannot deadlock against an empty budget.
     fn acquire(self: &Arc<Self>, bytes: u64) -> BytePermit {
         let bytes = bytes.min(self.bound);
-        let Ok(mut used) = self.used.lock() else {
-            return BytePermit { budget: Arc::clone(self), bytes: 0 };
-        };
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         while *used > 0 && used.saturating_add(bytes) > self.bound {
-            match self.released.wait(used) {
-                Ok(next) => used = next,
-                Err(poisoned) => used = poisoned.into_inner(),
-            }
+            used = self.released.wait(used).unwrap_or_else(PoisonError::into_inner);
         }
         *used = used.saturating_add(bytes);
         BytePermit { budget: Arc::clone(self), bytes }
@@ -258,9 +254,9 @@ struct BytePermit {
 
 impl Drop for BytePermit {
     fn drop(&mut self) {
-        if let Ok(mut used) = self.budget.used.lock() {
-            *used = used.saturating_sub(self.bytes);
-        }
+        let mut used = self.budget.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = used.saturating_sub(self.bytes);
+        drop(used);
         self.budget.released.notify_all();
     }
 }
@@ -272,38 +268,65 @@ impl Drop for BytePermit {
 /// worker under a steady decode stream drops new persists instead of growing.
 const PERSIST_BACKLOG: usize = 64;
 
+/// The most raster bytes the persist backlog may pin.
+///
+/// The count bound alone lets 64 huge rasters pin hundreds of MiB, so the
+/// pinned bytes are tracked and a persist past this budget is refused.
+const PERSIST_BACKLOG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The queued persist keys and the raster bytes they pin.
+#[derive(Debug, Default)]
+struct PersistQueueState {
+    keys: HashSet<ThumbnailKey>,
+    bytes: u64,
+}
+
 /// The keys whose persist is already queued.
 ///
 /// Coalescing per key keeps the backlog bounded by distinct keys instead of by
-/// every decode that finished for the same key.
+/// every decode that finished for the same key, and the byte total keeps the
+/// pinned rasters bounded too.
 #[derive(Clone, Debug, Default)]
-struct PersistQueue(Arc<Mutex<HashSet<ThumbnailKey>>>);
+struct PersistQueue(Arc<Mutex<PersistQueueState>>);
 
 impl PersistQueue {
-    fn lock(&self) -> MutexGuard<'_, HashSet<ThumbnailKey>> {
+    fn lock(&self) -> MutexGuard<'_, PersistQueueState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Claim one key for a persist.
+    /// Claim one key for a persist of `bytes` raster bytes.
     ///
-    /// Returns `None` when the key is already queued or the backlog is full.
-    fn claim(&self, key: &ThumbnailKey) -> Option<PersistClaim> {
+    /// Returns `None` when the key is already queued or the backlog is full by
+    /// count or by pinned bytes.
+    fn claim(&self, key: &ThumbnailKey, bytes: u64) -> Option<PersistClaim> {
         let mut queued = self.lock();
-        if queued.len() >= PERSIST_BACKLOG || !queued.insert(key.clone()) {
+        if queued.keys.len() >= PERSIST_BACKLOG
+            || queued.bytes.saturating_add(bytes) > PERSIST_BACKLOG_BYTES
+            || !queued.keys.insert(key.clone())
+        {
             return None;
         }
+        queued.bytes = queued.bytes.saturating_add(bytes);
         drop(queued);
-        Some(PersistClaim { queue: self.clone(), key: key.clone() })
+        Some(PersistClaim { queue: self.clone(), key: key.clone(), bytes })
     }
 
     /// Release one key after its persist ran or was dropped.
-    fn release(&self, key: &ThumbnailKey) {
-        self.lock().remove(key);
+    fn release(&self, key: &ThumbnailKey, bytes: u64) {
+        let mut queued = self.lock();
+        if queued.keys.remove(key) {
+            queued.bytes = queued.bytes.saturating_sub(bytes);
+        }
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().keys.len()
+    }
+
+    #[cfg(test)]
+    fn pinned_bytes(&self) -> u64 {
+        self.lock().bytes
     }
 }
 
@@ -312,11 +335,12 @@ impl PersistQueue {
 struct PersistClaim {
     queue: PersistQueue,
     key: ThumbnailKey,
+    bytes: u64,
 }
 
 impl Drop for PersistClaim {
     fn drop(&mut self) {
-        self.queue.release(&self.key);
+        self.queue.release(&self.key, self.bytes);
     }
 }
 
@@ -519,16 +543,9 @@ fn process_decode(
         return;
     };
 
-    // Video extraction is I/O, so it stays on this worker. Only the frame
-    // decode below reaches the CPU pool. The decode permit is taken before the
-    // source is read, so at most one gate's worth of source buffers is resident
-    // at a time instead of one per worker.
-    let permit = gate.acquire();
-    // The gate can block for a whole decode, so a request cancelled while it
-    // waited must still read nothing.
-    if request.live.is_cancelled() {
-        return;
-    }
+    // Video extraction is I/O, so it stays on this worker and is bounded by
+    // the child gate and the frame cap, not by the decode permit. Only the CPU
+    // decode takes a permit, so a slow ffmpeg never starves image decodes.
     // Reserve the source bytes before reading them, so resident buffers stay
     // under one budget instead of one per worker.
     let source = source_budget.acquire(size);
@@ -551,6 +568,12 @@ fn process_decode(
         }
         return;
     };
+    // The permit is taken only for the CPU decode, and a request cancelled
+    // while it waited must still decode nothing.
+    let permit = gate.acquire();
+    if request.live.is_cancelled() {
+        return;
+    }
     let sink = Arc::clone(sink);
     let cache = Arc::clone(cache);
     let pool = Weak::clone(pool);
@@ -925,6 +948,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn the_decode_gate_is_free_during_video_extraction() {
+        let root = temp_root("extract-without-gate");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the fixture dir");
+        let path = root.join("clip.mp4");
+        std::fs::write(&path, b"not really a video").expect("the fixture writes");
+        set_old(&path);
+        let marker = root.join("started");
+        let script = root.join("ffmpeg.sh");
+        std::fs::write(&script, format!("#!/bin/sh\n: > '{}'\nsleep 0.4\nprintf frame\n", marker.display()))
+            .expect("the script writes");
+        let _ = std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+
+        let cache = Arc::new(Mutex::new(ThumbnailCache::new(1 << 20, 8, None)));
+        let cpu = Arc::new(CpuPool::new(1));
+        let gate = Arc::new(Gate::new(1));
+        let (sink, receiver) = channel_sink();
+        let pool = super::new(1, &cache, Some(script), &cpu, &gate, &sink);
+        let mut request = shape_request(&path, 1);
+        request.kind = ThumbnailKind::Video;
+        enqueue(&pool, request);
+        assert!(wait_for(|| marker.exists()), "the extraction started");
+
+        let (sender, acquired) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&gate);
+        let worker = std::thread::spawn(move || {
+            let _permit = waiting.acquire();
+            let _ = sender.send(());
+        });
+        assert!(
+            acquired.recv_timeout(Duration::from_millis(150)).is_ok(),
+            "the decode permit is free while ffmpeg still extracts"
+        );
+        let _ = worker.join();
+        let _ = receiver.recv_timeout(Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_poisoned_byte_budget_still_counts_and_releases() {
+        let budget = super::ByteBudget::new(8);
+        let poisoner = Arc::clone(&budget);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.used.lock().expect("the budget lock");
+            panic!("poison the budget");
+        })
+        .join();
+
+        let permit = budget.acquire(4);
+        assert_eq!(
+            *budget.used.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            4,
+            "the acquire counts against the recovered total"
+        );
+        drop(permit);
+        assert_eq!(
+            *budget.used.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            0,
+            "the release returns the bytes"
+        );
+    }
+
     fn shape_request(path: &Path, token: u64) -> ThumbnailRequest {
         let box_pixels = ThumbnailBox::from_cells(4, 2, 8, 16);
         ThumbnailRequest {
@@ -1136,8 +1222,8 @@ mod tests {
     }
 
     #[test]
-    fn the_source_is_read_only_after_the_decode_permit() {
-        let root = temp_root("permit-before-read");
+    fn the_source_is_read_before_the_decode_permit() {
+        let root = temp_root("read-before-permit");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the fixture dir");
         let path = root.join("a.png");
@@ -1157,15 +1243,15 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        // The worker can only be waiting on the held permit; it has not read
-        // the source yet.
+        // The worker can only be waiting on the held permit; it already read
+        // the source.
         std::thread::sleep(Duration::from_millis(20));
         std::fs::remove_file(&path).expect("the source is removed while the permit is held");
         drop(held);
         let result = receiver.recv_timeout(Duration::from_secs(5)).expect("the request settles");
         assert!(
-            matches!(result.outcome, ThumbnailOutcome::Failed { .. }),
-            "the read happens after the permit, so the removed source fails"
+            matches!(result.outcome, ThumbnailOutcome::Ready { .. }),
+            "the read happened before the permit, so the removed source still decodes"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1214,12 +1300,12 @@ mod tests {
             ThumbnailKind::Image,
         );
 
-        let first = queue.claim(&key).expect("the first persist is queued");
-        assert!(queue.claim(&key).is_none(), "a second persist for the same key is coalesced");
+        let first = queue.claim(&key, 1).expect("the first persist is queued");
+        assert!(queue.claim(&key, 1).is_none(), "a second persist for the same key is coalesced");
         assert_eq!(queue.len(), 1);
 
         drop(first);
-        assert!(queue.claim(&key).is_some(), "a key can be persisted again after its write settled");
+        assert!(queue.claim(&key, 1).is_some(), "a key can be persisted again after its write settled");
     }
 
     fn named_key(name: &str) -> ThumbnailKey {
@@ -1230,13 +1316,29 @@ mod tests {
     fn the_persist_backlog_is_bounded() {
         let queue = super::PersistQueue::default();
         let mut claims: Vec<_> = (0..super::PERSIST_BACKLOG)
-            .map(|index| queue.claim(&named_key(&format!("{index}.png"))).expect("under the cap"))
+            .map(|index| queue.claim(&named_key(&format!("{index}.png")), 1).expect("under the cap"))
             .collect();
         let extra = named_key("extra.png");
-        assert!(queue.claim(&extra).is_none(), "a full backlog refuses a new key instead of growing");
+        assert!(queue.claim(&extra, 1).is_none(), "a full backlog refuses a new key instead of growing");
 
         claims.pop();
-        assert!(queue.claim(&extra).is_some(), "a released slot admits the next persist");
+        assert!(queue.claim(&extra, 1).is_some(), "a released slot admits the next persist");
+    }
+
+    #[test]
+    fn the_persist_backlog_is_bounded_by_pinned_bytes() {
+        let queue = super::PersistQueue::default();
+        let big = super::PERSIST_BACKLOG_BYTES;
+        let first = queue.claim(&named_key("a.png"), big).expect("the whole budget is one persist");
+        assert_eq!(queue.pinned_bytes(), big);
+        assert!(
+            queue.claim(&named_key("b.png"), 1).is_none(),
+            "a full byte budget refuses a new key even with count room"
+        );
+
+        drop(first);
+        assert_eq!(queue.pinned_bytes(), 0);
+        assert!(queue.claim(&named_key("b.png"), 1).is_some(), "releasing the raster frees the budget");
     }
 
     #[test]
@@ -1246,10 +1348,10 @@ mod tests {
         let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [1, 2, 3, 255].repeat(4)).expect("valid pixels"));
         let job =
             super::PersistJob::new(&key, pixels, Live::new(SlotToken::new()), &queue).expect("the job claims the key");
-        assert!(queue.claim(&key).is_none(), "the queued job owns the claim");
+        assert!(queue.claim(&key, 1).is_none(), "the queued job owns the claim");
 
         drop(job);
-        assert!(queue.claim(&key).is_some(), "dropping the unrun job releases the key");
+        assert!(queue.claim(&key, 1).is_some(), "dropping the unrun job releases the key");
     }
 
     #[test]

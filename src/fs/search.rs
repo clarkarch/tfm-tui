@@ -19,8 +19,8 @@
 //! ## Events
 //!
 //! - [`open_root`] opens the first directory or reports why it cannot.
-//! - [`SearchSession::run`] reads one directory, pushes its matches, and returns
-//!   its opened child directories.
+//! - [`SearchSession::run`] reads one directory, pushes its matches, and
+//!   returns its queued child directories.
 //! - [`SearchSink`] calls its emit callback with the pending hits and the
 //!   visited count, while the walk still runs.
 //! - [`SearchSession::finish`] flushes the sink, sorts, and truncates the hits.
@@ -215,23 +215,39 @@ impl SearchSink {
 
     /// Run the callback for one batch, then drain anything that queued while it
     /// ran. A poisoned callback lock drops the batch (the session's own hit list
-    /// is still the authoritative result) but always clears `emitting`.
+    /// is still the authoritative result) but always clears `emitting`: the
+    /// claim's drop guard releases it even when the callback unwinds.
     fn deliver(&self, mut hits: Vec<SearchHit>) {
         loop {
             let visited = self.visited();
-            if let Ok(mut emit) = self.emit.lock() {
-                emit(hits, visited);
+            {
+                let _claim = EmitClaim { sink: self };
+                if let Ok(mut emit) = self.emit.lock() {
+                    emit(hits, visited);
+                }
             }
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            state.emitting = false;
             let due = self.policy == SinkPolicy::Coalescing
                 && (state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL);
             let Some(next) = claim(&mut state, due) else {
                 return;
             };
             hits = next;
+        }
+    }
+}
+
+/// Releases the sink's emit claim when the callback returns or unwinds.
+struct EmitClaim<'a> {
+    sink: &'a SearchSink,
+}
+
+impl Drop for EmitClaim<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.sink.state.lock() {
+            state.emitting = false;
         }
     }
 }
@@ -403,13 +419,13 @@ pub fn compare_hits(left: &SearchHit, right: &SearchHit) -> Ordering {
         .then_with(|| left.entry.name.as_bytes().cmp(right.entry.name.as_bytes()))
 }
 
-/// One open directory job: its handle, absolute path, and relative name.
+/// One queued directory job: its absolute path and relative name.
 ///
-/// The handle is opened by the parent job, so a child never resolves its path
-/// again and a rename during the walk stays coherent.
+/// No descriptor is carried between jobs: a job opens its directory when it
+/// starts and closes it when it ends, so the walk holds at most one descriptor
+/// per running worker instead of one per pending directory.
 #[derive(Debug)]
 pub struct SearchDir {
-    fd: OwnedFd,
     absolute: PathBuf,
     relative: OsString,
 }
@@ -467,17 +483,24 @@ impl SearchSession {
         self.failure.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// Read one directory, push matching hits, and return opened child
-    /// directories.
+    /// Read one directory, push matching hits, and queue child directories.
     ///
-    /// A child that fails to open is skipped. A read failure is recorded in the
-    /// session and ends this job early with the children found so far.
+    /// The directory is opened when the job starts, so a pending child costs no
+    /// descriptor. An open failure is recorded in the session and ends this job
+    /// without children; a read failure is recorded the same way.
     #[must_use]
     pub fn run(&self, dir: &SearchDir) -> Vec<SearchDir> {
         let mut children = Vec::new();
+        let fd = match sys::dir::open_dir(&dir.absolute) {
+            Ok(fd) => fd,
+            Err(source) => {
+                self.record_failure(SearchError::Open { path: dir.absolute.clone(), source });
+                return children;
+            }
+        };
         let mut buffer = Vec::with_capacity(BUFFER_SIZE);
         let mut entries = Vec::new();
-        if let Err(source) = sys::dir::read_names(&dir.fd, &mut buffer, &mut entries) {
+        if let Err(source) = sys::dir::read_names(&fd, &mut buffer, &mut entries) {
             self.record_failure(SearchError::Read { path: dir.absolute.clone(), source });
             return children;
         }
@@ -505,14 +528,14 @@ impl SearchSession {
             display.clear();
             path_display::encode_bytes_into(&relative_bytes, &mut display);
             let matched = match_name(&display, &self.query);
-            let is_dir = entry_is_dir(&dir.fd, name, entry.file_type());
+            let is_dir = entry_is_dir(&fd, name, entry.file_type());
             if matched.is_none() && !is_dir {
                 continue;
             }
             let absolute = dir.absolute.join(OsStr::from_bytes(name));
             let relative = OsString::from_vec(relative_bytes.clone());
             if let Some(rank) = matched
-                && let Some(entry) = stat_entry(&dir.fd, name, absolute.clone(), relative.clone())
+                && let Some(entry) = stat_entry(&fd, name, absolute.clone(), relative.clone())
             {
                 let hit = SearchHit { entry, rank };
                 push_hit_locked(&self.hits, &hit);
@@ -520,8 +543,8 @@ impl SearchSession {
                     sink.push(hit);
                 }
             }
-            if is_dir && let Ok(fd) = sys::dir::open_dir_at(&dir.fd, Path::new(OsStr::from_bytes(name))) {
-                children.push(SearchDir { fd, absolute, relative });
+            if is_dir {
+                children.push(SearchDir { absolute, relative });
             }
         }
         children
@@ -567,7 +590,8 @@ pub fn open_root(root: &Path) -> Result<SearchDir, SearchError> {
         return Err(SearchError::NotDirectory { path: root.to_owned() });
     }
     let fd = sys::dir::open_dir(root).map_err(|source| SearchError::Open { path: root.to_owned(), source })?;
-    Ok(SearchDir { fd, absolute: root.to_owned(), relative: OsString::new() })
+    drop(fd);
+    Ok(SearchDir { absolute: root.to_owned(), relative: OsString::new() })
 }
 
 /// Search one real subtree for a non-empty query on one thread.
@@ -577,8 +601,8 @@ pub fn open_root(root: &Path) -> Result<SearchDir, SearchError> {
 ///
 /// # Errors
 ///
-/// Return [`SearchError`] when the root cannot be opened. A read failure settles
-/// as [`SearchOutcome::Failed`], and an unreadable child directory is skipped.
+/// Return [`SearchError`] when the root cannot be opened. A read or child open
+/// failure settles as [`SearchOutcome::Failed`].
 pub fn search_tree(
     root: &Path,
     query: &str,
@@ -636,7 +660,7 @@ fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString)
         access,
         size: stat_size(&stat),
         modified: sys::stat::modified_time(&stat),
-        executable: false,
+        executable: stat.st_mode & 0o111 != 0,
     })
 }
 
@@ -1167,5 +1191,55 @@ mod tests {
 
         assert!(matches!(open_root(&file), Err(SearchError::NotDirectory { .. })));
         assert!(matches!(open_root(&tree.root.join("missing")), Err(SearchError::Open { .. })));
+    }
+
+    #[test]
+    fn a_child_is_opened_when_its_job_runs_and_a_failure_is_recorded() {
+        let tree = TempTree::new();
+        let child = tree.dir("child");
+        let session =
+            SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)));
+        let root = open_root(&tree.root).expect("the root should open");
+
+        let mut children = session.run(&root);
+        assert_eq!(children.len(), 1, "a directory is queued without holding its descriptor");
+        fs::remove_dir(&child).expect("the child is removed before its job runs");
+        let child = children.pop().expect("one child");
+        assert!(session.run(&child).is_empty());
+        assert!(
+            matches!(session.failure(), Some(SearchError::Open { .. })),
+            "an open failure is surfaced, not silently dropped"
+        );
+    }
+
+    #[test]
+    fn a_panicking_emit_callback_releases_the_emit_claim() {
+        let sink = SearchSink::held(Box::new(|_hits, _visited| panic!("the callback explodes")));
+        sink.push(hit("a"));
+
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.flush()));
+
+        assert!(caught.is_err());
+        let state = sink.state.lock().expect("the state lock is not poisoned");
+        assert!(!state.emitting, "the claim is released on unwind");
+    }
+
+    #[test]
+    fn a_hit_reports_the_executable_bit_from_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let script = tree.file("needle.sh");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+        tree.file("needle.txt");
+
+        let SearchOutcome::Found(hits) = search(&tree.root, "needle", false) else {
+            panic!("expected hits");
+        };
+        let executable = |name: &str| {
+            hits.iter().find(|hit| hit.entry.name.to_string_lossy() == name).map(|hit| hit.entry.executable)
+        };
+        assert_eq!(executable("needle.sh"), Some(true));
+        assert_eq!(executable("needle.txt"), Some(false));
     }
 }

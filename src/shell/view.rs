@@ -50,6 +50,11 @@ struct SidebarWidgets {
 /// The widgets mounted in one file pane.
 struct FileWidgets {
     root: View,
+    /// This pane's slot side, shared with its pointer closures.
+    ///
+    /// The widgets travel between slots on a split close, so the closures read
+    /// the cell at event time instead of the side captured at build time.
+    side: Rc<Cell<PaneSide>>,
     tab_strip: View,
     directory_bar: View,
     body: View,
@@ -181,8 +186,10 @@ impl ShellView {
             View::new(app).row().height(1).bg(theme.background).padding_x(1).visible(false).child(&notice_text);
 
         let sidebar = build_sidebar(app, &theme, &resolved);
-        let files =
-            [build_files(app, target, &theme, &resolved, proxy), build_files(app, target, &theme, &resolved, proxy)];
+        let files = [
+            build_files(app, target, &theme, &resolved, proxy, PaneSide::First),
+            build_files(app, target, &theme, &resolved, proxy, PaneSide::Second),
+        ];
 
         let preview = PreviewView::new(app, theme, resolved);
 
@@ -255,13 +262,7 @@ impl ShellView {
         resize.attach_root(&root);
         root.add(ghost.widget());
 
-        pointer::attach_click_handlers(
-            &sidebar.root,
-            [&files[0].root, &files[1].root],
-            preview.root(),
-            &terminal,
-            proxy,
-        );
+        pointer::attach_click_handlers(&sidebar.root, [&files[0], &files[1]], preview.root(), &terminal, proxy);
 
         let mut view = Self {
             root,
@@ -531,6 +532,10 @@ impl ShellView {
     /// reordered so the left-to-right paint order still follows the sides.
     pub(crate) fn swap_file_areas(&mut self) {
         self.files.swap(0, 1);
+        // The mounted widgets travelled with their pane, so their shared side
+        // cells follow the slot they now paint in.
+        self.files[0].side.set(PaneSide::First);
+        self.files[1].side.set(PaneSide::Second);
         self.terminal_side = self.terminal_side.other();
         self.reorder_workspace();
         self.apply_status_order(self.status.position());

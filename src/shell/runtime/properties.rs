@@ -396,22 +396,10 @@ impl ShellRuntime {
                 self.reload_places(cx.app());
                 self.push_success(cx.app(), "Bookmark updated.");
             } else {
-                if let Some(mut dialog) = self.state.dialog().cloned()
-                    && let Some(properties) = dialog.properties_mut()
-                {
-                    properties.revert_bookmark();
-                    self.replace_dialog(cx, dialog);
-                }
                 self.push_error(cx.app(), "Couldn't save the bookmark: the bookmark file couldn't be written.");
             }
         }
         if let Some(false) = star {
-            if let Some(mut dialog) = self.state.dialog().cloned()
-                && let Some(properties) = dialog.properties_mut()
-            {
-                properties.revert_star();
-                self.replace_dialog(cx, dialog);
-            }
             self.push_error(cx.app(), "Couldn't save the star: the starred list couldn't be written.");
         }
         if let Some(reason) = failure {
@@ -499,6 +487,31 @@ mod tests {
             app.wait_until(Duration::from_secs(1), || seen.lock().is_ok_and(|seen| seen.contains(&"chmod"))),
             "the live chain submits its chmod"
         );
+    }
+
+    #[test]
+    fn a_failed_bookmark_write_leaves_the_icon_off() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("item.txt");
+        std::fs::write(&path, b"x").expect("the item writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            let dialog = Dialog::with_properties(Properties::single(path, 2, false, false));
+            for effect in runtime.state.transition(ShellEvent::OpenDialog(dialog)) {
+                runtime.apply_effect(&app, effect);
+            }
+        }
+
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Bookmark(false) })
+            .expect("the settle sends");
+        app.advance(Duration::from_millis(30));
+
+        let runtime = runtime.borrow();
+        let properties = runtime.state.dialog().and_then(Dialog::properties).expect("the dialog stays open");
+        assert!(!properties.bookmarked(), "a failed write never turns the icon on");
     }
 
     #[test]

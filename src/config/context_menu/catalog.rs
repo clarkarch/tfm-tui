@@ -232,7 +232,7 @@ impl BuiltinCommand {
             Self::SelectAll => "select-all",
             Self::OpenTerminalHere | Self::RunInTerminal | Self::OpenInTerminal => "terminal",
             Self::Mount => "drive",
-            Self::OpenWithOther => "cog",
+            Self::OpenWithOther | Self::Customize => "cog",
             Self::Run => "play",
             Self::Properties => "information",
             Self::Bookmark => "star",
@@ -241,7 +241,6 @@ impl BuiltinCommand {
             Self::Disconnect => "network",
             Self::Preview => "eye",
             Self::Header | Self::NoActions => "",
-            Self::Customize => "cog",
         }
     }
 

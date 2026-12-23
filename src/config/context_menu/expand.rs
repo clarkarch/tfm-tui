@@ -1,12 +1,13 @@
 //! Command-line expansion for custom menu commands.
 //!
 //! A command line is split into words with shell-like quoting, then every
-//! `{...}` placeholder is replaced from one [`ExpandTarget`]. Shell mode keeps
-//! one quoted line; argv mode keeps the word list. This module never reads the
-//! filesystem.
+//! `{...}` placeholder is replaced from one [`ExpandTarget`]. `{{` and `}}` are
+//! literal braces, so a shell snippet such as `awk '{{print $1}}'` survives.
+//! Shell mode keeps one quoted line; argv mode keeps the word list. This module
+//! never reads the filesystem.
 
 use super::{CommandFolder, CustomCommand};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 /// A known placeholder.
@@ -15,21 +16,63 @@ pub fn is_placeholder(name: &str) -> bool {
     matches!(name, "path" | "name" | "stem" | "ext" | "parent" | "paths" | "cwd")
 }
 
-/// Every `{...}` body in a command.
-#[must_use]
-pub fn placeholders(command: &str) -> Vec<&str> {
+/// One piece of a command: literal text or a placeholder body.
+enum Segment<'a> {
+    /// Text copied through, with `{{` and `}}` already unescaped.
+    Literal(&'a str),
+    /// The body of one single-brace placeholder.
+    Placeholder(&'a str),
+    /// The body of a `{` that no `}` closes.
+    Unclosed(&'a str),
+}
+
+/// Split a command into literal text and placeholders.
+///
+/// `{{` and `}}` are literal braces and never open or close a placeholder. A
+/// lone `}` is literal too. A `{` with no closing `}` yields
+/// [`Segment::Unclosed`] so callers can reject or report it.
+fn segments(text: &str) -> Vec<Segment<'_>> {
     let mut out = Vec::new();
-    let mut rest = command;
-    while let Some(start) = rest.find('{') {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else {
-            out.push(after);
-            break;
-        };
-        out.push(&after[..end]);
-        rest = &after[end + 1..];
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("{{") {
+            out.push(Segment::Literal("{"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("}}") {
+            out.push(Segment::Literal("}"));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('{') {
+            let Some((name, remainder)) = after.split_once('}') else {
+                out.push(Segment::Unclosed(after));
+                break;
+            };
+            out.push(Segment::Placeholder(name));
+            rest = remainder;
+        } else if let Some(after) = rest.strip_prefix('}') {
+            out.push(Segment::Literal("}"));
+            rest = after;
+        } else {
+            let end = rest.find(['{', '}']).unwrap_or(rest.len());
+            out.push(Segment::Literal(&rest[..end]));
+            rest = &rest[end..];
+        }
     }
     out
+}
+
+/// Every single-brace placeholder body in a command.
+///
+/// An unclosed `{` reports its remainder, so validation still rejects it. The
+/// escaped `{{` and `}}` pairs are not placeholders.
+#[must_use]
+pub fn placeholders(command: &str) -> Vec<&str> {
+    segments(command)
+        .into_iter()
+        .filter_map(|segment| match segment {
+            Segment::Placeholder(name) | Segment::Unclosed(name) => Some(name),
+            Segment::Literal(_) => None,
+        })
+        .collect()
 }
 
 /// One rendered command line for a target.
@@ -141,43 +184,69 @@ pub fn expand_argv(command: &CustomCommand, target: &ExpandTarget) -> Result<Exp
         if value == "{paths}" {
             argv.extend(target.paths.iter().map(|path| path.clone().into_os_string()));
         } else {
-            argv.push(OsString::from(substitute(&value, target, str::to_owned)?));
+            argv.push(substitute_os(&value, target)?);
         }
     }
     Ok(ExpandedCommand { argv, line: None, directory: target.directory(command.folder) })
 }
 
+/// The argv-mode substitution: path values stay [`OsStr`], so a non-UTF-8 name
+/// survives. Only the shell line needs a UTF-8 string.
+fn substitute_os(text: &str, target: &ExpandTarget) -> Result<OsString, ExpandError> {
+    let mut out = OsString::new();
+    for segment in segments(text) {
+        match segment {
+            Segment::Literal(literal) => out.push(literal),
+            Segment::Unclosed(_) => return Err(ExpandError::UnclosedPlaceholder),
+            Segment::Placeholder(name) => match name {
+                "paths" => {
+                    for (index, path) in target.paths.iter().enumerate() {
+                        if index > 0 {
+                            out.push(" ");
+                        }
+                        out.push(path.as_os_str());
+                    }
+                }
+                "path" => out.push(target.path.as_os_str()),
+                "name" => out.push(target.path.file_name().unwrap_or(OsStr::new(""))),
+                "stem" => out.push(target.path.file_stem().unwrap_or(OsStr::new(""))),
+                "ext" => out.push(target.path.extension().unwrap_or(OsStr::new(""))),
+                "parent" => out.push(target.path.parent().map_or(OsStr::new(""), |parent| parent.as_os_str())),
+                "cwd" => out.push(target.cwd.as_os_str()),
+                other => return Err(ExpandError::UnknownPlaceholder(other.to_owned())),
+            },
+        }
+    }
+    Ok(out)
+}
+
 fn substitute(text: &str, target: &ExpandTarget, quote: impl Fn(&str) -> String) -> Result<String, ExpandError> {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('{') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else {
-            return Err(ExpandError::UnclosedPlaceholder);
-        };
-        let name = &after[..end];
-        if name == "paths" {
-            // Every path is quoted on its own, so a shell command sees one word
-            // per target instead of one space-joined word.
-            let joined = target.paths.iter().map(|path| quote(&path.to_string_lossy())).collect::<Vec<_>>().join(" ");
-            out.push_str(&joined);
-            rest = &after[end + 1..];
-            continue;
+    for segment in segments(text) {
+        match segment {
+            Segment::Literal(literal) => out.push_str(literal),
+            Segment::Unclosed(_) => return Err(ExpandError::UnclosedPlaceholder),
+            Segment::Placeholder("paths") => {
+                // Every path is quoted on its own, so a shell command sees one
+                // word per target instead of one space-joined word.
+                let joined =
+                    target.paths.iter().map(|path| quote(&path.to_string_lossy())).collect::<Vec<_>>().join(" ");
+                out.push_str(&joined);
+            }
+            Segment::Placeholder(name) => {
+                let raw = match name {
+                    "path" => target.path.to_string_lossy().into_owned(),
+                    "name" => target.name(),
+                    "stem" => target.stem(),
+                    "ext" => target.ext(),
+                    "parent" => target.parent(),
+                    "cwd" => target.cwd.to_string_lossy().into_owned(),
+                    other => return Err(ExpandError::UnknownPlaceholder(other.to_owned())),
+                };
+                out.push_str(&quote(&raw));
+            }
         }
-        let raw = match name {
-            "path" => target.path.to_string_lossy().into_owned(),
-            "name" => target.name(),
-            "stem" => target.stem(),
-            "ext" => target.ext(),
-            "parent" => target.parent(),
-            "cwd" => target.cwd.to_string_lossy().into_owned(),
-            other => return Err(ExpandError::UnknownPlaceholder(other.to_owned())),
-        };
-        out.push_str(&quote(&raw));
-        rest = &after[end + 1..];
     }
-    out.push_str(rest);
     Ok(out)
 }
 
@@ -207,10 +276,6 @@ pub fn tokenize(text: &str) -> Result<Vec<String>, ExpandError> {
         }
         match quote {
             Some(active) if character == active => quote = None,
-            Some(_) => {
-                word.push(character);
-                started = true;
-            }
             None if character == '\'' || character == '"' => {
                 quote = Some(character);
                 started = true;
@@ -221,7 +286,7 @@ pub fn tokenize(text: &str) -> Result<Vec<String>, ExpandError> {
                     started = false;
                 }
             }
-            None => {
+            Some(_) | None => {
                 word.push(character);
                 started = true;
             }

@@ -17,6 +17,8 @@
 //! - Depth stops at one; a submenu page always has a live submenu.
 //! - Reset replaces one surface or every layout with defaults.
 //! - Insert focuses the inserted row so the viewport follows it.
+//! - Insert refuses at the surface or submenu entry cap with a notice, the
+//!   same caps the parser enforces.
 //! - New command, Divider, and blank repeat, so they stay in Available below
 //!   the item rows; only Submenu moves to the Add panel alone.
 //! - Blank and header rows show a bracketed placeholder in the editor while
@@ -31,25 +33,18 @@
 //! - Typed text filters Layout entries and Available rows; Extras stays whole.
 //! - Focus lands on the first surviving row when the filter hides the old one.
 
+// The page is crate-visible only, indexes its own projection, and shares row
+// shapes across match arms.
 #![allow(
     unreachable_pub,
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::struct_excessive_bools,
     clippy::indexing_slicing,
     clippy::match_same_arms,
-    clippy::collapsible_if,
-    clippy::unused_self,
-    clippy::bool_assert_comparison,
-    clippy::bool_comparison,
-    clippy::assert_is_empty,
-    clippy::manual_contains,
-    clippy::needless_pass_by_value,
-    reason = "the row index projection is one cohesive structure"
+    reason = "the page is crate-visible, indexes its own projection, and shares row shapes"
 )]
 
 use crate::config::context_menu::{
-    BuiltinCommand, ContextMenuSettings, CustomCommandId, MenuCommand, MenuEntry, MenuSurface, SubmenuId,
+    BuiltinCommand, ContextMenuSettings, CustomCommandId, MAX_SUBMENU_ENTRIES, MAX_SURFACE_ENTRIES, MenuCommand,
+    MenuEntry, MenuSurface, SubmenuId,
 };
 
 /// The visible page tab.
@@ -326,6 +321,33 @@ impl ContextPage {
         self.filter.pop();
     }
 
+    /// How many entries the active surface or submenu holds.
+    #[must_use]
+    pub fn entry_count(&self, document: &ContextMenuSettings) -> usize {
+        self.entries(document).len()
+    }
+
+    /// The title a slot row paints: `Available` for the section header, empty
+    /// for the open Add panel's own slot.
+    #[must_use]
+    pub fn slot_title(&self, slot: usize, document: &ContextMenuSettings) -> &'static str {
+        if slot == self.entries(document).len() { "Available" } else { "" }
+    }
+
+    /// The focus to restore after popping one filter character: the first
+    /// actionable row when the current focus leaves the projection. Typed
+    /// characters already repair focus this way; Backspace must match.
+    #[must_use]
+    pub fn focus_after_filter_pop(&self, document: &ContextMenuSettings) -> Option<ContextRow> {
+        let mut popped = self.clone();
+        popped.pop_filter();
+        let rows = popped.rows(document);
+        if popped.focus.is_some_and(|focus| rows.contains(&focus)) {
+            return None;
+        }
+        rows.into_iter().find(|row| row.actionable())
+    }
+
     /// Clears the filter.
     pub fn clear_filter(&mut self) {
         self.filter.clear();
@@ -350,6 +372,11 @@ impl ContextPage {
         let mut rows = vec![ContextRow::ReorderTitle];
         let filter = self.filter.to_lowercase();
         for (index, entry) in entries.iter().copied().enumerate() {
+            // The open Add panel projects its real slot row among the entries,
+            // so the panel and its ghost anchor where the row will land.
+            if self.insert == Some(index) {
+                rows.push(ContextRow::Slot(index));
+            }
             if !filter.is_empty() && !label_of(entry, document, "Divider").to_lowercase().contains(&filter) {
                 continue;
             }
@@ -379,16 +406,28 @@ impl ContextPage {
         }
     }
 
-    fn entries_mut<'a>(&self, document: &'a mut ContextMenuSettings) -> &'a mut Vec<MenuEntry> {
+    /// The edited entry list, or `None` when a submenu page outlived its
+    /// submenu. A missing submenu is never silently redirected to the main
+    /// surface, which would edit the wrong menu.
+    fn entries_mut<'a>(&self, document: &'a mut ContextMenuSettings) -> Option<&'a mut Vec<MenuEntry>> {
         match self.submenu {
-            Some(id) => {
-                if let Some(index) = document.submenus().iter().position(|submenu| submenu.session == id) {
-                    return &mut document.submenus_mut()[index].entries;
-                }
-                document.layout_mut().surface_mut(self.surface)
-            }
-            None => document.layout_mut().surface_mut(self.surface),
+            Some(id) => document
+                .submenus_mut()
+                .iter_mut()
+                .find(|submenu| submenu.session == id)
+                .map(|submenu| &mut submenu.entries),
+            None => Some(document.layout_mut().surface_mut(self.surface)),
         }
+    }
+
+    /// Moves focus to a row the projection still contains after a structural
+    /// edit, so the next key never acts on a shifted index.
+    fn repair_focus(&mut self, document: &ContextMenuSettings) {
+        let rows = self.rows(document);
+        if self.focus.is_some_and(|focus| rows.contains(&focus)) {
+            return;
+        }
+        self.focus = rows.into_iter().find(|row| row.actionable());
     }
 
     /// The available choices not already present.
@@ -446,9 +485,14 @@ impl ContextPage {
     /// Toggles one entry's membership.
     pub fn toggle(&mut self, document: &mut ContextMenuSettings, index: usize) -> PageChange {
         let removed = {
-            let entries = self.entries_mut(document);
+            let Some(entries) = self.entries_mut(document) else {
+                return unchanged(document);
+            };
             if index < entries.len() { Some(entries.remove(index)) } else { None }
         };
+        if removed.is_some() {
+            self.repair_focus(document);
+        }
         PageChange {
             document: document.clone(),
             notice: removed.map(|entry| format!("Removed {}.", label_of(entry, document, "Divider"))),
@@ -456,7 +500,22 @@ impl ContextPage {
     }
 
     /// Inserts one choice at a slot.
+    ///
+    /// The surface and submenu caps are the same ones the parser enforces, so
+    /// an edit refused here can never be saved and then silently dropped on
+    /// the next load.
     pub fn insert(&mut self, document: &mut ContextMenuSettings, slot: usize, choice: InsertChoice) -> PageChange {
+        let cap = if self.submenu.is_some() { MAX_SUBMENU_ENTRIES } else { MAX_SURFACE_ENTRIES };
+        let at_cap = match self.submenu {
+            Some(id) => document.submenu(id).is_some_and(|submenu| submenu.entries.len() >= cap),
+            None => document.layout().surface(self.surface).len() >= cap,
+        };
+        if at_cap {
+            return PageChange {
+                document: document.clone(),
+                notice: Some(format!("This menu holds at most {cap} entries.")),
+            };
+        }
         let entry = match choice {
             InsertChoice::Divider => MenuEntry::divider(),
             InsertChoice::Blank => MenuEntry::blank(),
@@ -465,7 +524,9 @@ impl ContextPage {
             InsertChoice::SubmenuEntry(id) => MenuEntry::Submenu(id),
             InsertChoice::Submenu | InsertChoice::CustomCommand => return unchanged(document),
         };
-        let entries = self.entries_mut(document);
+        let Some(entries) = self.entries_mut(document) else {
+            return unchanged(document);
+        };
         let slot = slot.min(entries.len());
         entries.insert(slot, entry);
         let inserted = entries[slot];
@@ -518,7 +579,9 @@ impl ContextPage {
 
     /// Moves one entry one slot up or down and focuses it.
     pub fn move_entry(&mut self, document: &mut ContextMenuSettings, index: usize, up: bool) -> PageChange {
-        let entries = self.entries_mut(document);
+        let Some(entries) = self.entries_mut(document) else {
+            return unchanged(document);
+        };
         if index >= entries.len() {
             return unchanged(document);
         }
@@ -541,19 +604,22 @@ impl ContextPage {
 
     /// Resets one surface.
     pub fn reset_surface(&mut self, document: &mut ContextMenuSettings) -> PageChange {
-        if let Some(id) = self.submenu {
-            if let Some(index) = document.submenus().iter().position(|submenu| submenu.session == id) {
-                document.submenus_mut()[index].entries.clear();
-                return PageChange { document: document.clone(), notice: Some("Submenu cleared.".to_owned()) };
-            }
+        if let Some(id) = self.submenu
+            && let Some(index) = document.submenus().iter().position(|submenu| submenu.session == id)
+        {
+            document.submenus_mut()[index].entries.clear();
+            self.repair_focus(document);
+            return PageChange { document: document.clone(), notice: Some("Submenu cleared.".to_owned()) };
         }
         document.reset_surface(self.surface);
+        self.repair_focus(document);
         PageChange { document: document.clone(), notice: Some("Menu reset to defaults.".to_owned()) }
     }
 
     /// Resets every surface and removes commands.
     pub fn reset_all(&mut self, document: &mut ContextMenuSettings) -> PageChange {
         document.reset_all();
+        self.repair_focus(document);
         PageChange { document: document.clone(), notice: Some("All menus reset to defaults.".to_owned()) }
     }
 
@@ -718,6 +784,7 @@ fn unchanged(document: &ContextMenuSettings) -> PageChange {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::assert_is_empty, reason = "tests assert emptiness of projected rows directly")]
     use super::{ContextPage, ContextRow, ContextTab, InsertChoice};
     use crate::config::context_menu::{BuiltinCommand, ContextMenuSettings, MenuCommand, MenuEntry, MenuSurface};
 
@@ -925,6 +992,96 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_submenu_page_never_edits_the_main_surface() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("stale".to_owned(), "Stale".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        let mut page = ContextPage::new();
+        page.enter_submenu(id);
+        let index = document.submenus().iter().position(|submenu| submenu.session == id).expect("the submenu");
+        document.submenus_mut()[index].session = crate::config::context_menu::SubmenuId::stray();
+        let before = document.layout().surface(MenuSurface::Files).to_vec();
+        let change = page.toggle(&mut document, 0);
+        assert_eq!(change.document.layout().surface(MenuSurface::Files), before, "the main surface is untouched");
+        assert_eq!(change.notice, None, "nothing was removed");
+    }
+
+    #[test]
+    fn removing_a_row_repairs_stale_focus() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let entries = document.layout().surface(MenuSurface::Files).to_vec();
+        let last = entries.len() - 1;
+        page.set_focus(Some(ContextRow::Entry { index: last, entry: entries[last] }));
+        page.toggle(&mut document, last);
+        let rows = page.rows(&document);
+        let focus = page.focus().expect("focus survives the removal");
+        assert!(rows.contains(&focus), "focus names a live row: {focus:?}");
+        let index = page.focused_entry().expect("an entry takes the repaired focus");
+        assert!(index < document.layout().surface(MenuSurface::Files).len());
+    }
+
+    #[test]
+    fn reset_repairs_stale_focus() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let entry = document.layout().surface(MenuSurface::Files)[0];
+        page.set_focus(Some(ContextRow::Entry { index: 999, entry }));
+        page.reset_surface(&mut document);
+        let rows = page.rows(&document);
+        let focus = page.focus().expect("focus survives the reset");
+        assert!(rows.contains(&focus), "focus names a live row after reset: {focus:?}");
+    }
+
+    #[test]
+    fn backspace_repairs_focus_like_typing() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let entry = document.layout().surface(MenuSurface::Files)[0];
+        page.push_filter('z');
+        page.push_filter('z');
+        page.set_focus(Some(ContextRow::Entry { index: 0, entry }));
+        let repaired = page.focus_after_filter_pop(&document).expect("a repair target");
+        let mut popped = page.clone();
+        popped.pop_filter();
+        assert!(popped.rows(&document).contains(&repaired), "the repair target is projected");
+        assert_eq!(page.focus_after_filter_pop(&document), Some(repaired));
+    }
+
+    #[test]
+    fn backspace_keeps_a_still_projected_focus() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        page.push_filter('z');
+        page.set_focus(Some(ContextRow::Reset));
+        assert_eq!(page.focus_after_filter_pop(&document), None, "no repair when the row survives");
+    }
+
+    #[test]
+    fn the_open_insert_slot_sits_among_the_entries() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let length = document.layout().surface(MenuSurface::Files).len();
+        page.open_insert(2, length);
+        let rows = page.rows(&document);
+        let slots: Vec<usize> = rows
+            .iter()
+            .filter_map(|row| match row {
+                ContextRow::Slot(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots, vec![2, length], "the real slot row and the Available title");
+        assert_eq!(
+            rows.iter().position(|row| *row == ContextRow::Slot(2)),
+            Some(3),
+            "the title and two entries come first"
+        );
+    }
+
+    #[test]
     fn reset_surface_restores_its_default() {
         let mut page = ContextPage::new();
         let mut document = ContextMenuSettings::default();
@@ -960,10 +1117,53 @@ mod tests {
         );
         assert_eq!(rows.iter().filter(|row| matches!(row, ContextRow::Extra(_))).count(), 9);
     }
+
+    #[test]
+    fn insert_at_the_surface_entry_cap_is_refused() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let entries = document.layout_mut().surface_mut(MenuSurface::Files);
+        entries.clear();
+        entries.extend((0..crate::config::context_menu::MAX_SURFACE_ENTRIES).map(|_| MenuEntry::divider()));
+        let before = document.clone();
+
+        let change = page.insert(&mut document, 0, InsertChoice::Divider);
+
+        assert_eq!(change.document, before, "the document is unchanged");
+        assert!(change.notice.is_some(), "the refusal is visible");
+        assert_eq!(
+            document.layout().surface(MenuSurface::Files).len(),
+            crate::config::context_menu::MAX_SURFACE_ENTRIES,
+            "the cap holds"
+        );
+    }
+
+    #[test]
+    fn insert_at_the_submenu_entry_cap_is_refused() {
+        let mut page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("x".to_owned(), "X".to_owned());
+        submenu.entries = (0..crate::config::context_menu::MAX_SUBMENU_ENTRIES).map(|_| MenuEntry::divider()).collect();
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        page.enter_submenu(id);
+        let before = document.clone();
+
+        let change = page.insert(&mut document, 0, InsertChoice::Divider);
+
+        assert_eq!(change.document, before, "the submenu is unchanged");
+        assert!(change.notice.is_some(), "the refusal is visible");
+        assert_eq!(
+            document.submenu(id).expect("the submenu stays").entries.len(),
+            crate::config::context_menu::MAX_SUBMENU_ENTRIES,
+            "the submenu cap holds"
+        );
+    }
 }
 
 #[cfg(test)]
 mod footer_tests {
+    #![allow(clippy::assert_is_empty, reason = "tests assert emptiness of footer strings directly")]
     use super::{ContextPage, ContextRow, ContextTab};
     use crate::config::context_menu::ContextMenuSettings;
 

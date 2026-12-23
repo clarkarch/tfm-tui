@@ -33,13 +33,27 @@ impl ShellState {
     }
 
     /// Drop the dialog after its exit settled or was skipped.
+    ///
+    /// A confirm stacked over another dialog restores it instead of leaving
+    /// the overlay: cancelling must return to the intact draft underneath.
     pub(super) fn finish_close_dialog(&mut self) -> Vec<ShellEffect> {
-        let return_to = match &self.mode {
-            ShellMode::Dialog { return_to, .. } => return_to.clone(),
+        let (return_to, under) = match &mut self.mode {
+            ShellMode::Dialog { return_to, dialog, .. } => (return_to.clone(), dialog.take_under()),
             _ => return Vec::new(),
         };
+        if let Some(under) = under {
+            self.mode = ShellMode::Dialog { return_to, dialog: under, phase: OverlayPhase::Open };
+            return vec![ShellEffect::DialogChanged, ShellEffect::Focus(FocusTarget::Dialog)];
+        }
         let focus = self.apply_restore(return_to);
         vec![ShellEffect::DialogClosed, ShellEffect::Focus(focus)]
+    }
+
+    /// Drop the dialog stacked under a confirm before its action runs.
+    pub(crate) fn discard_stacked_dialog(&mut self) {
+        if let ShellMode::Dialog { dialog, .. } = &mut self.mode {
+            dialog.discard_under();
+        }
     }
 
     pub(super) fn dialog_action(&mut self, action: impl FnOnce(&mut crate::shell::dialog::Dialog)) -> Vec<ShellEffect> {

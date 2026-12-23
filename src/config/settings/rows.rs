@@ -128,8 +128,13 @@ impl SettingsModel {
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
             ConfigKey::Animation(animation) => {
                 // The directory bar is the top bar's container, so its keys
-                // alias that spec and get no second Settings row.
-                if animation.surface() == AnimationSurface::DirectoryBar {
+                // alias that spec and get no second Settings row. The terminal
+                // never animates, so its `enabled` field has no row either:
+                // toggling it would only write a value that is forced back off.
+                let hidden = animation.surface() == AnimationSurface::DirectoryBar
+                    || (animation.surface() == AnimationSurface::Terminal
+                        && animation.field() == AnimationField::Enabled);
+                if hidden {
                     return None;
                 }
                 SettingsRowId::Animation(animation.surface(), animation.field())
@@ -632,6 +637,27 @@ mod tests {
 
     fn stepped(field: AnimationField, current: AnimationValue, direction: SettingDirection) -> AnimationValue {
         adjust_animation(spec(current), field, direction)
+    }
+
+    #[test]
+    fn the_terminal_enabled_animation_has_no_row() {
+        use super::super::{SettingsContext, SettingsInputs, SettingsModel};
+        use crate::config::schema::{ConfigKey, specs};
+
+        let context = SettingsContext::new(SettingsInputs::default());
+        let model = SettingsModel::new(crate::theme::ThemeSettings::default());
+        let spec = specs()
+            .find(|spec| {
+                matches!(
+                    spec.key,
+                    ConfigKey::Animation(key)
+                        if key.surface() == AnimationSurface::Terminal
+                            && key.field() == AnimationField::Enabled
+                )
+            })
+            .expect("the terminal enabled spec exists");
+
+        assert!(model.row_for(spec, &context).is_none(), "the terminal never animates");
     }
 
     #[test]

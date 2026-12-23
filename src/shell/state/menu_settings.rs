@@ -34,10 +34,18 @@ impl ShellState {
         if rows.is_empty() {
             return Vec::new();
         }
-        let current = focus.selected().and_then(|selected| rows.iter().position(|row| row.id == selected)).unwrap_or(0);
-        let next = match direction {
-            SettingDirection::Previous => current.checked_sub(1).unwrap_or(rows.len() - 1),
-            SettingDirection::Next => (current + 1) % rows.len(),
+        let current = focus.selected().and_then(|selected| rows.iter().position(|row| row.id == selected));
+        let next = match current {
+            Some(current) => match direction {
+                SettingDirection::Previous => current.checked_sub(1).unwrap_or(rows.len() - 1),
+                SettingDirection::Next => (current + 1) % rows.len(),
+            },
+            // A stale selection has no position to step from: the first Next
+            // starts at the top and the first Previous at the bottom.
+            None => match direction {
+                SettingDirection::Previous => rows.len() - 1,
+                SettingDirection::Next => 0,
+            },
         };
         let Some(row) = rows.get(next) else {
             return Vec::new();
@@ -185,12 +193,14 @@ impl ShellState {
         if self.menu_phase().is_some_and(OverlayPhase::is_closing) {
             return self.close_menu();
         }
-        if let Some(page) = &self.context_page
+        if self.context_page_live()
+            && let Some(page) = &self.context_page
             && page.insert_slot().is_some()
         {
             return self.context_page_action(|page, _| page.close_insert());
         }
-        if let Some(page) = &self.context_page
+        if self.context_page_live()
+            && let Some(page) = &self.context_page
             && !page.filter().is_empty()
         {
             return self.context_page_action(|page, _| page.clear_filter());
@@ -281,15 +291,16 @@ impl ShellState {
     }
 
     pub(super) fn select_category(&mut self, category: SettingsCategory) -> Vec<ShellEffect> {
+        let settings_open = matches!(&self.mode, ShellMode::Menu { view: MenuView::Settings { .. }, .. });
+        if !settings_open || !SettingsModel::categories().contains(&category) {
+            return Vec::new();
+        }
         self.context_page =
             (category == SettingsCategory::ContextMenu).then(crate::shell::context_settings::ContextPage::new);
         let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return Vec::new();
         };
-        if !SettingsModel::categories().contains(&category) {
-            return Vec::new();
-        }
         let MenuView::Settings { focus, category: current } = view else {
             return Vec::new();
         };
@@ -419,7 +430,38 @@ impl ShellState {
         };
         focus.focus_column(SettingsColumn::row(row));
         // `apply_config_change` already reports `MenuChanged` for an open menu.
-        self.apply_config_change(adjustment.change)
+        let effects = self.apply_config_change(adjustment.change);
+        self.revalidate_settings_focus();
+        effects
+    }
+
+    /// Keep the Settings focus on a row that is still visible after a change.
+    ///
+    /// A change may close a gate and hide the focused row. The first visible
+    /// row takes over; an open field with no rows left reports no results.
+    fn revalidate_settings_focus(&mut self) {
+        let context = self.settings_context();
+        let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
+            return;
+        };
+        let MenuView::Settings { focus, category } = view else {
+            return;
+        };
+        let query = focus.query().to_owned();
+        let filter = if query.trim().is_empty() { Some(*category) } else { None };
+        let rows = settings.rows(&query, &context, filter);
+        let selected = focus
+            .selected()
+            .filter(|selected| rows.iter().any(|row| row.id == *selected))
+            .or_else(|| rows.first().map(|row| row.id));
+        match selected {
+            Some(row) => focus.focus_column(SettingsColumn::row(row)),
+            None => {
+                if let SettingsFocus::Open { cursor, .. } = focus {
+                    *cursor = SettingsCursor::NoResults;
+                }
+            }
+        }
     }
 
     /// Activate one Settings row. The reset row restores defaults; every
@@ -488,5 +530,126 @@ pub(super) fn settings_query(view: &MenuView) -> Option<&str> {
     match view {
         MenuView::Settings { focus, .. } => Some(focus.query()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::IconSettings;
+    use crate::shell::layout::ShellViewport;
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
+    use crate::theme::ThemeSettings;
+
+    fn state() -> ShellState {
+        ShellState::new_with_settings(
+            ShellViewport { width: 120, height: 24 },
+            crate::config::UiSettings::default(),
+            crate::config::SidebarSettings::default(),
+            IconSettings::default(),
+            crate::config::browser::BrowserSettings::default(),
+            crate::config::BehaviorSettings::default(),
+            crate::config::PreviewSettings::default(),
+            crate::config::TerminalSettings::default(),
+            crate::keys::config::KeyConfig::default(),
+            crate::config::StatusBarSettings::default(),
+            crate::config::AdvancedSettings::default(),
+            crate::config::PerformanceSettings::default(),
+            crate::config::NotificationSettings::default(),
+            crate::config::ContextMenuSettings::default(),
+            crate::config::AnimationSettings::default(),
+        )
+    }
+
+    fn open_settings(state: &mut ShellState) {
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+    }
+
+    fn selected(state: &ShellState) -> Option<SettingsRowId> {
+        match state.menu_view() {
+            Some(MenuView::Settings { focus, .. }) => focus.selected(),
+            _ => None,
+        }
+    }
+
+    fn first_row(state: &ShellState, category: SettingsCategory) -> SettingsRowId {
+        let context = state.settings_context();
+        state
+            .menu_settings()
+            .and_then(|settings| settings.rows("", &context, Some(category)).first().map(|row| row.id))
+            .expect("the category has a row")
+    }
+
+    fn set_focus(state: &mut ShellState, focus: SettingsFocus) {
+        let ShellMode::Menu { view: MenuView::Settings { focus: current, .. }, .. } = &mut state.mode else {
+            panic!("the Settings menu is open");
+        };
+        *current = focus;
+    }
+
+    #[test]
+    fn an_invalid_mode_leaves_the_context_page_alone() {
+        let mut state = state();
+        let effects = state.select_category(SettingsCategory::ContextMenu);
+        assert_eq!(effects, []);
+        assert!(state.context_page().is_none(), "a category is never assigned without a live Settings view");
+    }
+
+    #[test]
+    fn escape_does_not_clear_a_context_page_that_is_not_live() {
+        let mut state = state();
+        open_settings(&mut state);
+        state.open_settings_search();
+        state.context_page = Some(crate::shell::context_settings::ContextPage::new());
+        if let Some(page) = state.context_page.as_mut() {
+            page.set_filter("keep".to_owned());
+        }
+
+        let effects = state.escape_menu();
+
+        assert_eq!(
+            state.context_page().map(crate::shell::context_settings::ContextPage::filter),
+            Some("keep"),
+            "the dead page keeps its filter"
+        );
+        assert!(!effects.contains(&ShellEffect::ContextPageChanged));
+    }
+
+    #[test]
+    fn a_stale_selection_starts_next_at_the_first_row() {
+        let mut state = state();
+        open_settings(&mut state);
+        state.select_category(SettingsCategory::Appearance);
+        let stale_row = first_row(&state, SettingsCategory::Appearance);
+        state.select_category(SettingsCategory::FileView);
+        let expected = first_row(&state, SettingsCategory::FileView);
+        assert_ne!(stale_row, expected, "the stale row belongs to another category");
+        set_focus(&mut state, SettingsFocus::Collapsed(SettingsColumn::row(stale_row)));
+
+        state.move_settings_row(SettingDirection::Next);
+
+        assert_eq!(selected(&state), Some(expected), "the first Next lands on row zero, not row one");
+    }
+
+    #[test]
+    fn a_focus_left_on_a_hidden_row_moves_to_the_first_visible_row() {
+        let mut state = state();
+        open_settings(&mut state);
+        state.select_category(SettingsCategory::FileView);
+        let expected = first_row(&state, SettingsCategory::FileView);
+        let hidden = first_row(&state, SettingsCategory::Appearance);
+        set_focus(
+            &mut state,
+            SettingsFocus::Open { query: String::new(), cursor: SettingsCursor::Row { selected: hidden } },
+        );
+
+        state.revalidate_settings_focus();
+
+        assert_eq!(selected(&state), Some(expected));
+        assert!(matches!(
+            state.menu_view(),
+            Some(MenuView::Settings { focus: SettingsFocus::Open { cursor: SettingsCursor::Row { .. }, .. }, .. })
+        ));
     }
 }

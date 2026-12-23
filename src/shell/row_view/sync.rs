@@ -60,9 +60,9 @@ impl super::RowView {
         rows.generation = generation;
         rows.fallback =
             surfaces::surfaces(Emphasis::Resting, paint.resolved, paint.resting_base, selected_surface, selected_text);
-        rows.stride = stride;
-        rows.entry_count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        rows.rescale_for_stride(stride);
         rows.viewport_rows = viewport_rows;
+        rows.viewport_height = content_height;
         rows.hovered = hovered;
         rows.geometry = geometry;
         rows.wrap = layout.wrap();
@@ -126,14 +126,17 @@ impl super::RowView {
             let follow = rows.window.follow(follow_top, viewport_rows, total_rows);
             effect = merge_effect(effect, follow);
         }
-        rows.total_rows = total_rows;
+        // A frozen press still shows the old document. Defer the counts too, so
+        // the release sees the difference and runs the replaced effect instead
+        // of losing it to an assignment made while the window was held.
+        let pending_replacement = rows.pending_replacement(listing_generation);
+        rows.apply_counts(u32::try_from(entries.len()).unwrap_or(u32::MAX), total_rows, pending_replacement);
         rows.windowed = windowed;
 
         // A frozen press keeps the old document mounted. Presenting the new
         // entries here would rewrite the very slots the release is about to
         // exit, so wait: the release sync runs the exit and entrance normally.
         // The check comes before reshape, which clears the pool and canvas.
-        let pending_replacement = rows.pending_replacement(listing_generation);
         rows.apply_shape_guard(shape_changed, pending_replacement);
         if !pending_replacement {
             rows.drive_entrance_entries(listing_generation);

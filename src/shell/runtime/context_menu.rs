@@ -10,6 +10,9 @@
 //! - A background right click keeps the selection and focuses the file area.
 //! - Only one frozen target set exists.
 //! - Activation closes the menu before any command runs.
+//! - A passthrough click reaches the region under the pointer: the terminal,
+//!   the tab strip, a file row, a sidebar place, the top bar, the status bar,
+//!   the preview, or the empty file area.
 //! - A built-in action runs against the frozen target set.
 
 use super::ShellRuntime;
@@ -20,6 +23,7 @@ use crate::places::PlaceTarget;
 use crate::shell::context_menu::{Activation, Build, ContextMenu, MenuTargets};
 use crate::shell::properties::PropsTarget;
 use crate::shell::state::ShellEvent;
+use crate::shell::tab_strip_view::TabInput;
 use opentui::prelude::{App, Cx};
 use std::time::Duration;
 
@@ -87,7 +91,11 @@ impl ShellRuntime {
         for effect in self.state.transition(ShellEvent::CloseContextMenu) {
             self.apply_effect(cx.app(), effect);
         }
-        if let Some(index) = self.active_pane_mut().grid.index_for_point(column, row) {
+        if self.view.terminal_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusTerminal);
+        } else if let Some(index) = self.active_pane_mut().tab_strip.chip_at(column, row) {
+            self.handle_tab_input(cx, TabInput::Activate { index });
+        } else if let Some(index) = self.active_pane_mut().grid.index_for_point(column, row) {
             self.handle_file_click(cx, index, modifiers, column, row);
         } else if let Some(index) = self.active_pane_mut().list.index_for_point(column, row) {
             self.handle_file_click(cx, index, modifiers, column, row);
@@ -97,6 +105,8 @@ impl ShellRuntime {
             self.handle_top_bar_click(cx, click);
         } else if self.view.status_contains_point(column, row).is_some() {
             super::dispatch::status::bar_click(self, cx.app());
+        } else if self.view.preview_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusRegion(super::WorkspaceRegion::Preview));
         } else if self.active_pane_mut().grid.contains_point(column, row)
             || self.active_pane_mut().list.contains_point(column, row)
         {
@@ -660,5 +670,144 @@ fn title_for(paths: &[std::path::PathBuf]) -> String {
         [] => String::new(),
         [one] => one.file_name().map_or_else(|| one.display().to_string(), |name| name.to_string_lossy().into_owned()),
         many => format!("{} items", many.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::topbar::RootLabel;
+    use super::{Build, ContextMenu, MenuTargets, ShellRuntime};
+    use crate::config::MenuSurface;
+    use crate::icons::runtime::GraphicsSupport;
+    use crate::launch::Target;
+    use crate::places::PlacesEnvironment;
+    use crate::shell::runtime::{RuntimeEvent, ShellStartup, SystemListingBackend};
+    use crate::shell::state::ShellEvent;
+    use crate::theme::ThemeSettings;
+    use opentui::prelude::{Modifiers, Widget};
+    use opentui::testing::TestApp;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A shell runtime over an injected empty directory, as the runtime tests
+    /// build it.
+    fn runtime(app: &TestApp, root: &Path, home: &Path) -> Rc<RefCell<ShellRuntime>> {
+        let settings = ThemeSettings::default();
+        let target = Target { directory: root.to_path_buf(), selected: None, explicit: false };
+        let places = PlacesEnvironment::new(home.to_path_buf(), home.join(".config"));
+        let runtime = Rc::new(RefCell::new(ShellRuntime::new(
+            app,
+            &target,
+            &app.proxy(),
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: crate::icons::IconSettings::default(),
+                browser: crate::config::browser::BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
+                keys: crate::keys::config::KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(places),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
+                listing_backend: Arc::new(SystemListingBackend::default()),
+            },
+        )));
+        runtime.borrow_mut().terminal.replace_shell(Box::new(super::super::terminal::TestShell));
+        let handler = Rc::clone(&runtime);
+        app.on_message(move |cx, event| {
+            if let Ok(mut runtime) = handler.try_borrow_mut() {
+                runtime.handle(cx, event);
+            }
+        });
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
+            runtime.refresh_thumbnail_policy(app);
+        }
+        for _ in 0..1000 {
+            app.advance(Duration::from_millis(5));
+            if matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        runtime
+    }
+
+    fn menu() -> ContextMenu {
+        let document = crate::config::ContextMenuSettings::default();
+        ContextMenu::build(Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu
+    }
+
+    #[test]
+    fn a_passthrough_click_reaches_the_tab_strip() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("tfm-context-passthrough-{id}"));
+        let home = std::env::temp_dir().join(format!("tfm-context-passthrough-{id}-home"));
+        std::fs::create_dir_all(&root).expect("the root creates");
+        std::fs::create_dir_all(home.join(".config")).expect("the places home creates");
+
+        let app = TestApp::new(120, 24);
+        let runtime = runtime(&app, &root, &home);
+        runtime.borrow_mut().open_tab(&app);
+        runtime.borrow_mut().open_tab(&app);
+        let _ = app.render();
+        let active = runtime.borrow().active_side();
+        assert_eq!(runtime.borrow().pane(active).tabs.active_index(), 2);
+
+        app.proxy().send(RuntimeEvent::State(ShellEvent::OpenContextMenu { menu: menu() })).expect("the menu opens");
+        app.advance(Duration::ZERO);
+        let _ = app.render();
+        assert!(runtime.borrow().state.context_menu().is_some(), "the context menu is open");
+
+        let (column, row) = {
+            let runtime = runtime.borrow();
+            let strip = &runtime.pane(active).tab_strip;
+            let rect = strip.widget().rect();
+            let row = crate::shell::layout::screen_cell(rect.screen_y);
+            let start = crate::shell::layout::screen_cell(rect.screen_x);
+            let end = start.saturating_add(crate::shell::layout::screen_cell(f64::from(rect.width)));
+            (start..end)
+                .find(|column| strip.chip_at(*column, row) == Some(0))
+                .map(|column| (column, row))
+                .expect("the first chip resolves a cell")
+        };
+
+        app.proxy()
+            .send(RuntimeEvent::ContextPassThrough { column, row, modifiers: Modifiers::NONE })
+            .expect("the passthrough sends");
+        app.advance(Duration::ZERO);
+
+        assert_eq!(runtime.borrow().pane(active).tabs.active_index(), 0, "the click reached the tab strip");
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

@@ -8,7 +8,10 @@ use super::{
     Sides, SortRowWidgets, Text, TopBarClick, TopBarHover, TopBarPaint, View, Widget,
 };
 use crate::icons::catalog::{ARCHIVE_ROLE, HARDDISK_ROLE, HOME_ROLE};
+use crate::panes::layout::PaneSide;
 use crate::shell::layout::NAV_BUTTON_WIDTH;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The icon role for one base crumb marker.
 pub(super) fn crumb_icon_role(icon: CrumbIcon) -> &'static str {
@@ -104,7 +107,7 @@ pub(super) fn build_nav_button(
     app: &App,
     proxy: &AppProxy,
     button: NavButton,
-    side: crate::panes::layout::PaneSide,
+    side: Rc<Cell<PaneSide>>,
 ) -> NavButtonWidgets {
     let icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
     let root = View::new(app)
@@ -116,13 +119,14 @@ pub(super) fn build_nav_button(
         .mouse_pointer(MousePointer::POINTER)
         .child(icon.slot());
     let click_proxy = proxy.clone();
+    let click_side = Rc::clone(&side);
     let click = match button {
         NavButton::Back => TopBarClick::Back,
         NavButton::Forward => TopBarClick::Forward,
     };
     root.on_click(move |cx, _| {
         cx.stop_propagation();
-        let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: click.clone() });
+        let _ = click_proxy.send(RuntimeEvent::TopBarClick { side: click_side.get(), click: click.clone() });
     });
     let hover_proxy = proxy.clone();
     let hover = match button {
@@ -130,7 +134,7 @@ pub(super) fn build_nav_button(
         NavButton::Forward => TopBarHover::Forward,
     };
     root.on_hover(move |_, hovered| {
-        let _ = hover_proxy.send(RuntimeEvent::TopBarHover { side, target: hover, hovered });
+        let _ = hover_proxy.send(RuntimeEvent::TopBarHover { side: side.get(), target: hover, hovered });
     });
     NavButtonWidgets { root, icon, phase: NavPhase::DisabledResting, mounted: None }
 }
@@ -185,7 +189,7 @@ pub(super) fn build_popup_rows(
     app: &App,
     proxy: &AppProxy,
     theme: &OpenTheme,
-    side: crate::panes::layout::PaneSide,
+    side: &Rc<Cell<PaneSide>>,
 ) -> [SortRowWidgets; 4] {
     crate::shell::state::SORT_MODE_ROWS.map(|mode| {
         let icon_role = sort_mode_role(mode);
@@ -206,13 +210,20 @@ pub(super) fn build_popup_rows(
             .child(&View::new(app).grow(1.0))
             .child(&indicator);
         let click_proxy = proxy.clone();
+        let click_side = Rc::clone(side);
         root.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = click_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::SortRow(mode) });
+            let _ = click_proxy
+                .send(RuntimeEvent::TopBarClick { side: click_side.get(), click: TopBarClick::SortRow(mode) });
         });
         let hover_proxy = proxy.clone();
+        let hover_side = Rc::clone(side);
         root.on_hover(move |_, hovered| {
-            let _ = hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::SortRow(mode), hovered });
+            let _ = hover_proxy.send(RuntimeEvent::TopBarHover {
+                side: hover_side.get(),
+                target: TopBarHover::SortRow(mode),
+                hovered,
+            });
         });
         SortRowWidgets { root, icon, icon_role, icon_mounted: None, indicator, label, mode, hovered: false }
     })

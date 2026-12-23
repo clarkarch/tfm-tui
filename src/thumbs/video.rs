@@ -127,14 +127,9 @@ impl Children {
 
     /// Take one child slot, waiting while none is free.
     fn acquire(self: &Arc<Self>) -> ChildrenPermit {
-        let Ok(mut free) = self.free.lock() else {
-            return ChildrenPermit { children: Arc::clone(self) };
-        };
+        let mut free = self.free.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         while *free == 0 {
-            match self.released.wait(free) {
-                Ok(next) => free = next,
-                Err(poisoned) => free = poisoned.into_inner(),
-            }
+            free = self.released.wait(free).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         *free = free.saturating_sub(1);
         ChildrenPermit { children: Arc::clone(self) }
@@ -149,9 +144,9 @@ struct ChildrenPermit {
 
 impl Drop for ChildrenPermit {
     fn drop(&mut self) {
-        if let Ok(mut free) = self.children.free.lock() {
-            *free = free.saturating_add(1).min(self.children.bound);
-        }
+        let mut free = self.children.free.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *free = free.saturating_add(1).min(self.children.bound);
+        drop(free);
         self.children.released.notify_one();
     }
 }

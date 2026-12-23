@@ -154,8 +154,11 @@ fn decode_entities(value: &str) -> String {
     value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// Parse an XBEL `modified` timestamp (`YYYY-MM-DDTHH:MM:SSZ`, optional
-/// fractional seconds) into a system time.
+/// Parse an XBEL `modified` timestamp (`YYYY-MM-DDTHH:MM:SS`, optional
+/// fractional seconds, then `Z` or a `±HH:MM` offset) into a system time.
+///
+/// The zone is required and a real offset is applied, so a value is never
+/// silently read as UTC when it named a different zone.
 fn parse_iso8601(value: &str) -> Option<SystemTime> {
     let bytes = value.as_bytes();
     if bytes.len() < 19 {
@@ -188,12 +191,57 @@ fn parse_iso8601(value: &str) -> Option<SystemTime> {
     if day < 1 || day > days_in_month(year, month) {
         return None;
     }
+    let mut index = 19;
+    let mut fraction: u32 = 0;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        let mut scale = 100_000_000_u32;
+        while let Some(digit) = bytes.get(index).copied().filter(u8::is_ascii_digit) {
+            fraction = fraction.saturating_add(u32::from(digit - b'0').saturating_mul(scale));
+            scale /= 10;
+            index += 1;
+        }
+        if index == start {
+            return None;
+        }
+    }
+    let offset = match bytes.get(index).copied()? {
+        b'Z' => {
+            index += 1;
+            0_i64
+        }
+        sign @ (b'+' | b'-') => {
+            let hours = number(index + 1..index + 3)?;
+            if bytes.get(index + 3) != Some(&b':') {
+                return None;
+            }
+            let minutes = number(index + 4..index + 6)?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            index += 6;
+            let magnitude = hours * 3_600 + minutes * 60;
+            if sign == b'+' { magnitude } else { -magnitude }
+        }
+        _ => return None,
+    };
+    if index != bytes.len() {
+        return None;
+    }
     let days = days_from_civil(year, month, day);
-    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    if seconds >= 0 {
-        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds.unsigned_abs()))
+    // The fields are local to their offset, so subtract it to reach UTC.
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset;
+    let total_nanos = i128::from(seconds).checked_mul(1_000_000_000)?.checked_add(i128::from(fraction))?;
+    if total_nanos >= 0 {
+        let secs = u64::try_from(total_nanos / 1_000_000_000).ok()?;
+        let nanos = u32::try_from(total_nanos % 1_000_000_000).ok()?;
+        SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos))
     } else {
-        SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(seconds.unsigned_abs()))
+        let magnitude = total_nanos.unsigned_abs();
+        let secs = u64::try_from(magnitude / 1_000_000_000).ok()?;
+        let nanos = u32::try_from(magnitude % 1_000_000_000).ok()?;
+        SystemTime::UNIX_EPOCH.checked_sub(Duration::new(secs, nanos))
     }
 }
 
@@ -375,8 +423,24 @@ mod tests {
         assert_eq!(parse_iso8601("2026-11-20T10:00:00Z"), Some(SystemTime::UNIX_EPOCH + Duration::from_hours(498_658)));
         assert_eq!(
             parse_iso8601("2026-11-20T10:00:00.123Z"),
-            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(498_658))
+            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(498_658) + Duration::from_millis(123)),
+            "the fraction is applied"
         );
+        assert_eq!(
+            parse_iso8601("2026-11-20T10:00:00+02:00"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(498_656)),
+            "a real offset is subtracted to reach UTC"
+        );
+        assert_eq!(
+            parse_iso8601("2026-11-20T10:00:00-02:00"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(498_660)),
+            "a negative offset adds"
+        );
+        assert_eq!(parse_iso8601("2026-11-20T10:00:00Zjunk"), None, "trailing text is rejected");
+        assert_eq!(parse_iso8601("2026-11-20T10:00:00"), None, "a missing zone is rejected");
+        assert_eq!(parse_iso8601("2026-11-20T10:00:00+2:00"), None, "an offset needs two digits");
+        assert_eq!(parse_iso8601("2026-11-20T10:00:00+02:60"), None, "an impossible minute is rejected");
+        assert_eq!(parse_iso8601("2026-11-20T10:00:00.Z"), None, "a fraction needs a digit");
         assert_eq!(parse_iso8601("not a date"), None);
         assert_eq!(parse_iso8601("2026-13-01T00:00:00Z"), None);
         assert_eq!(parse_iso8601("2026-02-31T00:00:00Z"), None, "impossible day rejected");

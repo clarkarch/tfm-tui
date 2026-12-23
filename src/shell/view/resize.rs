@@ -288,7 +288,7 @@ impl ShellView {
         }
         let columns = layout.file_columns(viewport, split);
         let sidebar = if layout.shows_sidebar() { layout.sidebar_width() } else { 0 };
-        match columns {
+        let (left, width) = match columns {
             PaneColumns::Single { width } => (sidebar, width),
             PaneColumns::Split { left, right } => match self.terminal_side {
                 PaneSide::First => (sidebar, left),
@@ -296,6 +296,27 @@ impl ShellView {
                     (sidebar.saturating_add(left).saturating_add(super::super::layout::PANE_GUTTER), right)
                 }
             },
-        }
+        };
+        // An Outline drawer paints a one-cell border on each side. The grip is
+        // a child of the drawer, so it starts inside the left border and gives
+        // that cell back instead of overhanging it.
+        let border = u16::from(matches!(self.ui_style, crate::config::UiStyle::Outline));
+        grip_extent(left, width, border)
+    }
+}
+
+/// The grip extent inside one drawer region, inset by the Outline border.
+fn grip_extent(left: u16, width: u16, border: u16) -> (u16, u16) {
+    (left.saturating_add(border), width.saturating_sub(border))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grip_extent;
+
+    #[test]
+    fn the_grip_stays_inside_an_outline_border() {
+        assert_eq!(grip_extent(10, 40, 0), (10, 40), "Solid has no border to clear");
+        assert_eq!(grip_extent(10, 40, 1), (11, 39), "Outline moves the grip one cell right");
     }
 }

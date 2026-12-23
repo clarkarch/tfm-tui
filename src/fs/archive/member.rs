@@ -351,20 +351,30 @@ impl MemberData for ZipSource {
             if pass.complete() {
                 break;
             }
-            let mut entry = archive.by_index(index).map_err(|error| zip_error(&error))?;
-            if entry.encrypted() {
-                return Err(ArchiveError::Encrypted);
-            }
-            let raw = entry.name_raw().to_vec();
-            let is_dir = entry.is_dir();
-            let mode = entry.unix_mode();
-            let modified = entry.last_modified().and_then(dos_time);
-            let size = Some(entry.size());
-            let Some(path) = sanitize_into(&mut pass, &raw, is_dir) else {
-                continue;
+            // Header metadata comes from the central directory, so an entry
+            // is judged before its data is ever opened: an encrypted entry
+            // nobody selected is simply skipped, never an abort.
+            let (path, is_dir, mode, modified, size, encrypted) = {
+                let entry = archive.by_index_data(index).map_err(|error| zip_error(&error))?;
+                let raw = entry.name_raw().to_vec();
+                let is_dir = entry.is_dir();
+                let Some(path) = sanitize_into(&mut pass, &raw, is_dir) else {
+                    continue;
+                };
+                (
+                    path,
+                    is_dir,
+                    entry.unix_mode(),
+                    entry.last_modified().and_then(dos_time),
+                    Some(entry.size()),
+                    entry.encrypted(),
+                )
             };
             if path.as_os_str().is_empty() || !selection.contains(&path) {
                 continue;
+            }
+            if encrypted {
+                return Err(ArchiveError::Encrypted);
             }
             let link = zip_link(mode);
             let kind = if is_dir {
@@ -377,6 +387,7 @@ impl MemberData for ZipSource {
             let member = MemberEntry { path, kind, link, size, mode, modified };
             pass.member(&member.path);
             emit_member(sink, &member)?;
+            let mut entry = archive.by_index(index).map_err(|error| zip_error(&error))?;
             stream_member(&mut entry, cancel, &mut pass, sink)?;
             emit_end(sink)?;
         }
@@ -570,18 +581,21 @@ impl MemberData for RarSource {
             if pass.complete() {
                 break;
             }
-            if entry.encrypted {
-                return Err(ArchiveError::Encrypted);
-            }
             let is_dir = matches!(entry.kind, rar_reader::EntryKind::Directory);
             let Some(path) = sanitize_into(&mut pass, entry.name.as_bytes(), is_dir) else {
                 continue;
             };
             if path.as_os_str().is_empty() || !selection.contains(&path) {
-                if solid {
+                // An unselected encrypted entry cannot be decoded without the
+                // password, and it is not wanted: skip it instead of aborting.
+                if solid && !entry.encrypted {
                     rar_drain(&mut archive, index, cancel)?;
                 }
                 continue;
+            }
+            // Only a selected member reports the password.
+            if entry.encrypted {
+                return Err(ArchiveError::Encrypted);
             }
             let (kind, link, target) = match &entry.kind {
                 rar_reader::EntryKind::Directory => (MemberKind::Directory, None, None),
@@ -738,6 +752,36 @@ mod tests {
             })
             .expect("the members read");
         assert!(links.contains(&(PathBuf::from("link"), Some(MemberLink::Symlink))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_encrypted_unselected_zip_entry_does_not_abort_the_pass() {
+        use zip::unstable::write::FileOptionsExt;
+
+        let dir = temp_dir("zip-encrypted");
+        let path = dir.join("a.zip");
+        let file = std::fs::File::create(&path).expect("the zip file");
+        let mut writer = zip::ZipWriter::new(file);
+        let secret = zip::write::SimpleFileOptions::default()
+            .with_deprecated_encryption(b"password")
+            .expect("the encrypted options");
+        writer.start_file("secret.txt", secret).expect("the encrypted entry");
+        writer.write_all(b"hidden").expect("the data");
+        writer.start_file("plain.txt", zip::write::SimpleFileOptions::default()).expect("the plain entry");
+        writer.write_all(b"plain").expect("the data");
+        writer.finish().expect("the zip finishes");
+
+        let members = read(&path, &only(&["plain.txt"]));
+
+        assert_eq!(members.get(Path::new("plain.txt")).map(Vec::as_slice), Some(&b"plain"[..]));
+
+        let mut source = open_archive(&path).expect("the archive opens");
+        let result = source.read_selected(&only(&["secret.txt"]), &AtomicBool::new(false), &mut |_chunk| Ok(()));
+        assert!(
+            matches!(result, Err(crate::fs::archive::ArchiveError::Encrypted)),
+            "a selected encrypted member still reports the password"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

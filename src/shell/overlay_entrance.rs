@@ -19,7 +19,8 @@
 //!
 //! ## Events
 //!
-//! - `enter(document, container)`: the document changed, so start an entrance.
+//! - `enter(document, container)`: the document changed or a running exit was
+//!   cancelled, so start an entrance.
 //! - `exit(token, container)`: the shell entered `Closing`, so start the exit
 //!   once.
 //! - `tick`: one 60 Hz frame. It settles the state and drops the ticker.
@@ -95,10 +96,13 @@ impl OverlayEntrance {
     }
 
     /// Start an entrance for a replaced document. Returns whether to arm.
+    ///
+    /// A running exit is cancelled first: the overlay is open again, so its
+    /// old exit ticker must not paint it away or clear its container.
     pub(crate) fn enter(&mut self, document: String, container: ContainerPaint) -> bool {
         self.panel = container.panel;
         self.scrim = container.scrim;
-        if self.document == document {
+        if self.document == document && self.exit_token.is_none() {
             return false;
         }
         self.document = document;
@@ -304,5 +308,27 @@ mod tests {
 
         arm_ticker(&shared);
         assert!(shared.borrow().ticker.is_some(), "one ticker while it runs");
+    }
+
+    #[test]
+    fn a_reenter_with_the_same_document_cancels_a_running_exit() {
+        let app = TestApp::new(80, 24);
+        let proxy = app.proxy();
+        let shared = Rc::new(RefCell::new(OverlayEntrance::new(&app, &proxy, enabled(), |token| {
+            ShellEvent::MenuExitSettled { token }
+        })));
+        let paint = ContainerPaint { panel: None, scrim: None };
+
+        let mut animation = shared.borrow_mut();
+        assert!(animation.enter("menu:root".to_owned(), paint.clone()), "the first document enters");
+        assert!(animation.exit(7, paint.clone()), "closing starts the exit");
+        assert_eq!(animation.exit_token, Some(7));
+        assert!(animation.enter("menu:root".to_owned(), paint), "the same document re-enters after an exit");
+        assert_eq!(animation.exit_token, None, "the stale exit token is cleared");
+
+        let token = animation.entrance.token().expect("the entrance runs");
+        let frame = animation.entrance.frame(token, 0, |progress| progress).expect("a frame");
+        assert!(frame.leaving().is_empty(), "the exit was cancelled, not continued");
+        assert!(!frame.entering().is_empty(), "the entrance is the running half");
     }
 }

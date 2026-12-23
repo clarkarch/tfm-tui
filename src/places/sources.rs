@@ -198,15 +198,22 @@ fn expand_user_dir(value: &str, home: &Path) -> Option<PathBuf> {
     if value.is_empty() {
         return None;
     }
-    let expanded = if let Some(rest) = value.strip_prefix("$HOME") {
-        home.join(rest.trim_start_matches('/'))
-    } else if let Some(rest) = value.strip_prefix('~') {
-        home.join(rest.trim_start_matches('/'))
+    let expanded = if let Some(rest) = home_relative(value, "$HOME") {
+        home.join(rest)
+    } else if let Some(rest) = home_relative(value, "~") {
+        home.join(rest)
     } else {
         PathBuf::from(value)
     };
     // The XDG spec allows paths relative to $HOME.
     Some(if expanded.is_absolute() { expanded } else { home.join(expanded) })
+}
+
+/// The path after `prefix` when it is the home directory itself or a child of
+/// it. `$HOMELESS/x` and `~user/x` are not home-relative.
+fn home_relative<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = value.strip_prefix(prefix)?;
+    if rest.is_empty() || rest.starts_with('/') { Some(rest.trim_start_matches('/')) } else { None }
 }
 
 /// Read the local GTK bookmarks from `gtk-3.0/bookmarks` under the config home.
@@ -393,6 +400,24 @@ mod tests {
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].label, "Documents", "the row label stays English");
         assert_eq!(places[0].icon, PlaceIcon::Documents, "the icon follows the key, not the path basename");
+    }
+
+    #[test]
+    fn only_a_component_boundary_expands_home() {
+        let home = Path::new("/home/u");
+        assert_eq!(super::expand_user_dir("$HOME/Documents", home), Some(home.join("Documents")));
+        assert_eq!(super::expand_user_dir("$HOME", home), Some(home.to_path_buf()));
+        assert_eq!(
+            super::expand_user_dir("$HOMELESS/x", home),
+            Some(home.join("$HOMELESS/x")),
+            "a longer variable name is not $HOME"
+        );
+        assert_eq!(super::expand_user_dir("~/Music", home), Some(home.join("Music")));
+        assert_eq!(
+            super::expand_user_dir("~other/Music", home),
+            Some(home.join("~other/Music")),
+            "another user's home is not this one"
+        );
     }
 
     #[test]

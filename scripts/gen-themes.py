@@ -84,6 +84,24 @@ def contrast(
     return (light + 0.05) / (dark + 0.05)
 
 
+def ensure_contrast(
+    value: tuple[int, int, int],
+    background: tuple[int, int, int],
+    minimum: float,
+) -> tuple[int, int, int]:
+    """Move a color toward its better target until it clears a contrast floor."""
+    if contrast(value, background) >= minimum:
+        return value
+    black = (0, 0, 0)
+    white = (255, 255, 255)
+    target = black if contrast(black, background) >= contrast(white, background) else white
+    for step in range(1, 21):
+        candidate = blend(value, target, step / 20.0)
+        if contrast(candidate, background) >= minimum:
+            return candidate
+    return target
+
+
 def readable_on(
     value: tuple[int, int, int], background: tuple[int, int, int]
 ) -> tuple[int, int, int]:
@@ -281,9 +299,15 @@ def synthetic_light_palette(dark: dict[str, Any]) -> dict[str, Any]:
 def opencode_palette(document: dict[str, Any], mode: str) -> dict[str, Any]:
     background_value = resolve_slot(document, "background", mode)
     background = opaque(background_value, (0, 0, 0))
-    foreground = opaque(resolve_slot(document, "text", mode), background)
+    # Authored light accents are often too pale for the surface, and the odd
+    # foreground is too close to it. Repair both against their real backdrop.
+    foreground = ensure_contrast(
+        opaque(resolve_slot(document, "text", mode), background), background, 4.5
+    )
     muted = opaque(resolve_slot(document, "textMuted", mode), background)
-    accent = opaque(resolve_slot(document, "primary", mode), background)
+    accent = ensure_contrast(
+        opaque(resolve_slot(document, "primary", mode), background), background, 3.0
+    )
     error = opaque(resolve_slot(document, "error", mode, "#f7768e"), background)
     warning = opaque(resolve_slot(document, "warning", mode, "#e0af68"), background)
     success = opaque(resolve_slot(document, "success", mode, "#9ece6a"), background)
@@ -471,12 +495,42 @@ def main() -> None:
                 "    BuiltinPreset {",
                 f"        slug: {json.dumps(slug)},",
                 f"        label: {json.dumps(label)},",
-                f"        dark: {rust_palette(dark)},",
             ]
         )
+        if dark == default_palette:
+            output.extend(
+                [
+                    "        // The default theme is the Tokyo Night dark palette, so the preset",
+                    "        // reuses it instead of carrying a second copy that can drift.",
+                    "        dark: DEFAULT_THEME,",
+                ]
+            )
+        else:
+            output.append(f"        dark: {rust_palette(dark)},")
         output.append(f"        light: {rust_palette(light)},")
         output.extend(["    },", ""])
     output.extend(["];", ""])
+    output.extend(
+        [
+            "#[cfg(test)]",
+            "mod tests {",
+            "    use super::BUILT_INS;",
+            "",
+            "    #[test]",
+            "    fn every_builtin_palette_keeps_its_contrast() {",
+            "        for preset in BUILT_INS {",
+            '            for (mode, theme) in [("dark", preset.dark), ("light", preset.light)] {',
+            "                let accent = theme.accent.contrast_ratio(theme.surface_base);",
+            '                assert!(accent >= 3.0, "{} {mode} accent {accent}", preset.slug);',
+            "                let text = theme.text_base.contrast_ratio(theme.surface_base);",
+            '                assert!(text >= 4.5, "{} {mode} text {text}", preset.slug);',
+            "            }",
+            "        }",
+            "    }",
+            "}",
+            "",
+        ]
+    )
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text("\n".join(output), encoding="utf-8")
     subprocess.run(["rustfmt", "--edition", "2024", str(OUTPUT)], check=True)

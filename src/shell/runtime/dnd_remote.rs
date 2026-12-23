@@ -22,9 +22,14 @@
 //! - Every staged name is validated by the fetch machine; this adapter only
 //!   dedupes an occupied name with [`crate::fs::name::copy_name`], remembering
 //!   the next free suffix so a folder of equal names stays linear.
-//! - A deduped top-level name is remembered so the children that follow it land
-//!   under the deduped name instead of the original.
-//! - Only top-level entries are recorded as staged paths.
+//! - The actual staged path of every requested path is remembered, not just the
+//!   top-level roots, so a child always lands under the directory that was
+//!   really created. A staged symlink is therefore never followed as an
+//!   intermediate component, even when a later entry dedupes to a new name.
+//! - A child whose requested parent was never staged is refused.
+//! - Only top-level entries are recorded in the staged list that the landing
+//!   copies out.
+//! - The staging directory is owner-only, and a staged file is owner-only.
 //! - A staging failure ends the fetch instead of leaving a truncated drop to
 //!   land as success; a partially written file is unlinked.
 //! - A request timeout replaces the previous one, because one request is
@@ -54,7 +59,9 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(super) struct Remote {
     staging: Option<PathBuf>,
     staged: Vec<PathBuf>,
-    roots: HashMap<OsString, OsString>,
+    /// Every requested relative path mapped to the relative path it really
+    /// landed at, so a deduped ancestor is used for its children.
+    actual: HashMap<PathBuf, PathBuf>,
     /// The next suffix to try for one occupied staging path.
     next_attempt: HashMap<PathBuf, u32>,
     timeouts: HashMap<u64, TimerId>,
@@ -151,7 +158,7 @@ impl Remote {
         false
     }
 
-    /// Stage one entry and record it when it is top level.
+    /// Stage one entry and remember where every requested path landed.
     ///
     /// A failure is returned instead of logged, so the fetch aborts rather
     /// than finishing with an entry missing.
@@ -165,22 +172,27 @@ impl Remote {
         let Some(staging) = self.staging.as_ref() else {
             return Err("no staging directory".to_owned());
         };
-        let mut parts = name.iter();
-        let Some(first) = parts.next() else {
+        let Some(base) = name.file_name() else {
             return Ok(());
         };
-        // A repeated top-level name is stored under a free one, so the children
-        // that follow it must land under the freed name too. The top-level entry
-        // itself still starts from its own name, so the suffix counter stays
-        // linear across repeats.
-        let root = self.roots.get(first).cloned().unwrap_or_else(|| first.to_owned());
-        let top = parts.as_path().as_os_str().is_empty();
-        // `join` of an empty path leaves a trailing slash, which an exclusive
-        // create rejects as a directory.
-        let joined = if top { staging.join(first) } else { staging.join(&root).join(parts.as_path()) };
+        let parent = name.parent().unwrap_or(Path::new(""));
+        let top = parent.as_os_str().is_empty();
+        // A repeated ancestor is stored under a free name, so its children must
+        // land under the freed name too. Resolving the parent through the map
+        // also keeps a staged symlink from being followed: the map only holds
+        // paths this adapter created itself.
+        let resolved_parent = if top {
+            PathBuf::new()
+        } else {
+            match self.actual.get(parent) {
+                Some(actual) => actual.clone(),
+                None => return Err(format!("{} has no staged parent", parent.display())),
+            }
+        };
+        let joined = resolved_parent.join(base);
         let mut attempt = self.next_attempt.get(&joined).copied().unwrap_or(0);
         loop {
-            let candidate = if attempt == 0 {
+            let relative = if attempt == 0 {
                 joined.clone()
             } else {
                 let Some(base) = joined.file_name() else {
@@ -188,15 +200,14 @@ impl Remote {
                 };
                 joined.with_file_name(crate::fs::name::copy_name(base, attempt))
             };
+            let candidate = staging.join(&relative);
             match create(&candidate, effect) {
                 Ok(()) => {
                     // The next equal name starts after this one instead of
                     // retrying every taken suffix from zero.
                     self.next_attempt.insert(joined, attempt.saturating_add(1));
+                    self.actual.insert(name.clone(), relative);
                     if top {
-                        if let Some(actual) = candidate.file_name().map(ToOwned::to_owned) {
-                            self.roots.insert(first.to_owned(), actual);
-                        }
                         self.staged.push(candidate);
                     }
                     return Ok(());
@@ -208,12 +219,23 @@ impl Remote {
     }
 
     /// Create the unique staging directory, retried on a taken name.
+    ///
+    /// The directory is owner-only: it sits in the shared temporary directory,
+    /// so another user must never traverse it. The exclusive create cannot
+    /// take a mode, so the mode is tightened on the open handle at once.
     fn create_staging(dnd: &crate::dnd::Dnd) -> Option<PathBuf> {
         for _ in 0..16 {
             let token = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("tfm-remote-{}-{token}", sys::proc::pid()));
             match sys::dir::mkdir_exclusive_at(&rustix::fs::CWD, &path) {
                 Ok(()) => {
+                    let private = sys::dir::open_dir_nofollow(&path)
+                        .and_then(|fd| sys::file::fchmod(&fd, rustix::fs::Mode::RWXU));
+                    if let Err(error) = private {
+                        dnd.log(&format!("staging mode failed: {error}"));
+                        let _ = sys::dir::unlink_dir_at(&rustix::fs::CWD, &path);
+                        return None;
+                    }
                     dnd.log(&format!("staging {}", path.display()));
                     return Some(path);
                 }
@@ -242,7 +264,7 @@ impl Remote {
 
     /// The staging directory, taken so only the batch removes it.
     pub(super) fn take_staging(&mut self) -> Option<PathBuf> {
-        self.roots.clear();
+        self.actual.clear();
         self.staging.take()
     }
 
@@ -257,7 +279,7 @@ impl Remote {
             super::notify_ops::remove_staging(&staging);
         }
         self.staged.clear();
-        self.roots.clear();
+        self.actual.clear();
         self.next_attempt.clear();
     }
 
@@ -284,12 +306,27 @@ fn create(path: &Path, effect: &remote::Effect) -> Result<(), Errno> {
         return Ok(());
     };
     if *directory {
-        return sys::dir::mkdir_exclusive_at(&rustix::fs::CWD, path);
+        // A staged directory is owner-only too: the exclusive create cannot
+        // take a mode, so the mode is set on the open handle.
+        sys::dir::mkdir_exclusive_at(&rustix::fs::CWD, path)?;
+        let private = sys::dir::open_dir_nofollow(path).and_then(|fd| sys::file::fchmod(&fd, rustix::fs::Mode::RWXU));
+        if let Err(error) = private {
+            let _ = sys::dir::unlink_dir_at(&rustix::fs::CWD, path);
+            return Err(error);
+        }
+        return Ok(());
     }
     match kind {
+        // A symlink has no mode of its own; the owner-only staging directory
+        // is what keeps it private.
         remote::EntryKind::Symlink => sys::dir::symlinkat(Path::new(OsStr::from_bytes(bytes)), &rustix::fs::CWD, path),
         remote::EntryKind::File | remote::EntryKind::Directory => {
             let fd = sys::file::create_exclusive_at(&rustix::fs::CWD, path)?;
+            if let Err(error) = sys::file::fchmod(&fd, NEW_FILE_MODE) {
+                drop(fd);
+                let _ = sys::dir::remove_file_at(&rustix::fs::CWD, path);
+                return Err(error);
+            }
             if let Err(error) = sys::file::write_all(&fd, bytes) {
                 drop(fd);
                 let _ = sys::dir::remove_file_at(&rustix::fs::CWD, path);
@@ -299,6 +336,9 @@ fn create(path: &Path, effect: &remote::Effect) -> Result<(), Errno> {
         }
     }
 }
+
+/// A staged file is readable by its owner only.
+const NEW_FILE_MODE: rustix::fs::Mode = rustix::fs::Mode::from_raw_mode(0o600);
 
 /// The largest payload one serve request streams; a longer walk answers `EFBIG`.
 pub(super) const SERVE_MAX: usize = 256 * 1024 * 1024;
@@ -378,12 +418,10 @@ impl BatchSink<'_> {
         }
         let frames = std::mem::take(&mut self.frames);
         self.bytes = 0;
-        let _ = self.proxy.send(RuntimeEvent::DndServeChunk {
-            generation: self.generation,
-            frames,
-            label: self.label.to_owned(),
-            done,
-        });
+        super::listing::send_must_deliver(
+            self.proxy,
+            RuntimeEvent::DndServeChunk { generation: self.generation, frames, label: self.label.to_owned(), done },
+        );
     }
 }
 
@@ -592,6 +630,7 @@ const SERVE_CHUNK: usize = 3072;
 /// Stream one regular file in bounded pieces, capped by the walk budget.
 fn serve_file(fd: &rustix::fd::OwnedFd, meta: &str, budget: &mut Budget, cancel: &AtomicBool, sink: &mut dyn Sink) {
     let mut buffer = vec![0_u8; SERVE_CHUNK];
+    let mut streamed = false;
     loop {
         if cancel.load(Ordering::Acquire) {
             return;
@@ -603,6 +642,7 @@ fn serve_file(fd: &rustix::fd::OwnedFd, meta: &str, budget: &mut Budget, cancel:
         if read == 0 {
             break;
         }
+        streamed = true;
         if !budget.charge_bytes(read) {
             return cap(sink);
         }
@@ -611,7 +651,15 @@ fn serve_file(fd: &rustix::fd::OwnedFd, meta: &str, budget: &mut Budget, cancel:
             sink.frame(&frame);
         }
     }
-    sink.frame(&protocol::serve_end(meta));
+    if streamed {
+        sink.frame(&protocol::serve_end(meta));
+    } else {
+        // An empty file never named its kind, so one typed empty frame goes
+        // out before the terminator.
+        for frame in protocol::serve_data(&format!("{meta}:X=0"), &[]) {
+            sink.frame(&frame);
+        }
+    }
 }
 
 /// Read until `buffer` is full or the file ends, and return the byte count.
@@ -746,6 +794,15 @@ mod tests {
         }
     }
 
+    fn symlink(name: &str, target: &[u8]) -> remote::Effect {
+        remote::Effect::Entry {
+            name: PathBuf::from(name),
+            directory: false,
+            kind: remote::EntryKind::Symlink,
+            bytes: target.to_vec(),
+        }
+    }
+
     #[test]
     fn repeated_names_get_rising_suffixes_from_one_counter() {
         let dnd = logging();
@@ -756,11 +813,75 @@ mod tests {
         let staging = remote.staging().expect("staging exists").to_path_buf();
         assert_eq!(remote.take_staged(), [staging.join("a"), staging.join("a (copy)"), staging.join("a (copy 2)"),]);
         assert_eq!(
-            remote.next_attempt.get(&staging.join("a")),
+            remote.next_attempt.get(&PathBuf::from("a")),
             Some(&3),
             "the next equal name starts after the last taken suffix"
         );
         remote.clear();
+    }
+
+    #[test]
+    fn a_deduped_directory_never_sends_children_through_a_staged_symlink() {
+        let dnd = logging();
+        let mut remote = Remote::default();
+        remote.staged_entry(&dnd, &dir("dir")).expect("the directory should stage");
+        remote.staged_entry(&dnd, &dir("outside")).expect("the target directory should stage");
+        remote.staged_entry(&dnd, &symlink("dir/link", b"../outside")).expect("the link should stage");
+        remote.staged_entry(&dnd, &dir("dir/link")).expect("the equal directory name stages as a copy");
+        remote.staged_entry(&dnd, &file("dir/link/child")).expect("the child follows the deduped directory");
+        let staging = remote.staging().expect("staging exists").to_path_buf();
+        assert_eq!(
+            std::fs::read(staging.join("dir/link (copy)/child")).expect("the child landed under the real directory"),
+            b"x"
+        );
+        assert!(
+            !staging.join("outside/child").exists(),
+            "the child never follows the far-machine link out of the staging tree"
+        );
+        remote.clear();
+    }
+
+    #[test]
+    fn a_child_of_an_unstaged_parent_is_refused() {
+        let dnd = logging();
+        let mut remote = Remote::default();
+        remote.staged_entry(&dnd, &dir("dir")).expect("the directory should stage");
+        let error =
+            remote.staged_entry(&dnd, &file("dir/ghost/child")).expect_err("a skipped ancestor cannot be trusted");
+        assert!(error.contains("ghost"), "{error}");
+        remote.clear();
+    }
+
+    #[test]
+    fn staging_and_staged_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dnd = logging();
+        let mut remote = Remote::default();
+        remote.staged_entry(&dnd, &dir("dir")).expect("the directory should stage");
+        remote.staged_entry(&dnd, &file("dir/file")).expect("the file should stage");
+        let staging = remote.staging().expect("staging exists").to_path_buf();
+        for path in [staging.clone(), staging.join("dir")] {
+            let mode = std::fs::metadata(&path).expect("the directory stats").permissions().mode() & 0o777;
+            assert_eq!(mode & 0o077, 0, "{} is not world accessible: {mode:o}", path.display());
+        }
+        let mode = std::fs::metadata(staging.join("dir/file")).expect("the file stats").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the staged file is owner read-write only");
+        remote.clear();
+    }
+
+    #[test]
+    fn an_empty_file_serves_one_typed_frame_before_the_terminator() {
+        let root = temp_root("serve-empty");
+        let path = root.join("empty");
+        std::fs::write(&path, b"").expect("the file");
+        let fd = crate::sys::file::open_read(&path).expect("the file opens");
+        let mut sink = Collected::default();
+        super::serve_file(&fd, "t=k:x=1", &mut Budget::full(), &AtomicBool::new(false), &mut sink);
+        assert_eq!(sink.0.len(), 2, "one typed empty frame and the terminator");
+        assert!(names(std::slice::from_ref(&sink.0[0])).contains("X=0:m=1"), "the kind is named");
+        assert!(names(std::slice::from_ref(&sink.0[1])).contains("m=0"), "the stream ends");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

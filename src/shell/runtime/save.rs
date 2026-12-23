@@ -163,6 +163,13 @@ enum SavePhase {
     Saving { newest: u64 },
 }
 
+/// How many timer retries one failure streak may arm.
+///
+/// The error stays visible after the cap; only the automatic retry stops, so a
+/// permanently failing path cannot spin forever. A new user change or a
+/// successful write starts a fresh streak.
+const MAX_RETRY_ROUNDS: u32 = 5;
+
 /// The save state owner.
 pub(crate) struct SaveState {
     phase: SavePhase,
@@ -170,6 +177,8 @@ pub(crate) struct SaveState {
     pending: Vec<SaveEntry>,
     failed: BTreeSet<u64>,
     last_error: Option<String>,
+    /// Timer retries armed since the last successful write.
+    retry_rounds: u32,
     pool: Option<Arc<WorkPool<SaveJob>>>,
     processor: SaveProcessor,
 }
@@ -202,6 +211,7 @@ impl SaveState {
             pending: Vec::new(),
             failed: BTreeSet::new(),
             last_error: None,
+            retry_rounds: 0,
             pool: None,
             processor,
         }
@@ -240,6 +250,8 @@ impl SaveState {
     /// Queue one change and return its generation.
     #[allow(clippy::needless_pass_by_value, reason = "the owned option keeps every save call site terse")]
     pub(crate) fn submit(&mut self, writer: Option<Arc<ConfigWriter>>, change: ConfigChange) -> u64 {
+        // A new user change deserves a fresh retry streak.
+        self.retry_rounds = 0;
         let generation = self.next_generation();
         let needs_job = matches!(self.phase, SavePhase::Saving { .. });
         self.pending.push(SaveEntry { generation, writer, work: SaveWork::Change(change), needs_job });
@@ -253,6 +265,7 @@ impl SaveState {
         self.pending.clear();
         self.failed.clear();
         self.last_error = None;
+        self.retry_rounds = 0;
         let generation = self.next_generation();
         let needs_job = matches!(self.phase, SavePhase::Saving { .. });
         self.pending.push(SaveEntry { generation, writer, work: SaveWork::Reset, needs_job });
@@ -261,7 +274,10 @@ impl SaveState {
     }
 
     fn next_generation(&mut self) -> u64 {
-        self.next_generation = self.next_generation.saturating_add(1);
+        // Wrap instead of saturating: a frozen counter would let a stale
+        // settle match forever. A wrapped stamp is still newer than the live
+        // phase, and a collision with an ancient pending entry needs 2^64 saves.
+        self.next_generation = self.next_generation.wrapping_add(1);
         self.next_generation
     }
 
@@ -336,15 +352,25 @@ impl SaveState {
         self.pool.as_ref().map_or(0, |pool| pool.queued())
     }
 
+    /// Whether a timer retry can still make progress.
+    ///
+    /// A pending entry without a writer can never be written, and an exhausted
+    /// failure streak stops arming timers. The error stays visible either way.
+    pub(crate) fn retryable(&self) -> bool {
+        self.retry_rounds < MAX_RETRY_ROUNDS && self.pending.iter().any(|entry| entry.writer.is_some())
+    }
+
     /// Re-queue every pending change once per writer.
     ///
     /// Each new job covers the writer's older pending entries, so a successful
     /// retry clears them exactly like a normal save. Returns the newest retry
-    /// generation, or `None` when nothing is pending or a save is in flight.
+    /// generation, or `None` when nothing is pending, a save is in flight, or
+    /// the retry cap is reached.
     pub(crate) fn retry(&mut self) -> Option<u64> {
-        if self.pending.is_empty() || matches!(self.phase, SavePhase::Saving { .. }) {
+        if !self.retryable() || matches!(self.phase, SavePhase::Saving { .. }) {
             return None;
         }
+        self.retry_rounds = self.retry_rounds.saturating_add(1);
         // One retry per writer, reusing that writer's newest pending entry so a
         // permanently failing path does not grow the pending set every delay.
         let mut positions: Vec<usize> = Vec::new();
@@ -393,6 +419,7 @@ impl SaveState {
                     if self.failed.is_empty() {
                         self.last_error = None;
                     }
+                    self.retry_rounds = 0;
                 }
                 Err(error) => {
                     for failed in &covered {
@@ -432,30 +459,55 @@ impl SaveState {
     ///
     /// The event loop stops before this runs, so no settle can cover the
     /// entries submitted after the outstanding job. Enqueue one final batch
-    /// for them before waiting.
+    /// for exactly those uncovered entries before waiting.
+    ///
+    /// This never starts a pool. `Drop` runs it a second time after
+    /// [`ShellRuntime`](super::ShellRuntime) already flushed, and a second
+    /// start would re-run the failed entries that are waiting for a retry.
     pub(crate) fn flush(&mut self) {
-        if self.pending.is_empty() && self.pool.is_none() {
+        let Some(mut pool) = self.pool.take() else {
             self.phase = SavePhase::Idle;
             return;
-        }
-        let mut pool = if let Some(pool) = self.pool.take() {
-            pool
-        } else {
-            let Ok(pool) = WorkPool::try_new(1, Arc::clone(&self.processor)) else {
-                self.phase = SavePhase::Idle;
-                self.last_error = Some("couldn't start the save worker".to_owned());
-                return;
-            };
-            Arc::new(pool)
         };
-        if self.pending.iter().any(|entry| entry.needs_job) {
-            self.enqueue_pending(&pool);
-        }
+        self.enqueue_uncovered(&pool);
         pool.wait_idle();
         if let Some(pool) = Arc::get_mut(&mut pool) {
             pool.shutdown();
         }
         self.phase = SavePhase::Idle;
+    }
+
+    /// Enqueue only the entries no outstanding job covers, without clearing
+    /// the queue.
+    ///
+    /// [`enqueue_pending`](Self::enqueue_pending) re-batches the whole pending
+    /// set and clears queued jobs first, which duplicates the work of an
+    /// in-flight job. A flush cannot settle the in-flight job, so it must add
+    /// one job for the later entries and leave the rest alone.
+    fn enqueue_uncovered(&mut self, pool: &Arc<WorkPool<SaveJob>>) {
+        let mut groups: Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> = Vec::new();
+        for entry in self.pending.iter().filter(|entry| entry.needs_job) {
+            match groups.iter().position(|(writer, _, _)| same_writer(writer.as_ref(), entry.writer.as_ref())) {
+                Some(index) => {
+                    if let Some(group) = groups.get_mut(index) {
+                        group.1 = entry.generation;
+                        group.2.push(entry.work.clone());
+                    }
+                }
+                None => groups.push((entry.writer.clone(), entry.generation, vec![entry.work.clone()])),
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        self.phase =
+            SavePhase::Saving { newest: groups.iter().map(|(_, generation, _)| *generation).max().unwrap_or(0) };
+        for entry in &mut self.pending {
+            entry.needs_job = false;
+        }
+        for (writer, generation, works) in groups {
+            pool.enqueue(SaveJob { generation, writer, works }, Priority::Visible(0), Duration::ZERO);
+        }
     }
 }
 
@@ -778,6 +830,73 @@ pub(super) mod tests {
         assert_eq!(job.generation, generation);
         held.release();
         assert!(state.settle(generation, Ok(())).is_some());
+    }
+
+    #[test]
+    fn the_save_generation_wraps_instead_of_freezing() {
+        let processor: SaveProcessor = Arc::new(|_: SaveJob| {});
+        let mut state = state_with(processor);
+        state.next_generation = u64::MAX;
+        assert_eq!(state.next_generation(), 0, "the counter keeps advancing past the maximum");
+    }
+
+    #[test]
+    fn a_writerless_failure_never_arms_a_retry() {
+        let processor: SaveProcessor = Arc::new(|_: SaveJob| {});
+        let mut state = state_with(processor);
+        let generation = state.submit(None, ConfigChange::ThemeMode(ThemeMode::Light));
+        assert!(!state.retryable(), "nothing can be written without a writer");
+        assert_eq!(state.retry(), None);
+
+        let _ = state.settle(generation, Err("no config path was selected".to_owned()));
+        assert!(!state.retryable(), "the failed writerless entry still cannot retry");
+        assert_eq!(state.retry(), None);
+        assert!(state.last_error().is_some(), "the error stays visible");
+        state.flush();
+    }
+
+    #[test]
+    fn a_permanent_failure_stops_after_the_retry_cap() {
+        let directory = TempDirectory::new();
+        let path = directory.path.join("config.toml");
+        std::fs::create_dir(&path).expect("the holding directory");
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+        let first = state.submit(Some(directory.writer()), ConfigChange::ThemeMode(ThemeMode::Light));
+        let job = held.next();
+        held.release();
+        assert!(state.settle(first, job.run()).is_some_and(|result| result.is_err()));
+
+        let mut rounds = 0;
+        while let Some(generation) = state.retry() {
+            rounds += 1;
+            let job = held.next();
+            held.release();
+            assert!(state.settle(generation, job.run()).is_some_and(|result| result.is_err()));
+        }
+        assert_eq!(rounds, super::MAX_RETRY_ROUNDS, "the cap bounds the retry loop");
+        assert!(state.last_error().is_some(), "the exhausted error stays visible");
+        state.flush();
+    }
+
+    #[test]
+    fn flush_batches_only_uncovered_entries_and_drop_does_not_repeat_it() {
+        let recorded: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&recorded);
+        let processor: SaveProcessor = Arc::new(move |job: SaveJob| {
+            if let Ok(mut recorded) = sink.lock() {
+                recorded.push(job.works_len());
+            }
+        });
+        let mut state = state_with(processor);
+        let _first = state.submit(None, ConfigChange::ThemeMode(ThemeMode::Light));
+        let _second = state.submit(None, ConfigChange::ThemeMode(ThemeMode::Dark));
+        state.flush();
+        assert_eq!(*recorded.lock().expect("recorded"), vec![1, 1], "the final batch skips the covered entry");
+
+        let seen = Arc::clone(&recorded);
+        drop(state);
+        assert_eq!(*seen.lock().expect("recorded"), vec![1, 1], "drop does not flush a second batch");
     }
 
     #[test]

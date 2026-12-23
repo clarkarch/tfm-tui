@@ -168,7 +168,7 @@ impl Rows {
         if let (Some(cell), Some(text), Some(fg)) =
             (slot.cells.first_mut(), cell_plan.cells.first(), cell_plan.fgs.first())
         {
-            let stale = mounted.is_none_or(|m| m.cells.first() != Some(text) || m.ranges != signature);
+            let stale = label_stale(mounted, text, &signature, match_fg);
             if stale {
                 if ranges.is_empty() {
                     cell.set_text(text.clone());
@@ -225,6 +225,7 @@ impl Rows {
             cells: cell_plan.cells.clone(),
             ranges: signature.clone(),
             fgs: cell_plan.fgs.clone(),
+            match_fg,
             background,
             flatten: paint.flatten,
             tint,
@@ -314,9 +315,61 @@ impl Rows {
                     mounted.cells.clone_from(&cell_plan.cells);
                     mounted.ranges.clone_from(&signature);
                     mounted.fgs.clone_from(&cell_plan.fgs);
+                    mounted.match_fg = match_fg;
                     mounted.background = background;
                 }
             }
         }
+    }
+}
+
+/// Whether a mounted row's first label cell must be repainted.
+///
+/// The match tint is baked into the styled content, so it is part of the
+/// staleness test alongside the plain text and the matched ranges.
+fn label_stale(
+    mounted: Option<&Mounted>,
+    text: &str,
+    ranges: &[(usize, usize)],
+    match_fg: opentui::prelude::Color,
+) -> bool {
+    mounted.is_none_or(|m| {
+        m.cells.first().map(String::as_str) != Some(text) || m.ranges != ranges || m.match_fg != match_fg
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mounted, label_stale};
+    use crate::config::ThumbnailFit;
+    use crate::icons::FileCategory;
+    use crate::icons::IconRecipe;
+    use crate::theme::Color;
+    use opentui::prelude::Color as OpenColor;
+    use std::path::PathBuf;
+
+    fn mounted(match_fg: OpenColor) -> Mounted {
+        Mounted {
+            path: PathBuf::from("/a"),
+            recipe: IconRecipe::ProceduralFile { extension: String::new(), category: FileCategory::Generic },
+            cells: vec!["alpha".to_owned()],
+            ranges: vec![(0, 1)],
+            fgs: vec![OpenColor::WHITE],
+            match_fg,
+            background: OpenColor::TRANSPARENT,
+            flatten: Color::from_rgb(0, 0, 0),
+            tint: Color::from_rgb(0, 0, 0),
+            generation: 1,
+            thumb: None,
+            thumb_key: None,
+            thumb_fit: ThumbnailFit::Fit,
+        }
+    }
+
+    #[test]
+    fn a_match_tint_change_repaints_the_label() {
+        let current = mounted(OpenColor::RED);
+        assert!(!label_stale(Some(&current), "alpha", &[(0, 1)], OpenColor::RED), "same tint stays");
+        assert!(label_stale(Some(&current), "alpha", &[(0, 1)], OpenColor::GREEN), "a new tint repaints");
     }
 }

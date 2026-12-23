@@ -4,6 +4,7 @@ use super::super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
 use crate::shell::status::{ProgressStage, StatusEffect, StatusEvent, StatusMessage};
 use opentui::prelude::{App, Cx};
+use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) fn bar_click(runtime: &mut ShellRuntime, app: &App) {
@@ -28,9 +29,10 @@ pub(crate) fn apply_event(runtime: &mut ShellRuntime, app: &App, event: StatusEv
                 cancel_timer(runtime, app);
                 let proxy = runtime.proxy.clone();
                 let ms = u64::from(runtime.state.status_bar().transient_ms());
-                let side = runtime.active_side();
+                let side = Rc::clone(&runtime.active_pane().side);
                 runtime.active_pane_mut().status_timer = Some(app.set_timeout(Duration::from_millis(ms), move |_| {
-                    let _ = proxy.send(super::super::RuntimeEvent::StatusBarTransientExpired { side, generation });
+                    let _ = proxy
+                        .send(super::super::RuntimeEvent::StatusBarTransientExpired { side: side.get(), generation });
                 }));
             }
         }

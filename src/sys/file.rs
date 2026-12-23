@@ -1,8 +1,10 @@
 //! File descriptors and capped I/O.
 //!
-//! APIs: [`open_read`], [`open_write_new`], [`create_exclusive_at`], [`read_capped`],
+//! APIs: [`open_read`], [`open_write_new`], [`create_exclusive_at`],
+//! [`create_exclusive_at_with`], [`read_capped`],
 //! [`read_to_string_capped`], [`write_all`], [`fsync`], [`fsync_dir`],
-//! [`write_atomic`], [`write_atomic_vectored`], [`fchmod`], [`futimens`],
+//! [`write_atomic`], [`write_atomic_vectored`], [`write_atomic_vectored_with`],
+//! [`fchmod`], [`futimens`],
 //! [`copy_file_range`], [`sendfile`], [`flistxattr`], [`fgetxattr`],
 //! [`fsetxattr`].
 //!
@@ -18,7 +20,8 @@
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
-    AtFlags, FlockOperation, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, Stat, Timespec, Timestamps, XattrFlags, open, openat, renameat,
+    unlinkat,
 };
 use rustix::io::{Errno, IoSlice, read, write, writev};
 use std::ffi::{CStr, CString};
@@ -115,6 +118,27 @@ pub fn open_at_nofollow<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Er
     openat(dirfd, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty())
 }
 
+/// Opens `name` below `dirfd` as a regular file, without following a final
+/// symlink and without blocking on a special file.
+///
+/// A FIFO or device node planted at an entry name would otherwise block a
+/// plain `open` forever, so the open is non-blocking and the descriptor is
+/// checked to be a regular file before it is returned.
+///
+/// # Errors
+///
+/// [`Errno::LOOP`] for a symlink, [`Errno::INVAL`] for a non-regular file, or
+/// the error of the failing `openat` or `fstat`.
+pub fn open_regular_at_nofollow<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    let fd =
+        openat(dirfd, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty())?;
+    let metadata = rustix::fs::fstat(&fd)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
+        return Err(Errno::INVAL);
+    }
+    Ok(fd)
+}
+
 /// Creates or truncates `path` for writing, with mode `0o666` before umask.
 ///
 /// # Errors
@@ -134,11 +158,25 @@ pub fn open_write_new(path: &Path) -> Result<OwnedFd, Errno> {
 ///
 /// [`Errno::EXIST`] for a taken name, or the error of the failing `openat`.
 pub fn create_exclusive_at<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd, Errno> {
+    create_exclusive_at_with(dirfd, name, NEW_FILE_MODE)
+}
+
+/// Creates a new file below `dirfd` with an explicit mode, failing with
+/// [`Errno::EXIST`] when the name is already taken.
+///
+/// The mode is applied before the umask, which can only remove bits, so a
+/// caller that needs owner-only access passes `0o600` and is never wider even
+/// for an instant.
+///
+/// # Errors
+///
+/// [`Errno::EXIST`] for a taken name, or the error of the failing `openat`.
+pub fn create_exclusive_at_with<Fd: AsFd>(dirfd: &Fd, name: &Path, mode: Mode) -> Result<OwnedFd, Errno> {
     openat(
         dirfd,
         name,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        NEW_FILE_MODE,
+        mode,
     )
 }
 
@@ -217,15 +255,27 @@ pub fn read_capped<Fd: AsFd>(fd: &Fd, cap: usize) -> Result<CappedRead, Errno> {
 
 /// Reads `fd` as UTF-8 text, stopping after `cap` bytes.
 ///
-/// Config files use [`CONFIG_READ_MAX`].
+/// Config files use [`CONFIG_READ_MAX`]. When the cap splits a multibyte
+/// character, the valid prefix is returned with `truncated` set instead of
+/// failing the whole read; invalid bytes before the cap are still an error.
 ///
 /// # Errors
 ///
 /// [`ReadTextError::Syscall`] for a failing read, or [`ReadTextError::Utf8`]
-/// when the bytes are not UTF-8.
+/// when the bytes are not UTF-8 and the read is not truncated.
 pub fn read_to_string_capped<Fd: AsFd>(fd: &Fd, cap: usize) -> Result<CappedText, ReadTextError> {
     let read = read_capped(fd, cap)?;
-    Ok(CappedText { text: String::from_utf8(read.bytes)?, truncated: read.truncated })
+    let truncated = read.truncated;
+    match String::from_utf8(read.bytes) {
+        Ok(text) => Ok(CappedText { text, truncated }),
+        Err(error) if truncated && error.utf8_error().error_len().is_none() => {
+            let bytes = error.into_bytes();
+            let valid = std::str::from_utf8(&bytes).map_or_else(|utf8| utf8.valid_up_to(), |_| bytes.len());
+            let text = String::from_utf8(bytes.get(..valid).unwrap_or_default().to_vec())?;
+            Ok(CappedText { text, truncated })
+        }
+        Err(error) => Err(ReadTextError::Utf8(error)),
+    }
 }
 
 /// Writes every byte of `bytes` to `fd`.
@@ -443,9 +493,28 @@ pub fn write_atomic_vectored<Fd: AsFd>(
     target_name: &Path,
     parts: &[&[u8]],
 ) -> Result<(), Errno> {
+    write_atomic_vectored_with(dirfd, temp_name, target_name, parts, NEW_FILE_MODE)
+}
+
+/// Replaces `target_name` below `dirfd` atomically with the concatenation of
+/// `parts`, creating the temporary file with an explicit mode.
+///
+/// The contract is [`write_atomic_vectored`]'s; the mode reaches the renamed
+/// target, so a caller that needs owner-only entries passes `0o600`.
+///
+/// # Errors
+///
+/// The error of the failing open, write, sync, or rename.
+pub fn write_atomic_vectored_with<Fd: AsFd>(
+    dirfd: &Fd,
+    temp_name: &Path,
+    target_name: &Path,
+    parts: &[&[u8]],
+    mode: Mode,
+) -> Result<(), Errno> {
     // A taken temporary name belongs to another writer: only the exclusive
     // create makes the file ours to remove.
-    let file = create_exclusive_at(dirfd, temp_name)?;
+    let file = create_exclusive_at_with(dirfd, temp_name, mode)?;
     let mut claim = TempClaim { dirfd, name: temp_name, armed: true };
     write_all_vectored(&file, parts)?;
     fsync(&file)?;
@@ -517,9 +586,9 @@ fn write_all_vectored<Fd: AsFd>(fd: &Fd, parts: &[&[u8]]) -> Result<(), Errno> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONFIG_READ_MAX, ReadTextError, copy_file_range, fchmod, fgetxattr, flistxattr, fsetxattr, futimens,
-        open_create_at, open_read, open_write_new, read_capped, read_to_string_capped, sendfile, write_all,
-        write_atomic, write_atomic_vectored,
+        CONFIG_READ_MAX, ReadTextError, copy_file_range, create_exclusive_at_with, fchmod, fgetxattr, flistxattr,
+        fsetxattr, futimens, open_create_at, open_read, open_regular_at_nofollow, open_write_new, read_capped,
+        read_to_string_capped, sendfile, write_all, write_atomic, write_atomic_vectored, write_atomic_vectored_with,
     };
     use crate::sys::dir::open_dir;
     use rustix::fs::Mode;
@@ -596,6 +665,44 @@ mod tests {
         let bad_fd = open_read(&bad).expect("the file should open");
         let error = read_to_string_capped(&bad_fd, CONFIG_READ_MAX).expect_err("the bytes are not utf8");
         assert!(matches!(error, ReadTextError::Utf8(_)));
+    }
+
+    #[test]
+    fn a_truncated_multibyte_read_returns_the_valid_prefix() {
+        let tree = TempTree::new();
+        let path = tree.join("text");
+        std::fs::write(&path, "aé".as_bytes()).expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        let read = read_to_string_capped(&fd, 2).expect("the split character is dropped, not fatal");
+
+        assert_eq!(read.text, "a");
+        assert!(read.truncated);
+    }
+
+    #[test]
+    fn an_invalid_byte_before_the_cap_is_still_a_utf8_error() {
+        let tree = TempTree::new();
+        let path = tree.join("bad");
+        std::fs::write(&path, [0xff_u8, 0xfe, b'x']).expect("the file should be written");
+        let fd = open_read(&path).expect("the file should open");
+
+        let error = read_to_string_capped(&fd, 1).expect_err("invalid bytes are not a split character");
+
+        assert!(matches!(error, ReadTextError::Utf8(_)));
+    }
+
+    #[test]
+    fn a_regular_open_rejects_a_fifo_without_blocking() {
+        let tree = TempTree::new();
+        let fd = tree.fd();
+        rustix::fs::mknodat(&fd, "pipe", rustix::fs::FileType::Fifo, Mode::RWXU, 0)
+            .expect("the fifo should be created");
+
+        let error =
+            open_regular_at_nofollow(&fd, std::path::Path::new("pipe")).expect_err("a fifo is not a regular file");
+
+        assert_eq!(error, rustix::io::Errno::INVAL);
     }
 
     #[test]
@@ -727,6 +834,29 @@ mod tests {
 
         assert!(!tree.join("temp").exists());
         assert!(tree.join("target").is_dir());
+    }
+
+    #[test]
+    fn an_explicit_mode_reaches_the_created_file() {
+        let tree = TempTree::new();
+        let fd = tree.fd();
+        let name = std::path::Path::new("private");
+
+        let created = create_exclusive_at_with(&fd, name, Mode::from_raw_mode(0o600)).expect("the file should create");
+        drop(created);
+        let mode = std::fs::metadata(tree.join("private")).expect("the file should stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "an owner-only mode is never widened by the umask");
+
+        write_atomic_vectored_with(
+            &fd,
+            std::path::Path::new("temp"),
+            std::path::Path::new("target"),
+            &[b"x"],
+            Mode::from_raw_mode(0o600),
+        )
+        .expect("the write should succeed");
+        let mode = std::fs::metadata(tree.join("target")).expect("the target should stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the renamed target keeps the temporary file's mode");
     }
 
     #[test]

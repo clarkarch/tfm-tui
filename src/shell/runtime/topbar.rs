@@ -17,6 +17,7 @@
 use super::ShellRuntime;
 use crate::browser::{Event as BrowserEvent, SortMode};
 use crate::fs::location::Location;
+use crate::panes::layout::PaneSide;
 use crate::shell::state::{ShellEvent, ToolbarMode, WorkspaceRegion};
 use crate::shell::top_bar::{NavButton, TopBarClick, TopBarHover, TopBarModel, TopBarPaint};
 use crate::sys;
@@ -102,7 +103,12 @@ pub(super) fn resolve_root_label(source: RootLabel) -> Option<String> {
 }
 
 impl ShellRuntime {
-    /// Sync the top bar from the live browser, history, and shell state.
+    /// Sync both top bars from each pane's live browser, history, and shell
+    /// state.
+    ///
+    /// The toolbar, search box, and sort popup belong to the focused pane, so
+    /// the inactive bar gets `toolbar: None` and no query instead of keeping
+    /// the previous pane's stale controls.
     pub(super) fn sync_top_bar(&mut self, app: &App) {
         let viewport = self.state.viewport();
         let layout = self.state.layout();
@@ -116,39 +122,43 @@ impl ShellRuntime {
         let status_bar = self.state.status_bar();
         let icons = self.state.icons();
         let root_label = self.root_label.clone();
-        let above_bar_rows = self.tab_strip_rows()
-            + if status_bar.enabled() && status_bar.position() == crate::config::BarPosition::Top {
-                status_bar.rows()
-            } else {
-                0
-            };
         // Directory-bar keys alias this one spec: the top bar is mounted inside
         // that container, so there is one crumb entrance (TD-175).
         let animation = self.state.animation_spec(crate::config::AnimationSurface::TopBar);
-        let index = self.active_side().index();
-        #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
-        let pane = &mut self.panes[index];
-        pane.top_bar.set_animation_spec(animation);
-        let location = pane.tabs.browser().location().clone();
-        let model = TopBarModel {
-            location: &location,
-            home: home.as_deref(),
-            root_label: root_label.as_deref(),
-            history: pane.tabs.history(),
-            sort: pane.tabs.browser().preferences().sort,
-            direction: pane.tabs.browser().preferences().direction,
-            toolbar: toolbar.as_ref(),
-            search: pane.tabs.browser().query(),
-            ui_style,
-            transparent_bg,
-            viewport,
-            layout,
-            notice_visible,
-            above_bar_rows,
-        };
-        let mut paint =
-            TopBarPaint { app, icon_runtime: &mut self.icon_runtime, icons, resolved: &resolved, resting_base };
-        pane.top_bar.sync(&model, &mut paint);
+        let active = self.active_side();
+        for side in [PaneSide::First, PaneSide::Second] {
+            let above_bar_rows = self.tab_strip_rows_for(side)
+                + if status_bar.enabled() && status_bar.position() == crate::config::BarPosition::Top {
+                    status_bar.rows()
+                } else {
+                    0
+                };
+            let focused = side == active;
+            let index = side.index();
+            #[allow(clippy::indexing_slicing, reason = "the side index is 0 or 1 and the array has two panes")]
+            let pane = &mut self.panes[index];
+            pane.top_bar.set_animation_spec(animation);
+            let location = pane.tabs.browser().location().clone();
+            let model = TopBarModel {
+                location: &location,
+                home: home.as_deref(),
+                root_label: root_label.as_deref(),
+                history: pane.tabs.history(),
+                sort: pane.tabs.browser().preferences().sort,
+                direction: pane.tabs.browser().preferences().direction,
+                toolbar: if focused { toolbar.as_ref() } else { None },
+                search: if focused { pane.tabs.browser().query() } else { None },
+                ui_style,
+                transparent_bg,
+                viewport,
+                layout,
+                notice_visible,
+                above_bar_rows,
+            };
+            let mut paint =
+                TopBarPaint { app, icon_runtime: &mut self.icon_runtime, icons, resolved: &resolved, resting_base };
+            pane.top_bar.sync(&model, &mut paint);
+        }
     }
 
     pub(super) fn handle_top_bar_click(&mut self, cx: &mut Cx<'_>, click: TopBarClick) {

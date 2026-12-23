@@ -291,6 +291,7 @@ impl Browser {
             entry.access = update.access;
             entry.size = update.size;
             entry.modified = update.modified;
+            entry.executable = update.executable;
             if let Some(kind) = update.kind {
                 // A resolved link can jump the directory-first order, so a kind
                 // patch re-sorts even when the pass was not a full one.
@@ -492,6 +493,27 @@ mod tests {
         assert_eq!(browser.visible_entries()[1].size, Some(7));
         assert_eq!(focused(&browser), PathBuf::from("a"), "focus stays");
         assert_eq!(browser.selection().len(), 1, "selection stays");
+    }
+
+    #[test]
+    fn stats_patch_carries_the_executable_bit() {
+        let mut browser = started(vec![entry("run", EntryKind::File, None)]);
+        let generation = browser.listing_generation();
+
+        browser.transition(Event::StatsLoaded {
+            generation,
+            updates: vec![crate::fs::listing::StatUpdate {
+                path: PathBuf::from("run"),
+                access: EntryAccess::Unknown,
+                size: None,
+                modified: None,
+                kind: None,
+                executable: true,
+            }],
+            resort: false,
+        });
+
+        assert!(browser.visible_entries()[0].executable, "an extensionless program keeps its icon");
     }
 
     #[test]

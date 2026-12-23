@@ -1051,6 +1051,17 @@ mod tests {
     }
 
     #[test]
+    fn an_ending_session_is_not_live_but_still_serves_its_payload() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Offer, 1);
+        let _ = machine.transition(DndEvent::End { canceled: false }, 1);
+        assert!(!machine.is_session_live(), "the epilogue accepts no hover or drop");
+        assert!(machine.session_payload().is_some(), "the snapshot stays for serve requests");
+        assert!(machine.transition(DndEvent::SendRequest(0), 1).contains(&DndEffect::Serve(0)));
+    }
+
+    #[test]
     fn a_cancel_during_the_armed_epilogue_disarms_it() {
         let mut machine = Dnd::new();
         let _ = press_plain(&mut machine, &["a"], None);
@@ -1113,6 +1124,21 @@ mod tests {
         let _ = machine.transition(DndEvent::Offer, 1);
         let effects = machine.transition(DndEvent::SelfDrop { target: Some(folder("dir")), at: Some((3, 4)) }, 1);
         assert!(effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))));
+    }
+
+    #[test]
+    fn a_self_drop_falls_back_to_the_last_hover_when_the_cell_resolves_nothing() {
+        for at in [Some((5, 6)), None] {
+            let mut machine = Dnd::new();
+            let _ = press_plain(&mut machine, &["a"], None);
+            let _ = machine.transition(DndEvent::Offer, 1);
+            let _ = machine.transition(DndEvent::SelfHover { target: Some(folder("dir")), at: Some((3, 4)) }, 1);
+            let effects = machine.transition(DndEvent::SelfDrop { target: None, at }, 1);
+            assert!(
+                effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))),
+                "the stored hover names the identity even when the drop cell resolves nothing: {at:?}"
+            );
+        }
     }
 
     #[test]

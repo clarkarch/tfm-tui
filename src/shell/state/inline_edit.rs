@@ -90,6 +90,11 @@ impl ShellState {
     /// later transition could ever clear it. Every operation notice goes
     /// through here instead.
     pub(super) fn operation_notice(&mut self, message: String) -> Vec<ShellEffect> {
+        // A startup warning or a Settings save failure has a longer-lived
+        // owner; an operation notice never replaces it.
+        if self.notice.as_ref().is_some_and(|notice| notice.kind != ShellNoticeKind::Operation) {
+            return Vec::new();
+        }
         let notice = ShellNotice { message, kind: ShellNoticeKind::Operation };
         self.notice = Some(notice.clone());
         vec![ShellEffect::Notice(Some(notice))]
@@ -128,7 +133,7 @@ mod tests {
     use crate::icons::IconSettings;
     use crate::shell::inline_edit::InlineEdit;
     use crate::shell::layout::ShellViewport;
-    use crate::shell::state::{ShellEffect, ShellEvent, ShellNoticeKind, ShellState};
+    use crate::shell::state::{ShellEffect, ShellEvent, ShellNotice, ShellNoticeKind, ShellState};
     use std::path::PathBuf;
 
     fn state() -> ShellState {
@@ -177,5 +182,25 @@ mod tests {
 
         assert_eq!(state.notice(), None, "a successful retry clears the error it owns");
         assert!(effects.contains(&ShellEffect::Notice(None)), "the view is told to clear it");
+    }
+
+    #[test]
+    fn an_operation_notice_does_not_replace_a_save_error_or_a_startup_warning() {
+        let mut state = state();
+        state.save_failed("Settings not saved: denied".to_owned());
+
+        let effects = state.operation_notice("Rename refused.".to_owned());
+
+        assert!(effects.is_empty(), "the existing notice stays painted");
+        assert_eq!(state.notice().map(|notice| notice.kind), Some(ShellNoticeKind::SaveError));
+        assert_eq!(state.notice().map(|notice| notice.message.as_str()), Some("Settings not saved: denied"));
+
+        state.transition(ShellEvent::NoticeChanged(Some(ShellNotice {
+            message: "config warning".to_owned(),
+            kind: ShellNoticeKind::Startup,
+        })));
+        let effects = state.operation_notice("Rename refused.".to_owned());
+        assert_eq!(effects, []);
+        assert_eq!(state.notice().map(|notice| notice.kind), Some(ShellNoticeKind::Startup));
     }
 }

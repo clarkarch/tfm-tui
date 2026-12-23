@@ -7,6 +7,8 @@
 //! - A failure sentinel is keyed exactly like the pixels it replaces and is
 //!   bounded too.
 //! - Every disk write lands through a temporary file and a rename.
+//! - A disk removal is gated and updates the shared byte total, so it never
+//!   races a persist into a wrong budget.
 //! - A disk read distinguishes an absent entry from a failed one.
 //! - A disk read is capped, and a truncated read is a corrupt entry.
 //! - A disk entry also stores the reduced source ratio, so mismatched pixels
@@ -18,24 +20,31 @@
 
 use super::{CacheMode, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailKind, ThumbnailPixels};
 use crate::cache::disk::{ClearReport, DiskError, DiskStore, HashFold};
-use crate::sys;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The disk format version folded into every file name.
-const DISK_VERSION: u32 = 2;
+const DISK_VERSION: u32 = 3;
 /// The on-disk magic.
 const MAGIC: &[u8; 4] = b"TFMT";
-/// The fixed header: magic, pixel width and height, then the reduced ratio.
-const HEADER: usize = 20;
+/// The fixed header: magic, pixel width and height, the reduced ratio, then a
+/// short key fingerprint.
+const HEADER: usize = 28;
 /// The default failure-sentinel bound.
 const FAILURE_CAP: usize = 1024;
 /// The largest accepted entry file.
 const CACHE_ENTRY_MAX: usize = 8 * 1024 * 1024;
 /// The startup disk budget in bytes.
 pub const DISK_BUDGET: u64 = 256 * 1024 * 1024;
+
+/// The read cap for one key: never below the shared floor, and always enough
+/// for the largest raster its own pixel box can hold.
+#[must_use]
+pub fn entry_cap(key: &ThumbnailKey) -> usize {
+    CACHE_ENTRY_MAX.max(HEADER.saturating_add(key.pixels().byte_len()))
+}
 
 /// The versioned thumbnail directory.
 #[derive(Debug, Clone)]
@@ -77,12 +86,15 @@ impl DiskTier {
     /// error, so a corrupt file never reads as a miss and is retried as a
     /// decode instead of being trusted.
     ///
+    /// The read cap is the largest entry this key can legitimately produce, so
+    /// a raster the write path accepted is always readable back.
+    ///
     /// # Errors
     ///
     /// Return [`DiskError`] when the file exists but cannot be read, is over
-    /// the 8 MiB entry cap, or cannot be parsed.
+    /// the entry cap, or cannot be parsed.
     pub fn read(&self, key: &ThumbnailKey) -> Result<Option<ThumbnailPixels>, DiskError> {
-        let Some(bytes) = self.store.read(hash_key(key), CACHE_ENTRY_MAX)? else {
+        let Some(bytes) = self.store.read(hash_key(key), entry_cap(key))? else {
             return Ok(None);
         };
         parse(&bytes, key).map(Some).ok_or_else(|| DiskError::new("corrupt thumbnail entry"))
@@ -101,14 +113,11 @@ impl DiskTier {
     /// Remove one entry whose read failed, so a corrupt file is not re-read and
     /// re-decoded on every later visit.
     ///
-    /// The shared store tracks a byte total for its budget prune; this unlink
-    /// leaves that total high until the next prune rescans the directory, which
-    /// only makes the prune run a little earlier.
+    /// The removal goes through the store's gate and subtracts the entry from
+    /// its tracked total, so it cannot race a concurrent persist into a wrong
+    /// budget.
     pub fn remove(&self, key: &ThumbnailKey) {
-        let Ok(directory) = sys::dir::open_dir(self.store.root()) else {
-            return;
-        };
-        let _ = sys::dir::remove_file_at(&directory, Path::new(&Self::file_name(key)));
+        let _ = self.store.remove(hash_key(key));
     }
 
     /// Write one key atomically unless `keep` says the write is stale.
@@ -123,7 +132,15 @@ impl DiskTier {
         pixels: &ThumbnailPixels,
         keep: impl FnOnce() -> bool,
     ) -> io::Result<()> {
-        let header = header(pixels)?;
+        let header = header(key, pixels)?;
+        // A raster this key could never read back is not persisted, so the
+        // write path can never create an entry the read path rejects.
+        if pixels.width() > key.pixels().width()
+            || pixels.height() > key.pixels().height()
+            || header.len().saturating_add(pixels.bytes().len()) > entry_cap(key)
+        {
+            return Ok(());
+        }
         self.store.write_guarded_parts(hash_key(key), &[&header, pixels.bytes()], keep)
     }
 
@@ -163,6 +180,31 @@ fn hash_key(key: &ThumbnailKey) -> u64 {
     hash.finish()
 }
 
+/// A short second identity stored inside the entry body.
+///
+/// The file name is one 64-bit fold, so a name collision would otherwise serve
+/// another key's pixels. This folds the same fields in a different order with a
+/// domain prefix, so both would have to collide at once.
+fn fingerprint(key: &ThumbnailKey) -> u64 {
+    let mut hash = HashFold::new();
+    hash.feed(b"tfm-thumb-fingerprint");
+    hash.feed(key.path().as_os_str().as_encoded_bytes());
+    hash.feed(match key.kind() {
+        ThumbnailKind::Image => b"image",
+        ThumbnailKind::Video => b"video",
+        ThumbnailKind::Svg => b"svg",
+    });
+    hash.feed(key.pixels().height().to_le_bytes().as_slice());
+    hash.feed(key.pixels().width().to_le_bytes().as_slice());
+    hash.feed(key.size().to_le_bytes().as_slice());
+    match key.modified() {
+        Some(modified) => hash.feed(modified.as_nanos().to_le_bytes().as_slice()),
+        None => hash.feed(b"none"),
+    }
+    hash.feed(key.decoder().to_le_bytes().as_slice());
+    hash.finish()
+}
+
 /// Reduce a ratio by its greatest common divisor.
 fn reduced_ratio(width: u32, height: u32) -> (u32, u32) {
     let mut left = width;
@@ -176,12 +218,13 @@ fn reduced_ratio(width: u32, height: u32) -> (u32, u32) {
     (width / divisor, height / divisor)
 }
 
-/// The fixed entry header: magic, pixel size, then the reduced source ratio.
+/// The fixed entry header: magic, pixel size, the reduced source ratio, and the
+/// short key fingerprint.
 ///
 /// It is built in one stack array and written beside the borrowed pixels, so a
 /// persist never copies the raster into a second buffer. The cursor writes are
 /// bounds checked; the array is exactly the sum of the fields.
-fn header(pixels: &ThumbnailPixels) -> io::Result<[u8; HEADER]> {
+fn header(key: &ThumbnailKey, pixels: &ThumbnailPixels) -> io::Result<[u8; HEADER]> {
     use std::io::Write as _;
     let (ratio_width, ratio_height) = reduced_ratio(pixels.width(), pixels.height());
     let mut header = [0_u8; HEADER];
@@ -191,6 +234,7 @@ fn header(pixels: &ThumbnailPixels) -> io::Result<[u8; HEADER]> {
     rest.write_all(&pixels.height().to_le_bytes())?;
     rest.write_all(&ratio_width.to_le_bytes())?;
     rest.write_all(&ratio_height.to_le_bytes())?;
+    rest.write_all(&fingerprint(key).to_le_bytes())?;
     Ok(header)
 }
 
@@ -202,6 +246,10 @@ fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
     let height = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
     let ratio_width = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
     let ratio_height = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let stored = u64::from_le_bytes(bytes.get(20..28)?.try_into().ok()?);
+    if stored != fingerprint(key) {
+        return None;
+    }
     // The producer keeps the source aspect, so the stored pixels are at most
     // the requested box, often smaller. Only the box is in the key.
     if width == 0
@@ -428,6 +476,11 @@ impl ThumbnailCache {
         self.failures.push_back(key);
     }
 
+    /// Forget every failure sentinel, so a changed policy retries them.
+    pub fn clear_failures(&mut self) {
+        self.failures.clear();
+    }
+
     /// The optional disk tier.
     #[must_use]
     pub fn disk(&self) -> Option<&DiskTier> {
@@ -479,6 +532,21 @@ impl ThumbnailCache {
     ///
     /// Return the disk clear failure; the in-memory state is already empty.
     pub fn clear(&mut self) -> io::Result<ClearReport> {
+        match self.clear_memory() {
+            Some(disk) => disk.clear(),
+            None => Ok(ClearReport::default()),
+        }
+    }
+
+    /// Drop every in-memory raster, hot record, and failure sentinel, and
+    /// cancel the current clear token.
+    ///
+    /// Returns the disk tier to clear once the caller has released the cache
+    /// lock, so the directory scan never blocks workers that only need the
+    /// in-memory cache. The token is cancelled here, before the disk clear, so
+    /// a persist enqueued earlier observes the stale guard under the disk gate.
+    /// The mode and the disk handle stay.
+    pub fn clear_memory(&mut self) -> Option<DiskTier> {
         self.entries.clear();
         self.bytes = 0;
         self.hot.clear();
@@ -489,10 +557,7 @@ impl ThumbnailCache {
         // CPU insert can enqueue after the clear.
         self.clear.cancel();
         self.clear = SlotToken::new();
-        match self.disk.as_ref() {
-            Some(disk) => disk.clear(),
-            None => Ok(ClearReport::default()),
-        }
+        self.disk.clone()
     }
 }
 #[cfg(test)]
@@ -665,6 +730,58 @@ mod tests {
     }
 
     #[test]
+    fn a_large_raster_round_trips() {
+        let root = temp_root("large-round-trip");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 64 * 1024 * 1024).expect("the tier opens");
+        let key = ThumbnailKey::new(
+            PathBuf::from("big.png"),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(1500, 1500),
+            ThumbnailKind::Image,
+        );
+        let side = 1500_usize;
+        let pixels = ThumbnailPixels::from_rgba(1500, 1500, vec![7_u8; side * side * 4]).expect("valid pixels");
+        assert!(pixels.bytes().len() > CACHE_ENTRY_MAX, "the fixture is larger than the shared floor");
+
+        tier.write(&key, &pixels).expect("the entry writes");
+
+        let loaded = tier.read(&key).expect("the entry reads").expect("the entry exists");
+        assert_eq!(loaded, pixels, "a raster the write path accepted is readable back");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tampered_fingerprint_is_a_corrupt_entry() {
+        let root = temp_root("fingerprint");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        tier.write(&key, &pixels(1)).expect("the entry writes");
+
+        let path = tier.path_for(&key);
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        let stored = u64::from_le_bytes(bytes[20..28].try_into().expect("the fingerprint field"));
+        bytes[20..28].copy_from_slice(&stored.wrapping_add(1).to_le_bytes());
+        std::fs::write(&path, &bytes).expect("the tampered entry writes");
+
+        let error = tier.read(&key).expect_err("the fingerprint no longer matches the key");
+        assert_eq!(error.reason, "corrupt thumbnail entry");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clearing_failures_retries_the_same_key() {
+        let mut cache = ThumbnailCache::new(16, 2, None);
+        let key = key("a.png");
+        cache.mark_failed(key.clone());
+        assert!(cache.is_failed(&key));
+        cache.clear_failures();
+        assert!(!cache.is_failed(&key), "a changed policy retries a sentinel failure");
+    }
+
+    #[test]
     fn a_tampered_ratio_is_a_corrupt_entry() {
         let root = temp_root("ratio");
         let _ = std::fs::remove_dir_all(&root);
@@ -817,6 +934,37 @@ mod tests {
     }
 
     #[test]
+    fn clear_memory_defers_the_disk_scan_to_the_returned_tier() {
+        let root = temp_root("clear-memory");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
+        let key = key("a.png");
+        cache.insert(key.clone(), pixels(1));
+        cache.mark_failed(key.clone());
+        cache.write_disk(&key, &pixels(1));
+        let stale = cache.persist_guard();
+
+        let disk = cache.clear_memory().expect("the tier is kept");
+
+        assert!(stale.is_cancelled(), "the token is cancelled before the disk clear");
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.failures_len(), 0);
+        assert_eq!(cache.hot_len(), 0);
+        assert_eq!(
+            std::fs::read_dir(&root).expect("the dir reads").flatten().count(),
+            1,
+            "the disk entry survives until the caller clears it"
+        );
+
+        let report = disk.clear().expect("the disk clear runs");
+
+        assert_eq!(report.entries, 1);
+        assert_eq!(std::fs::read_dir(&root).expect("the dir reads").flatten().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_stale_persist_writes_no_file() {
         let root = temp_root("stale-persist");
         let _ = std::fs::remove_dir_all(&root);
@@ -882,6 +1030,37 @@ mod tests {
         tier.remove(&key);
 
         assert!(tier.read(&key).expect("the entry reads").is_none(), "the corrupt entry is gone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removing_an_entry_subtracts_it_from_the_tracked_total() {
+        let root = temp_root("remove-total");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        tier.write(&key, &pixels(1)).expect("the entry writes");
+        assert!(tier.store.tracked_total() > 0);
+
+        tier.remove(&key);
+
+        assert_eq!(tier.store.tracked_total(), 0, "the removed entry leaves the budget");
+        assert!(tier.read(&key).expect("the entry reads").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_removal_after_a_clear_keeps_the_total_at_zero() {
+        let root = temp_root("remove-after-clear");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let key = key("a.png");
+        tier.write(&key, &pixels(1)).expect("the entry writes");
+        tier.clear().expect("the clear runs");
+
+        tier.remove(&key);
+
+        assert_eq!(tier.store.tracked_total(), 0, "a removal after the clear never underflows");
         let _ = std::fs::remove_dir_all(&root);
     }
 

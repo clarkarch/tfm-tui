@@ -4,10 +4,9 @@
     "src/config/loader.rs": 1078,
     "src/config/schema/mod.rs": 1606,
     "src/config/settings.rs": 644,
-    "src/notify/model.rs": 753,
+    "src/notify/model.rs": 631,
     "src/ops/mod.rs": 711,
     "src/shell/context_settings_view.rs": 750,
-    "src/shell/state/mod.rs": 603,
     "src/theme/assets.rs": 3595
   }
 }

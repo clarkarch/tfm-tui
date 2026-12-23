@@ -21,7 +21,8 @@
 //! 2. A restored tab never has an empty history, and its cursor names one
 //!    entry.
 //! 3. Every restored location passed the caller's resolver; an invalid entry
-//!    is dropped before indices clamp.
+//!    is dropped, and every index that named an item is remapped through the
+//!    survivors before it is clamped.
 //! 4. `split` false forces the active pane to the first one.
 //! 5. An unknown version is ignored whole, never half-read.
 
@@ -232,7 +233,9 @@ pub(crate) fn parse(document: &str, resolve: &dyn Fn(&str) -> Option<Location>) 
             let split = root.get("split").and_then(Json::as_bool).unwrap_or(false);
             let active_pane = if split { root.get("activePane").and_then(Json::as_usize).unwrap_or(0) } else { 0 };
             // A version 3 document records real pane slots: an unreadable
-            // pane is never mirrored over the other one.
+            // second pane is never mirrored over the first, while an unreadable
+            // first slot is padded from the second so the right pane stays
+            // right.
             finish(panes.iter().map(|pane| read_v3_pane(pane, resolve)).collect(), active_pane, split, false)
         }
         Some(_) => None,
@@ -251,35 +254,35 @@ fn number(value: usize) -> Json {
 /// Read one version 3 pane.
 fn read_v3_pane(pane: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Option<PaneRecord> {
     let tabs = pane.get("tabs")?.as_array()?;
-    let mut records = Vec::new();
-    for tab in tabs {
-        // One malformed tab is skipped; its siblings still restore.
-        let Some(history) = tab.get("history").and_then(Json::as_array) else {
-            continue;
-        };
-        let entries: Vec<RecordedEntry> = history
-            .iter()
-            .filter_map(|entry| {
-                let location = resolve(entry.get("path")?.as_str()?)?;
-                let selected = entry
-                    .get("selected")
-                    .and_then(Json::as_str)
-                    .and_then(|text| path_display::decode_os_string(text).ok())
-                    .map(PathBuf::from)
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .filter(|path| selected_belongs(&location, path));
-                Some(RecordedEntry { location, selected })
-            })
-            .collect();
-        if let Some(record) = sanitize_tab(entries, tab.get("cursor").and_then(Json::as_usize).unwrap_or(0)) {
-            records.push(record);
-        }
-    }
-    if records.is_empty() {
+    // One malformed tab is skipped; its siblings still restore. Keeping a
+    // placeholder per tab lets an index follow the tab it named.
+    let records: Vec<Option<TabRecord>> = tabs.iter().map(|tab| read_v3_tab(tab, resolve)).collect();
+    let tabs: Vec<TabRecord> = records.iter().flatten().cloned().collect();
+    if tabs.is_empty() {
         return None;
     }
-    let active = pane.get("activeTab").and_then(Json::as_usize).unwrap_or(0);
-    Some(PaneRecord { active_tab: active.min(records.len().saturating_sub(1)), tabs: records })
+    let active = remap_index(&records, pane.get("activeTab").and_then(Json::as_usize).unwrap_or(0));
+    Some(PaneRecord { active_tab: active, tabs })
+}
+
+/// Read one version 3 tab, or `None` when it has no usable history.
+fn read_v3_tab(tab: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Option<TabRecord> {
+    let history = tab.get("history")?.as_array()?;
+    let entries: Vec<Option<RecordedEntry>> = history
+        .iter()
+        .map(|entry| {
+            let location = resolve(entry.get("path")?.as_str()?)?;
+            let selected = entry
+                .get("selected")
+                .and_then(Json::as_str)
+                .and_then(|text| path_display::decode_os_string(text).ok())
+                .map(PathBuf::from)
+                .filter(|path| !path.as_os_str().is_empty())
+                .filter(|path| selected_belongs(&location, path));
+            Some(RecordedEntry { location, selected })
+        })
+        .collect();
+    sanitize_tab(entries, tab.get("cursor").and_then(Json::as_usize).unwrap_or(0))
 }
 
 /// Whether a restored selected path can name an entry of the location.
@@ -300,13 +303,28 @@ fn selected_belongs(location: &Location, selected: &Path) -> bool {
     }
 }
 
-/// One tab from usable entries and a requested cursor.
-fn sanitize_tab(entries: Vec<RecordedEntry>, cursor: usize) -> Option<TabRecord> {
-    if entries.is_empty() {
+/// One tab from positional entries and a requested cursor.
+///
+/// An entry that did not resolve leaves a `None` placeholder, so the cursor
+/// follows the entry it named instead of sliding onto a neighbor.
+fn sanitize_tab(entries: Vec<Option<RecordedEntry>>, cursor: usize) -> Option<TabRecord> {
+    let cursor = remap_index(&entries, cursor);
+    let history: Vec<RecordedEntry> = entries.into_iter().flatten().collect();
+    if history.is_empty() {
         return None;
     }
-    let cursor = cursor.min(entries.len().saturating_sub(1));
-    Some(TabRecord { cursor, history: entries })
+    Some(TabRecord { cursor, history })
+}
+
+/// Remap one index over a list with dropped items onto the survivors.
+///
+/// The count of dropped items before the index is subtracted, then the result
+/// is clamped: an index that named a dropped item lands on the next survivor,
+/// or the last one when nothing follows.
+fn remap_index<T>(items: &[Option<T>], index: usize) -> usize {
+    let dropped = items.iter().take(index).filter(|item| item.is_none()).count();
+    let kept = items.iter().filter(|item| item.is_some()).count();
+    index.saturating_sub(dropped).min(kept.saturating_sub(1))
 }
 
 /// Read a pre-version document: `{panes}`, shared-tabs or per-tab `{tabs}`, or
@@ -331,25 +349,23 @@ fn read_legacy(root: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Optio
             let mut right = Vec::new();
             for tab in tabs {
                 let panes = tab.get("panes").and_then(Json::as_array).unwrap_or_default();
-                if let Some(record) = panes.first().and_then(|pane| read_legacy_tab(pane, resolve)) {
-                    left.push(record);
-                }
-                if let Some(record) = panes.get(1).and_then(|pane| read_legacy_tab(pane, resolve)) {
-                    right.push(record);
-                }
+                left.push(panes.first().and_then(|pane| read_legacy_tab(pane, resolve)));
+                right.push(panes.get(1).and_then(|pane| read_legacy_tab(pane, resolve)));
             }
-            let active_tab = |tabs: &[TabRecord]| active.min(tabs.len().saturating_sub(1));
-            let left_active = active_tab(&left);
-            let right_active = active_tab(&right);
+            let left_active = remap_index(&left, active);
+            let right_active = remap_index(&right, active);
+            let left: Vec<TabRecord> = left.into_iter().flatten().collect();
+            let right: Vec<TabRecord> = right.into_iter().flatten().collect();
             let left = (!left.is_empty()).then_some(PaneRecord { active_tab: left_active, tabs: left });
             let right = (!right.is_empty()).then_some(PaneRecord { active_tab: right_active, tabs: right });
             return finish(vec![left, right], active_pane, false, true);
         }
-        let records: Vec<TabRecord> = tabs.iter().filter_map(|tab| read_legacy_tab(tab, resolve)).collect();
+        let records: Vec<Option<TabRecord>> = tabs.iter().map(|tab| read_legacy_tab(tab, resolve)).collect();
+        let active_tab = remap_index(&records, active);
+        let records: Vec<TabRecord> = records.into_iter().flatten().collect();
         if records.is_empty() {
             return None;
         }
-        let active_tab = active.min(records.len().saturating_sub(1));
         return finish(vec![Some(PaneRecord { active_tab, tabs: records })], 0, false, false);
     }
     let cwd = root.get("cwd").and_then(Json::as_str)?;
@@ -370,21 +386,24 @@ fn read_legacy(root: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Optio
 /// Read one pre-version pane `{tabs, activeTab}`.
 fn read_legacy_pane(pane: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Option<PaneRecord> {
     let tabs = pane.get("tabs")?.as_array()?;
-    let records: Vec<TabRecord> = tabs.iter().filter_map(|tab| read_legacy_tab(tab, resolve)).collect();
+    let records: Vec<Option<TabRecord>> = tabs.iter().map(|tab| read_legacy_tab(tab, resolve)).collect();
+    let active = remap_index(&records, pane.get("activeTab").and_then(Json::as_usize).unwrap_or(0));
+    let records: Vec<TabRecord> = records.into_iter().flatten().collect();
     if records.is_empty() {
         return None;
     }
-    let active = pane.get("activeTab").and_then(Json::as_usize).unwrap_or(0);
-    Some(PaneRecord { active_tab: active.min(records.len().saturating_sub(1)), tabs: records })
+    Some(PaneRecord { active_tab: active, tabs: records })
 }
 
 /// Read one pre-version tab `{history: [path], histIdx}`.
 fn read_legacy_tab(tab: &Json, resolve: &dyn Fn(&str) -> Option<Location>) -> Option<TabRecord> {
     let history = tab.get("history")?.as_array()?;
-    let entries: Vec<RecordedEntry> = history
+    let entries: Vec<Option<RecordedEntry>> = history
         .iter()
-        .filter_map(|entry| entry.as_str())
-        .filter_map(|text| resolve(text).map(|location| RecordedEntry { location, selected: None }))
+        .map(|entry| {
+            let location = resolve(entry.as_str()?)?;
+            Some(RecordedEntry { location, selected: None })
+        })
         .collect();
     sanitize_tab(entries, tab.get("histIdx").and_then(Json::as_usize).unwrap_or(0))
 }
@@ -475,11 +494,20 @@ pub(crate) fn write(environment: &PlacesEnvironment, session: &Session) -> Resul
 ///
 /// [`SessionWriteError::TooLarge`], or the failing open, create, write, sync,
 /// or rename.
+/// The directory a document at `path` belongs in.
+///
+/// `Path::parent` of a bare relative file name is the empty path, which no
+/// directory call accepts. It means the current directory, so it is spelled
+/// `.` explicitly.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
 pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), SessionWriteError> {
     if bytes.len() > SESSION_MAX {
         return Err(SessionWriteError::TooLarge { bytes: bytes.len() });
     }
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = parent_dir(path);
     let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
     let anchor_fd = dir::open_dir(anchor)?;
     dir::create_dir_all_at(&anchor_fd, parent)?;
@@ -494,7 +522,7 @@ pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), SessionWriteErro
 mod tests {
     use super::{
         PaneRecord, RecordedEntry, SESSION_MAX, SESSION_VERSION, Session, SessionReadError, SessionWriteError,
-        TabRecord, encode, parse, restore_bytes,
+        TabRecord, encode, parent_dir, parse, restore_bytes,
     };
     use crate::fs::location::Location;
     use std::path::{Path, PathBuf};
@@ -526,6 +554,16 @@ mod tests {
             active_pane: 0,
             split: false,
         }
+    }
+
+    #[test]
+    fn a_bare_relative_path_writes_into_the_current_directory() {
+        assert_eq!(
+            parent_dir(Path::new("session.json")),
+            Path::new("."),
+            "an empty parent means the current directory"
+        );
+        assert_eq!(parent_dir(Path::new("/tmp/tfm/session.json")), Path::new("/tmp/tfm"));
     }
 
     #[test]
@@ -590,6 +628,32 @@ mod tests {
         assert_eq!(tab.history.len(), 1);
         assert_eq!(tab.cursor, 0);
         assert_eq!(restored.panes.first().map(|pane| pane.active_tab), Some(0));
+    }
+
+    #[test]
+    fn a_dropped_tab_remaps_the_active_tab_to_the_one_it_named() {
+        let text = r#"{"version":3,"panes":[{"activeTab":1,"tabs":[{"history":[]},{"history":[{"path":"/good1"}]},{"history":[{"path":"/good2"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the good tabs restore");
+        let pane = restored.panes.first().expect("a pane");
+        assert_eq!(pane.tabs.len(), 2);
+        assert_eq!(
+            pane.tabs.get(pane.active_tab).and_then(|tab| tab.history.first()).map(|entry| entry.location.clone()),
+            Some(Location::Directory(PathBuf::from("/good1"))),
+            "the active tab follows the tab it named, not its old index"
+        );
+    }
+
+    #[test]
+    fn a_dropped_history_entry_remaps_the_cursor_to_the_one_it_named() {
+        let text = r#"{"version":3,"panes":[{"tabs":[{"cursor":1,"history":[{"path":"relative"},{"path":"/b"},{"path":"/c"}]}]}]}"#;
+        let restored = parse(text, &resolve).expect("the tab restores");
+        let tab = restored.panes.first().and_then(|pane| pane.tabs.first()).expect("a tab");
+        assert_eq!(tab.history.len(), 2);
+        assert_eq!(
+            tab.history.get(tab.cursor).map(|entry| entry.location.clone()),
+            Some(Location::Directory(PathBuf::from("/b"))),
+            "the cursor follows the entry it named"
+        );
     }
 
     #[test]
@@ -682,6 +746,7 @@ mod tests {
                 .and_then(|tab| tab.history.first())
                 .map(|entry| entry.location.clone())
         };
+        assert_eq!(location(0), Some(Location::Directory(PathBuf::from("/right"))), "the first slot is padded");
         assert_eq!(location(1), Some(Location::Directory(PathBuf::from("/right"))), "the right pane stays right");
         assert_eq!(restored.active_pane, 1);
     }

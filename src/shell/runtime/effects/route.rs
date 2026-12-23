@@ -6,8 +6,15 @@ use opentui::prelude::{App, Cx};
 
 impl ShellRuntime {
     pub(in crate::shell::runtime) fn apply_state_event(&mut self, cx: &mut Cx<'_>, event: ShellEvent) {
-        if matches!(event, ShellEvent::OpenPathEditor { .. } | ShellEvent::CancelPathEditor | ShellEvent::CloseToolbar)
-        {
+        // Editing the draft supersedes any resolve stamped from the older text:
+        // its late result would navigate and discard what the user typed next.
+        if matches!(
+            event,
+            ShellEvent::OpenPathEditor { .. }
+                | ShellEvent::ChangePathDraft { .. }
+                | ShellEvent::CancelPathEditor
+                | ShellEvent::CloseToolbar
+        ) {
             self.resolve.invalidate();
         }
         if matches!(event, ShellEvent::ResetContextAll) {

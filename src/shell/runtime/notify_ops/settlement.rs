@@ -134,6 +134,19 @@ impl ShellRuntime {
             return;
         };
         if let Outcome::Done = outcome {
+            // The placeholder belongs to the location that started the create.
+            // A settle that arrives after navigation must not open an editor
+            // for a row that is no longer listed, and it must not keep the
+            // pending slot blocking the next create.
+            let in_location = match self.active_pane_mut().tabs.browser().location() {
+                crate::fs::location::Location::Directory(dir) => placeholder.parent() == Some(dir.as_path()),
+                _ => false,
+            };
+            if !in_location {
+                crate::log::warn("ops", "a create settled after its location closed");
+                self.apply_browser_event(app, crate::browser::Event::Refresh);
+                return;
+            }
             // The placeholder is new on disk, so the projection must read it
             // before the row can carry the editor.
             self.apply_browser_event(app, crate::browser::Event::Refresh);
@@ -392,9 +405,12 @@ impl ShellRuntime {
             }
         }
         // A settled batch reloads the projection and carries the selection to the
-        // landed destinations, including the survivors of a cancel.
+        // landed destinations, including the survivors of a cancel. The paths
+        // are in the destination pane, so make it active first instead of
+        // selecting them in the source pane.
         if !batch.successes.is_empty() {
             let landed = batch.successes.clone();
+            self.activate_for_destination(app, &batch.destination);
             self.apply_browser_event(app, crate::browser::Event::Refresh);
             self.apply_browser_event(app, crate::browser::Event::SetSelection(landed));
             if batch.tag.refresh_other {
@@ -488,5 +504,27 @@ impl ShellRuntime {
         {
             self.clipboard = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ops::{OpEvent, OpId, Outcome};
+    use crate::shell::inline_edit::CreateKind;
+    use opentui::testing::TestApp;
+
+    #[test]
+    fn a_create_settle_outside_its_location_opens_no_editor() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let id = OpId::new(1);
+        let placeholder = std::env::temp_dir().join("tfm-elsewhere-Untitled.txt");
+        runtime.borrow_mut().pending_create = Some((id, placeholder, CreateKind::File));
+
+        runtime.borrow_mut().handle_op(&app, &OpEvent::Settled { id, outcome: Outcome::Done });
+
+        assert!(runtime.borrow().pending_create.is_none(), "the stale slot is cleared");
+        assert!(runtime.borrow().state.inline_edit().is_none(), "no editor opens for a row that is no longer listed");
     }
 }

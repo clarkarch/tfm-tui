@@ -196,7 +196,11 @@ pub(super) fn install_with_icon_setup(
         runtime.set_console(app, true);
     }
     let menu_input = runtime.menu.input_adapter();
+    // The toolbar mode is shell-global, so both bars share one input adapter
+    // and the key closure always sees the bar that owns the open control.
     let toolbar_input = runtime.active_pane_mut().top_bar.input_adapter();
+    let other = runtime.active_side().other();
+    runtime.pane_mut(other).top_bar.share_input_adapter(&toolbar_input);
     let focus = runtime.view.focus_adapter();
     let gate = runtime.capture_gate.clone();
     let repeat = runtime.repeat_gate.clone();

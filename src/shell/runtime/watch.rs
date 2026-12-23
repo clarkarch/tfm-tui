@@ -325,9 +325,10 @@ impl ShellRuntime {
         self.active_pane_mut().stats_fetched.clear();
         self.active_pane_mut().stats_failed.clear();
         self.active_pane_mut().stats_complete = false;
-        if self.active_pane_mut().stats_full_requested || self.active_pane_mut().stats_full_scan {
-            // The in-flight pass may already have read the changed path, so its
-            // final page must not mark the generation complete.
+        if !self.active_pane_mut().stats_in_flight.is_empty() {
+            // Any in-flight pass may already have read the changed path, so its
+            // settle must not record that metadata as fetched. This covers a
+            // window pass as well as a full one.
             self.active_pane_mut().stats_invalidated = true;
         }
     }
@@ -365,6 +366,9 @@ pub(super) fn poll(runtime: &mut ShellRuntime, app: &App, generation: u64) {
         }
     }
     if let Some(path) = failed_path {
+        // A failed poll disarms the fd, so keep its marks for the next arm
+        // instead of dropping a change that already arrived.
+        runtime.active_pane_mut().watch.fold_pending_into_carry();
         runtime.watch_dead(app, path);
     } else {
         runtime.rearm_pending_settle(app);
@@ -660,6 +664,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_poll_folds_its_marks_into_the_carry() {
+        use crate::sys::watch::EventKind;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let State::Armed { pending, .. } = &mut runtime.active_pane_mut().watch.state else {
+                panic!("the watch is armed");
+            };
+            pending.observe(EventKind::Structural);
+            // The poll error path folds before disarming, so the marks survive.
+            runtime.active_pane_mut().watch.fold_pending_into_carry();
+            runtime.active_pane_mut().watch.disarm(&app);
+        }
+        let carry = runtime.borrow().active_pane().watch.carry;
+        assert_eq!(carry.pending(), Some(crate::fs::watch::RefreshKind::Full), "the mark survives the disarm");
+    }
+
+    #[test]
     fn a_change_during_a_read_settles_after_the_stream_closes() {
         use std::sync::Arc;
 
@@ -741,6 +766,40 @@ mod tests {
         assert!(!runtime.active_pane().stats_complete, "the stale full pass cannot settle the generation");
         assert!(!runtime.active_pane().stats_full_requested, "the pass is no longer pending");
         assert!(!runtime.active_pane().stats_invalidated, "the invalidation is consumed");
+        assert!(runtime.active_pane().stats_timer.is_some(), "a window pass is re-armed for the changed path");
+    }
+
+    #[test]
+    fn a_change_during_a_window_stats_pass_reopens_the_window() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("sized.txt");
+        std::fs::write(&path, b"x").expect("the file should be written");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let generation = generation(&runtime);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.active_pane_mut().stats_fetched.insert(path.clone());
+            runtime.active_pane_mut().stats_in_flight.insert(path.clone());
+            assert!(!runtime.active_pane_mut().stats_full_requested, "this is a window pass");
+            runtime.invalidate_window_stats();
+            assert!(runtime.active_pane_mut().stats_invalidated, "the in-flight window pass is known to be stale");
+        }
+        let update = StatUpdate {
+            path: path.clone(),
+            access: EntryAccess::Unknown,
+            executable: false,
+            size: Some(1),
+            modified: None,
+            kind: None,
+        };
+
+        runtime.borrow_mut().apply_stats_settle(&app, 0, generation, &[update], false);
+
+        let runtime = runtime.borrow();
+        assert!(!runtime.active_pane().stats_complete, "the stale window pass cannot settle the generation");
+        assert!(!runtime.active_pane().stats_invalidated, "the invalidation is consumed");
+        assert!(!runtime.active_pane().stats_fetched.contains(&path), "the stale metadata is not recorded as fetched");
         assert!(runtime.active_pane().stats_timer.is_some(), "a window pass is re-armed for the changed path");
     }
 

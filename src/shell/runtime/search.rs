@@ -33,11 +33,11 @@ use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::{Event as BrowserEvent, Preferences, Search, SearchPhase, SearchScope};
 use crate::fs::listing::Entry;
 use crate::fs::search::{SearchDir, SearchHit, SearchOptions, SearchOutcome, SearchSession, SearchSink, open_root};
-use crate::panes::layout::PaneSide;
 use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,7 +72,7 @@ pub(super) struct SearchDirJob {
 
 /// One filtered rank handed to a search worker.
 pub(super) struct RankJob {
-    side: PaneSide,
+    pane_generation: u64,
     epoch: u64,
     entries: Arc<[Entry]>,
     query: String,
@@ -99,7 +99,7 @@ enum CompletionState {
 struct SearchCompletion {
     state: Mutex<CompletionState>,
     proxy: AppProxy,
-    side: PaneSide,
+    pane_generation: u64,
     epoch: u64,
     generation: u64,
     pool: Arc<WorkPool<SearchJob>>,
@@ -143,12 +143,15 @@ impl SearchCompletion {
             Err(_) => false,
         };
         if send {
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                side: self.side,
-                epoch: self.epoch,
-                generation: self.generation,
-                outcome,
-            });
+            super::listing::send_must_deliver(
+                &self.proxy,
+                RuntimeEvent::SearchSettled {
+                    pane_generation: self.pane_generation,
+                    epoch: self.epoch,
+                    generation: self.generation,
+                    outcome,
+                },
+            );
         }
     }
 
@@ -170,12 +173,15 @@ impl SearchCompletion {
             Err(_) => false,
         };
         if last {
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                side: self.side,
-                epoch: self.epoch,
-                generation: self.generation,
-                outcome: session.finish(),
-            });
+            super::listing::send_must_deliver(
+                &self.proxy,
+                RuntimeEvent::SearchSettled {
+                    pane_generation: self.pane_generation,
+                    epoch: self.epoch,
+                    generation: self.generation,
+                    outcome: session.finish(),
+                },
+            );
         }
     }
 }
@@ -194,13 +200,16 @@ fn process_rank_job(job: RankJob) {
     let indices = crate::browser::rank_filtered(&job.entries, &job.query, job.preferences);
     let paths: Vec<std::path::PathBuf> =
         indices.into_iter().filter_map(|index| job.entries.get(index).map(|entry| entry.path.clone())).collect();
-    let _ = job.proxy.send(RuntimeEvent::FilterRanked {
-        side: job.side,
-        epoch: job.epoch,
-        generation: job.generation,
-        listing_generation: job.listing_generation,
-        paths,
-    });
+    super::listing::send_must_deliver(
+        &job.proxy,
+        RuntimeEvent::FilterRanked {
+            pane_generation: job.pane_generation,
+            epoch: job.epoch,
+            generation: job.generation,
+            listing_generation: job.listing_generation,
+            paths,
+        },
+    );
 }
 
 /// Process one directory job on a pool worker.
@@ -302,7 +311,7 @@ impl ShellRuntime {
                 self.spawn_search(app, root, query, *generation, *show_hidden);
             }
             crate::browser::Effect::RankFilter { generation, listing_generation, entries } => {
-                self.spawn_rank(*generation, *listing_generation, Arc::clone(entries));
+                self.spawn_rank(app, *generation, *listing_generation, Arc::clone(entries));
             }
             crate::browser::Effect::ErrorThen { then, .. } => self.apply_search_effect(app, then),
             _ => {}
@@ -326,18 +335,21 @@ impl ShellRuntime {
     fn schedule_search(&mut self, app: &App, generation: u64) {
         self.cancel_search_work(app);
         let proxy = self.proxy.clone();
-        let side = self.active_side();
+        let side = Rc::clone(&self.active_pane().side);
         let epoch = self.active_pane_mut().listing_epoch;
         self.active_pane_mut().search_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
-            let _ = proxy.send(RuntimeEvent::SearchDue { side, epoch, generation });
+            let _ = proxy.send(RuntimeEvent::SearchDue { side: side.get(), epoch, generation });
         }));
     }
 
     fn spawn_search(&mut self, app: &App, root: &std::path::Path, query: &str, generation: u64, hidden: bool) {
         self.cancel_search_work(app);
-        // The pane epoch is captured once: a tab switch bumps it, so every
-        // event this walk sends is stamped for the tab that started it.
-        let side = self.active_side();
+        // The pane identity and epoch are captured once. The identity follows
+        // the pane through a swap, and a tab switch bumps the epoch, so every
+        // event this walk sends resolves back to the pane and tab that started
+        // it. Both are plain numbers: the walk runs on worker threads and
+        // cannot carry the side cell the timers share.
+        let pane_generation = self.active_pane().pane_generation;
         let epoch = self.active_pane_mut().listing_epoch;
         let Some(pool) = self.ensure_search_pool() else {
             let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
@@ -346,7 +358,7 @@ impl ShellRuntime {
                 "Couldn't start the search worker.",
             )));
             let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                side,
+                pane_generation,
                 epoch,
                 generation,
                 outcome: SearchOutcome::Canceled,
@@ -357,7 +369,7 @@ impl ShellRuntime {
             Ok(dir) => dir,
             Err(error) => {
                 let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                    side,
+                    pane_generation,
                     epoch,
                     generation,
                     outcome: SearchOutcome::Failed(error),
@@ -370,14 +382,14 @@ impl ShellRuntime {
         let streamed = self.state.streamed_loading();
         let proxy = self.proxy.clone();
         let emit: Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync> = Box::new(move |hits, visited| {
-            let _ = proxy.send(RuntimeEvent::SearchBatch { side, epoch, generation, hits, visited });
+            let _ = proxy.send(RuntimeEvent::SearchBatch { pane_generation, epoch, generation, hits, visited });
         });
         let sink = Arc::new(if streamed { SearchSink::new(emit) } else { SearchSink::held(emit) });
         let session = Arc::new(SearchSession::with_sink(query, SearchOptions { show_hidden: hidden }, cancel, sink));
         let completion = Arc::new(SearchCompletion {
             state: Mutex::new(CompletionState::Running { remaining: 1 }),
             proxy: self.proxy.clone(),
-            side,
+            pane_generation,
             epoch,
             generation,
             pool,
@@ -387,19 +399,10 @@ impl ShellRuntime {
 
     /// Apply one streamed hit batch and refresh the live progress line.
     ///
-    /// A stale epoch or generation, or a batch that arrives after the walk
-    /// settled, changes nothing and leaves the bar alone.
-    pub(super) fn search_batch(
-        &mut self,
-        app: &App,
-        epoch: u64,
-        generation: u64,
-        hits: Vec<SearchHit>,
-        visited: usize,
-    ) {
-        if epoch != self.active_pane_mut().listing_epoch {
-            return;
-        }
+    /// The dispatch layer already resolved the pane and checked its stamp; a
+    /// batch for a replaced search generation, or one that arrives after the
+    /// walk settled, changes nothing and leaves the bar alone.
+    pub(super) fn search_batch(&mut self, app: &App, generation: u64, hits: Vec<SearchHit>, visited: usize) {
         if generation != self.active_pane_mut().tabs.browser().search_generation() {
             return;
         }
@@ -422,18 +425,30 @@ impl ShellRuntime {
     }
 
     /// Enqueue one filtered rank on the search pool.
-    fn spawn_rank(&mut self, generation: u64, listing_generation: u64, entries: Arc<[Entry]>) {
+    fn spawn_rank(&mut self, app: &App, generation: u64, listing_generation: u64, entries: Arc<[Entry]>) {
         let Some(query) = self.active_pane_mut().tabs.browser().query().map(str::to_owned) else {
             return;
         };
         let preferences = *self.active_pane_mut().tabs.browser().preferences();
         let Some(pool) = self.ensure_search_pool() else {
+            // No worker can ever settle `Ranking`, so apply the unfiltered
+            // listing instead of leaving the filter stuck forever.
+            let paths = self
+                .active_pane_mut()
+                .tabs
+                .browser()
+                .visible_entries()
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            self.apply_browser_event(app, BrowserEvent::FilterRanked { generation, listing_generation, paths });
+            self.push_error(app, "Couldn't start the search worker.");
             return;
         };
         let epoch = self.active_pane_mut().listing_epoch;
         pool.enqueue(
             SearchJob::Rank(RankJob {
-                side: self.active_side(),
+                pane_generation: self.active_pane().pane_generation,
                 epoch,
                 entries,
                 query,
@@ -552,5 +567,52 @@ mod tests {
         pool.wait_idle();
         assert!(search_queue_admits(&pool), "a drained queue admits again");
         pool.shutdown();
+    }
+
+    #[test]
+    fn a_late_settle_from_the_second_pane_follows_it_after_the_split_closes() {
+        use crate::browser::{Event as BrowserEvent, Search, SearchPhase, SearchScope};
+        use crate::panes::layout::PaneSide;
+        use crate::shell::runtime::RuntimeEvent;
+        use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+        use crate::shell::state::ShellEffect;
+        use opentui::testing::TestApp;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+
+        // A walk starts in the second pane and keeps its stamp.
+        let (pane_generation, epoch, generation) = {
+            let mut runtime = runtime.borrow_mut();
+            runtime.apply_browser_event(&app, BrowserEvent::OpenSearch { query: "x".to_owned(), recursive: true });
+            let generation = runtime.active_pane().tabs.browser().search_generation();
+            let _ = runtime.active_pane_mut().tabs.browser_mut().transition(BrowserEvent::SearchDue { generation });
+            (runtime.active_pane().pane_generation, runtime.active_pane().listing_epoch, generation)
+        };
+
+        // Closing the split on the right swaps the panes: the walk now lives in
+        // the first slot while its event still names the second one.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert!(!runtime.borrow().layout.is_split());
+        assert_eq!(runtime.borrow().pane(PaneSide::First).pane_generation, pane_generation);
+
+        app.proxy()
+            .send(RuntimeEvent::SearchSettled {
+                pane_generation,
+                epoch,
+                generation,
+                outcome: crate::fs::search::SearchOutcome::Found(Vec::new()),
+            })
+            .expect("the late settle sends");
+        app.advance(Duration::ZERO);
+
+        let settled = matches!(
+            runtime.borrow().pane(PaneSide::First).tabs.browser().search(),
+            Search::Open { scope: SearchScope::Recursive(SearchPhase::Ready { .. }), .. }
+        );
+        assert!(settled, "the settle follows its pane instead of landing on the slot it left");
     }
 }

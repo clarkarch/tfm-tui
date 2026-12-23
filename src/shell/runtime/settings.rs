@@ -408,16 +408,21 @@ impl ShellRuntime {
                 }
                 let mut preferences = *tab.browser().preferences();
                 preference.apply(&mut preferences);
-                let _ = tab.browser_mut().transition(BrowserEvent::ResetPreferences(preferences, false));
+                reset_hidden_tab(tab, preferences);
             }
         }
         self.apply_browser_event(app, BrowserEvent::ResetPreferences(target, false));
     }
 
     /// Queue one change for the save worker and return at once.
+    ///
+    /// Without a config file there is nothing to write, so no job is started:
+    /// a submit would only fail and arm a retry that can never succeed.
     pub(super) fn save_config(&mut self, change: &ConfigChange) {
-        let writer = self.writer.as_ref().map(Arc::clone);
-        self.save.submit(writer, change.clone());
+        let Some(writer) = self.writer.as_ref().map(Arc::clone) else {
+            return;
+        };
+        self.save.submit(Some(writer), change.clone());
     }
 
     /// Start the one-second live config poll after the file stat changed.
@@ -427,6 +432,8 @@ impl ShellRuntime {
         };
         if let Ok(loaded) = crate::config::loader::load_selected(writer.location()) {
             self.config_signature = Some(loaded.config);
+            // Startup already surfaced these, so the first poll must not repeat them.
+            self.config_warnings = loaded.warnings;
         }
         if let Ok(stat) = crate::sys::stat::stat(&writer.location().path) {
             self.config_file_signature = Some((stat.st_mtime, stat.st_mtime_nsec, stat.st_size));
@@ -451,6 +458,8 @@ impl ShellRuntime {
         }
         if let Ok(loaded) = crate::config::loader::load_selected(&location) {
             self.config_signature = Some(loaded.config);
+            // The saved file is the new baseline; never re-alert on the next poll.
+            self.config_warnings = loaded.warnings;
         }
     }
 
@@ -470,6 +479,10 @@ impl ShellRuntime {
             Ok(loaded) => {
                 self.config_file_signature = Some(signature);
                 self.config_watch_error = false;
+                // Surface the warnings this file version introduced even when
+                // the effective config did not change: an invalid value can
+                // fall back to the value already in use.
+                self.report_config_warnings(cx.app(), &loaded.warnings);
                 if self.config_signature.as_ref() == Some(&loaded.config) {
                     return;
                 }
@@ -488,6 +501,23 @@ impl ShellRuntime {
                 }
             }
         }
+    }
+
+    /// Surface the warnings one load introduced and keep them as the baseline.
+    fn report_config_warnings(&mut self, app: &App, warnings: &[crate::config::ConfigWarning]) {
+        let introduced = newly_introduced(&self.config_warnings, warnings);
+        for warning in &introduced {
+            crate::log::warn("config", &warning.to_string());
+        }
+        if let Some(first) = introduced.first() {
+            let text = if introduced.len() == 1 {
+                first.to_string()
+            } else {
+                format!("{} and {} more Settings warnings; see the log.", first, introduced.len() - 1)
+            };
+            self.push_info(app, &text);
+        }
+        self.config_warnings = warnings.to_vec();
     }
 
     /// Push the live terminal settings into the widget adapter.
@@ -526,5 +556,90 @@ impl ShellRuntime {
         // black today, so a future tinted fill needs no new call site.
         let _ = super::effects::scrim::sync(self, cx.app());
         self.repaint_icon_surfaces(cx.app());
+    }
+}
+
+/// Apply a preference reset to a tab that is not active.
+///
+/// A hidden tab cannot run the search rearm its reset returns: the pane's
+/// search timer and pool belong to the active tab. A filtered search left in
+/// `Ranking` would name a job that was dropped, so reopen it as `Pending`. The
+/// tab then stores the need itself and `resume_active_tab` re-arms it when the
+/// tab is shown. A recursive search already stays `Pending`.
+pub(super) fn reset_hidden_tab(tab: &mut crate::panes::tabs::Tab, preferences: crate::browser::Preferences) {
+    let effect = tab.browser_mut().transition(BrowserEvent::ResetPreferences(preferences, false));
+    if !matches!(effect, crate::browser::Effect::RankFilter { .. }) {
+        return;
+    }
+    let Some(query) = tab.browser().query().map(str::to_owned) else {
+        return;
+    };
+    let recursive = matches!(
+        tab.browser().search(),
+        crate::browser::Search::Open { scope: crate::browser::SearchScope::Recursive(_), .. }
+    );
+    let _ = tab.browser_mut().transition(BrowserEvent::ReplaceSearch { query, recursive });
+}
+
+/// Warnings in `current` that `previous` did not already report.
+fn newly_introduced<'a>(
+    previous: &[crate::config::ConfigWarning],
+    current: &'a [crate::config::ConfigWarning],
+) -> Vec<&'a crate::config::ConfigWarning> {
+    current.iter().filter(|warning| !previous.contains(warning)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newly_introduced;
+    use crate::config::ConfigWarning;
+    use crate::config::writer::ConfigWriter;
+    use crate::config::{ConfigLocation, ConfigOrigin};
+    use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use opentui::testing::TestApp;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn invalid(setting: &str, value: &str) -> ConfigWarning {
+        ConfigWarning::InvalidValue {
+            setting: setting.to_owned(),
+            value: value.to_owned(),
+            expected: "a valid value".to_owned(),
+            fallback: "the default".to_owned(),
+        }
+    }
+
+    #[test]
+    fn only_warnings_absent_from_the_previous_set_are_new() {
+        let kept = invalid("appearance.mode", "'blue'");
+        let added = invalid("appearance.name", "'nope'");
+        let previous = vec![kept.clone()];
+        let current = vec![kept, added.clone()];
+        assert_eq!(newly_introduced(&previous, &current), vec![&added]);
+        assert!(newly_introduced(&current, &current).is_empty(), "the same set is not new again");
+    }
+
+    #[test]
+    fn an_external_invalid_edit_surfaces_a_warning_toast() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[appearance]\nmode = \"dark\"\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        std::fs::write(&path, "[appearance]\nmode = \"blue\"\n").expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().notify.model().toasts().iter().any(|toast| toast.message().contains("appearance.mode"))
+            }),
+            "the invalid value is surfaced instead of silently falling back"
+        );
     }
 }

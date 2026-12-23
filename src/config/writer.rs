@@ -550,7 +550,7 @@ fn remove_materialized_theme_palette(theme: &mut Table) {
 #[cfg(test)]
 mod tests {
     use super::{ConfigChange, ConfigWriter};
-    use crate::config::path::{ConfigLocation, ConfigOrigin};
+    use crate::config::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin};
     use crate::config::ui::{TransparentBg, UiStyle};
     use crate::icons::{IconMode, IconStyle};
     use crate::theme::{BUILT_INS, Color, ThemeMode, ThemeName, ThemeOverrides};
@@ -1186,6 +1186,48 @@ mod tests {
         assert_eq!(table["browser"].as_bool(), Some(true), "unknown shapes survive untouched");
         assert_eq!(table["sidebar"]["sidebar-width"].as_integer(), Some(32));
         assert!(table.get("ui").is_none());
+    }
+
+    #[test]
+    fn a_multiline_string_value_is_never_split_by_an_injected_comment() {
+        let directory = TestDirectory::new("multiline-shell");
+        let path = directory.path().join("config.toml");
+        let shell = "bash -lc\n[file-view]\nsort = \"size\"\n";
+        writer(path.clone()).save(&ConfigChange::TerminalShell(shell.to_owned())).expect("the shell should save");
+
+        let contents = fs::read_to_string(&path).expect("read");
+        let table: toml::Table = contents.parse().expect("the saved config stays valid TOML");
+        assert_eq!(table["terminal"]["shell"].as_str(), Some(shell), "no comment lands inside the string");
+    }
+
+    fn load_at(path: &Path) -> crate::config::Config {
+        let environment = ConfigEnvironment { xdg_config_home: None, home: None, tfm_config: Some(path.to_owned()) };
+        crate::config::load_with_environment(None, &environment).expect("the config should load").config
+    }
+
+    #[test]
+    fn a_save_keeps_the_duplicate_legacy_winner_the_loader_chose() {
+        let directory = TestDirectory::new("legacy-precedence");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[browser]\nshow-hidden = true\n[theme]\nshow-hidden = false\n").expect("write");
+        let before = load_at(&path).browser.show_hidden();
+
+        writer(path.clone()).save(&ConfigChange::WheelStep(3)).expect("the save should succeed");
+
+        assert_eq!(load_at(&path).browser.show_hidden(), before, "the save must not flip the winning duplicate");
+    }
+
+    #[test]
+    fn normalize_keeps_a_legacy_value_when_the_target_is_invalid() {
+        let directory = TestDirectory::new("legacy-invalid-target");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[file-view]\nshow-hidden = \"nope\"\n[browser]\nshow-hidden = true\n").expect("write");
+
+        writer(path.clone()).save(&ConfigChange::WheelStep(3)).expect("the save should succeed");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["browser"]["show-hidden"].as_bool(), Some(true), "the legacy value survives");
+        assert!(load_at(&path).browser.show_hidden(), "the invalid current value does not shadow it");
     }
 
     #[test]

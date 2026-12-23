@@ -97,7 +97,7 @@ fn copy_preserves_bytes_mode_and_mtime() {
     assert_eq!(std::fs::read(&dest).expect("the destination should read"), b"payload");
     let metadata = std::fs::metadata(&dest).expect("the destination should stat");
     assert_eq!(metadata.permissions().mode() & 0o7777, 0o640);
-    assert_eq!(metadata.modified().expect("a time괴"), stamp);
+    assert_eq!(metadata.modified().expect("a time"), stamp);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn a_replace_stashes_the_victim_before_landing() {
     assert_eq!(std::fs::read(tree.join("dest")).expect("the destination should read"), b"new");
     let files = tree.root.join("trash/Trash/files");
     let info = tree.root.join("trash/Trash/info");
-    assert_eq!(std::fs::read(files.join("dest")).expect("the victim should stake"), b"old");
+    assert_eq!(std::fs::read(files.join("dest")).expect("the victim should be stashed"), b"old");
     assert!(info.join("dest.trashinfo").is_file());
 }
 
@@ -442,6 +442,117 @@ fn temp_len(tree: &TempTree) -> u64 {
         .map_or(0, |metadata| metadata.len())
 }
 
+/// Build one chain of `depth` nested directories with a leaf file at the end,
+/// returning the outermost directory.
+fn deep_tree(root: &Path, depth: usize) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for step in 0..depth {
+        path.push(format!("d{step}"));
+        std::fs::create_dir(&path).expect("the nested directory");
+    }
+    std::fs::write(path.join("leaf"), b"x").expect("the leaf");
+    root.join("d0")
+}
+
+#[test]
+fn a_tree_deeper_than_the_cap_fails_instead_of_overflowing() {
+    let tree = TempTree::new();
+    let deep = deep_tree(&tree.root, super::MAX_TREE_DEPTH + 8);
+    let (engine, receiver) = setup();
+
+    let _ = engine.submit(Job::Delete(DeleteJob::new(deep.clone())), Priority::Visible(0));
+
+    let outcome = wait_settle(&receiver);
+    assert!(matches!(outcome, Outcome::Failed(_)), "the depth cap is a typed failure, got {outcome:?}");
+    assert!(deep.is_dir(), "the refused tree is kept");
+}
+
+#[test]
+fn a_copy_deeper_than_the_cap_fails_instead_of_overflowing() {
+    let tree = TempTree::new();
+    deep_tree(&tree.root, super::MAX_TREE_DEPTH + 8);
+
+    let (_engine, receiver) = copy(&tree, "d0", "out", false, false);
+
+    let outcome = wait_settle(&receiver);
+    assert!(matches!(outcome, Outcome::Failed(_)), "the depth cap is a typed failure, got {outcome:?}");
+    assert!(!tree.join("out").exists(), "no partial destination is published");
+}
+
+#[test]
+fn a_unique_landing_race_bumps_from_the_original_name() {
+    use super::{OpControls, OpId, land};
+    use crate::sys::dir;
+    use std::ffi::OsStr;
+
+    let tree = TempTree::new();
+    std::fs::write(tree.join("dest"), b"old").expect("the destination");
+    std::fs::write(tree.join("dest (copy)"), b"taken").expect("the raced name");
+    std::fs::write(tree.join("temp"), b"new").expect("the temp");
+    let dirfd = dir::open_dir(&tree.root).expect("the root opens");
+    let sink: EventSink = Arc::new(|_| {});
+    let controls = OpControls::new();
+    let name = Path::new("dest (copy)");
+
+    let landed = land(
+        &dirfd,
+        Path::new("temp"),
+        name,
+        OsStr::new("dest"),
+        &tree.join("dest"),
+        Landing::Unique,
+        Conflict::Fail,
+        None,
+        &sink,
+        OpId::new(1),
+        &controls,
+    )
+    .expect("the retry lands");
+
+    assert_eq!(landed, PathBuf::from("dest (copy 2)"), "a race bumps from dest, never from dest (copy)");
+    assert_eq!(std::fs::read(tree.join("dest (copy)")).expect("the raced name"), b"taken");
+}
+
+#[test]
+fn a_failed_replace_landing_puts_the_victim_back() {
+    use super::{OpControls, OpId, land};
+    use crate::sys::dir;
+    use std::ffi::OsStr;
+
+    let tree = TempTree::new();
+    std::fs::write(tree.join("dest"), b"victim").expect("the victim");
+    let dirfd = dir::open_dir(&tree.root).expect("the root opens");
+    let sink: EventSink = Arc::new(|_| {});
+    let controls = OpControls::new();
+    let root = trash_root(&tree);
+
+    // The temp is gone, so the landing fails after the victim was stashed.
+    let result = land(
+        &dirfd,
+        Path::new("gone"),
+        Path::new("dest"),
+        OsStr::new("dest"),
+        &tree.join("dest"),
+        Landing::Exact,
+        Conflict::Replace,
+        Some(&root),
+        &sink,
+        OpId::new(2),
+        &controls,
+    );
+
+    assert!(matches!(result, Err(super::Fault::Failed(_))), "the failed rename is reported: {result:?}");
+    assert_eq!(std::fs::read(tree.join("dest")).expect("the victim is back"), b"victim");
+    assert!(
+        std::fs::read_dir(&root.files).expect("the trash reads").next().is_none(),
+        "no victim is left in the Trash"
+    );
+    assert!(
+        std::fs::read_dir(&root.info).expect("the info reads").next().is_none(),
+        "the info of a restored victim is removed"
+    );
+}
+
 #[test]
 fn a_path_is_within_itself_or_below_an_ancestor_only() {
     let outer = Path::new("/a/b");
@@ -465,6 +576,47 @@ fn is_busy_follows_the_phase_map() {
     assert!(engine.is_busy(), "a running job is busy");
     engine.shared.phases.lock().expect("phases").remove(&id);
     assert!(!engine.is_busy(), "a settled job is idle");
+}
+
+#[test]
+fn a_poisoned_map_still_runs_and_settles_a_job() {
+    use super::{Job, OpControls, OpId, Phase, Shared, SweepTempsJob, process};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let (sender, receiver) = channel();
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = sender.send(event);
+    });
+    let id = OpId::new(9);
+    let shared = Shared {
+        sink,
+        controls: Mutex::new(HashMap::from([(id, Arc::new(OpControls::new()))])),
+        phases: Mutex::new(HashMap::from([(id, Phase::Pending)])),
+        devices: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(0),
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = shared.phases.lock().expect("the phase lock");
+        panic!("poison the phase map");
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = shared.controls.lock().expect("the control lock");
+        panic!("poison the control map");
+    }));
+
+    process(&Arc::new(shared), Job::SweepTemps(SweepTempsJob { id, directories: Vec::new() }));
+
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    assert!(events.iter().any(|event| matches!(event, OpEvent::Started { .. })), "the job runs: {events:?}");
+    assert!(
+        events.iter().any(|event| matches!(event, OpEvent::Settled { outcome: Outcome::Done, .. })),
+        "the job settles instead of vanishing: {events:?}"
+    );
 }
 
 #[test]

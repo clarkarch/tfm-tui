@@ -9,8 +9,14 @@
 //!   `.tmp` files, even when the budget is already satisfied. A temp another
 //!   process may still be writing is left alone.
 //! - The byte total is tracked and pruned amortized on the write that crosses
-//!   the budget, not only when the store opens.
-//! - A write, a prune, and a clear never interleave: one gate serializes them.
+//!   the budget, not only when the store opens. A lazily opened store defers
+//!   its first prune to the first write.
+//! - A write, a prune, a removal, and a clear never interleave: one gate
+//!   serializes them.
+//! - A removal subtracts the removed entry from the tracked total under the
+//!   gate, so a concurrent persist never leaves the budget wrong.
+//! - The root directory is owner-only, and every entry file is owner-only, so
+//!   cached pixels are never readable by another local user.
 //! - A clear removes this store's entries and abandoned temp files, leaves
 //!   every foreign file, and reports only what is no longer on disk.
 //! - The key hash folds every key field, a version, and the entry extension,
@@ -18,14 +24,25 @@
 
 use crate::sys;
 use rustix::fd::OwnedFd;
+use rustix::fs::Mode;
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
+
+/// The mode of the store root and its parents: owner-only.
+const ROOT_DIR_MODE: Mode = Mode::from_raw_mode(0o700);
+
+/// The mode of one entry file and its temporary file: owner-only.
+///
+/// The umask can only clear bits, so a decoded thumbnail of a private image is
+/// never readable by another local user, not even for the instant between
+/// creation and a later chmod.
+const ENTRY_FILE_MODE: Mode = Mode::from_raw_mode(0o600);
 
 /// Distinguishes concurrent temporary names for the same key.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -146,6 +163,27 @@ pub struct ClearReport {
     pub bytes: u64,
 }
 
+/// Count one unlink into the report, returning whether a file was removed.
+///
+/// A name that is already gone is not an error and is not counted: another
+/// clear or a prune may have removed it between the scan and the unlink.
+fn record_removed(report: &mut ClearReport, len: u64, result: Result<(), Errno>) -> Result<bool, Errno> {
+    match result {
+        Ok(()) => {
+            report.entries = report.entries.saturating_add(1);
+            report.bytes = report.bytes.saturating_add(len);
+            Ok(true)
+        }
+        Err(Errno::NOENT) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Sum entry lengths without overflowing on a corrupt or huge entry set.
+fn sum_lengths(lengths: impl Iterator<Item = u64>) -> u64 {
+    lengths.fold(0, u64::saturating_add)
+}
+
 /// A bounded directory of content-keyed entry files.
 #[derive(Debug, Clone)]
 pub struct DiskStore {
@@ -155,7 +193,9 @@ pub struct DiskStore {
     budget: u64,
     /// The tracked total of this store's entries, shared by every clone.
     total: Arc<AtomicU64>,
-    /// Serializes writes, prunes, and clears. Every clone shares it.
+    /// Whether the first prune is still owed, for a store opened lazily.
+    pending_prune: Arc<AtomicBool>,
+    /// Serializes writes, prunes, removals, and clears. Every clone shares it.
     gate: Arc<Mutex<()>>,
 }
 
@@ -166,13 +206,41 @@ impl DiskStore {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
-        let store =
-            Self { root, extension, budget, total: Arc::new(AtomicU64::new(0)), gate: Arc::new(Mutex::new(())) };
+        let store = Self {
+            root,
+            extension,
+            budget,
+            total: Arc::new(AtomicU64::new(0)),
+            pending_prune: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(Mutex::new(())),
+        };
         drop(store.open_root()?);
         {
             let _guard = store.lock_gate();
             store.prune_entries(budget);
         }
+        Ok(store)
+    }
+
+    /// Open or create the directory without pruning it.
+    ///
+    /// The first write does the prune under the store gate, on whichever
+    /// thread runs that write. A caller that changes a cache mode on the event
+    /// thread uses this so the directory scan and the evictions never stall it.
+    ///
+    /// # Errors
+    ///
+    /// Return the directory failure when it cannot be created.
+    pub fn open_lazy(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
+        let store = Self {
+            root,
+            extension,
+            budget,
+            total: Arc::new(AtomicU64::new(0)),
+            pending_prune: Arc::new(AtomicBool::new(true)),
+            gate: Arc::new(Mutex::new(())),
+        };
+        drop(store.open_root()?);
         Ok(store)
     }
 
@@ -200,10 +268,14 @@ impl DiskStore {
     }
 
     /// Create the root directory through an anchor fd and open it.
+    ///
+    /// The cache holds decoded private images, so the root is created
+    /// owner-only instead of the usual world-readable directory mode.
     fn open_root(&self) -> io::Result<OwnedFd> {
         let anchor = if self.root.is_absolute() { Path::new("/") } else { Path::new(".") };
         let anchor_fd = sys::dir::open_dir(anchor).map_err(io::Error::from)?;
-        sys::dir::create_dir_all_at(&anchor_fd, &self.root).map_err(io::Error::from)?;
+        sys::dir::create_dir_all_at_with(&anchor_fd, &self.root, ROOT_DIR_MODE, sys::dir::DirCreatePolicy::Follow)
+            .map_err(io::Error::from)?;
         sys::dir::open_dir(&self.root).map_err(io::Error::from)
     }
 
@@ -225,9 +297,9 @@ impl DiskStore {
             Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
         };
         let name = Self::file_name(hash, self.extension);
-        // No-follow: a symlink planted at an entry name must never make this
-        // read another file's bytes.
-        let fd = match sys::file::open_at_nofollow(&directory, Path::new(&name)) {
+        // No-follow and regular-only: a symlink or a planted FIFO at an entry
+        // name must never make this read another file's bytes or block.
+        let fd = match sys::file::open_regular_at_nofollow(&directory, Path::new(&name)) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(None),
             Err(error) => return Err(DiskError::new(io::Error::from(error).to_string())),
@@ -280,6 +352,11 @@ impl DiskStore {
         if !keep() {
             return Ok(());
         }
+        // A lazily opened store owes its initial prune; running it here keeps
+        // the scan on this write's thread instead of the opener's.
+        if self.pending_prune.swap(false, Ordering::Relaxed) {
+            self.prune_entries(self.budget);
+        }
         let directory = self.open_root()?;
         let file_name = Self::file_name(hash, self.extension);
         // The rename replaces whatever was there, so the tracked total must
@@ -290,8 +367,14 @@ impl DiskStore {
             .unwrap_or(0);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp = temp_name(&file_name, temp_nonce(), sequence);
-        sys::file::write_atomic_vectored(&directory, Path::new(&temp), Path::new(&file_name), parts)
-            .map_err(io::Error::from)?;
+        sys::file::write_atomic_vectored_with(
+            &directory,
+            Path::new(&temp),
+            Path::new(&file_name),
+            parts,
+            ENTRY_FILE_MODE,
+        )
+        .map_err(io::Error::from)?;
         let written =
             parts.iter().fold(0_u64, |sum, part| sum.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX)));
         let total = match self.total.try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| {
@@ -341,9 +424,14 @@ impl DiskStore {
             }
             let len =
                 sys::stat::stat_at(&directory, name).map_or(0, |metadata| u64::try_from(metadata.st_size).unwrap_or(0));
-            sys::dir::remove_file_at(&directory, name).map_err(io::Error::from)?;
-            report.entries = report.entries.saturating_add(1);
-            report.bytes = report.bytes.saturating_add(len);
+            // A name that vanished between the scan and the unlink is already
+            // removed, so it is not an error. The tracked total drops with each
+            // removal, so a later failure never leaves it stale.
+            if record_removed(&mut report, len, sys::dir::remove_file_at(&directory, name)).map_err(io::Error::from)? {
+                let _ = self
+                    .total
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(len)));
+            }
         }
         self.total.store(0, Ordering::Relaxed);
         Ok(report)
@@ -359,8 +447,45 @@ impl DiskStore {
     ///
     /// Return the I/O failure of an unreadable directory or a failed unlink.
     pub fn clear_at(root: PathBuf, extension: &'static str) -> io::Result<ClearReport> {
-        Self { root, extension, budget: u64::MAX, total: Arc::new(AtomicU64::new(0)), gate: Arc::new(Mutex::new(())) }
-            .clear()
+        Self {
+            root,
+            extension,
+            budget: u64::MAX,
+            total: Arc::new(AtomicU64::new(0)),
+            pending_prune: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(Mutex::new(())),
+        }
+        .clear()
+    }
+
+    /// Remove one entry under the gate and keep the tracked total in step.
+    ///
+    /// Returns whether a file was removed. A concurrent write, prune, or
+    /// clear cannot interleave: the gate serializes them, so the total drops
+    /// by exactly the removed length and never goes negative after a clear
+    /// already reset it.
+    #[must_use]
+    pub fn remove(&self, hash: u64) -> bool {
+        let _guard = self.lock_gate();
+        let Ok(directory) = sys::dir::open_dir(&self.root) else {
+            return false;
+        };
+        let name = Self::file_name(hash, self.extension);
+        let len = sys::stat::stat_at(&directory, Path::new(&name))
+            .map_or(0, |metadata| u64::try_from(metadata.st_size).unwrap_or(0));
+        let removed = sys::dir::remove_file_at(&directory, Path::new(&name)).is_ok();
+        if removed {
+            let _ = self
+                .total
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(len)));
+        }
+        removed
+    }
+
+    /// The tracked byte total, for tests.
+    #[cfg(test)]
+    pub(crate) fn tracked_total(&self) -> u64 {
+        self.total.load(Ordering::Relaxed)
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
@@ -406,7 +531,7 @@ impl DiskStore {
             };
             files.push((sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH), len, name.to_owned()));
         }
-        let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+        let mut total: u64 = sum_lengths(files.iter().map(|(_, len, _)| *len));
         if total > budget {
             files.sort_by_key(|(modified, _, _)| *modified);
             for (_, len, name) in files {
@@ -474,6 +599,42 @@ mod tests {
     #[test]
     fn a_file_name_carries_the_extension() {
         assert_eq!(DiskStore::file_name(0xabc, "tst"), "0000000000000abc.tst");
+    }
+
+    #[test]
+    fn a_vanished_entry_is_already_removed_but_a_real_error_propagates() {
+        use super::ClearReport;
+        use rustix::io::Errno;
+
+        let mut report = ClearReport::default();
+        assert!(super::record_removed(&mut report, 5, Ok(())).expect("a removal counts"));
+        assert_eq!((report.entries, report.bytes), (1, 5));
+
+        assert!(!super::record_removed(&mut report, 5, Err(Errno::NOENT)).expect("a vanished name is not an error"));
+        assert_eq!((report.entries, report.bytes), (1, 5), "a vanished name is not counted twice");
+
+        assert_eq!(super::record_removed(&mut report, 5, Err(Errno::IO)), Err(Errno::IO));
+        assert_eq!((report.entries, report.bytes), (1, 5), "a failed unlink is not counted");
+    }
+
+    #[test]
+    fn a_length_sum_saturates_instead_of_overflowing() {
+        assert_eq!(super::sum_lengths([u64::MAX, 2].into_iter()), u64::MAX);
+        assert_eq!(super::sum_lengths([1, 2, 3].into_iter()), 6);
+    }
+
+    #[test]
+    fn the_store_root_may_lie_under_a_symlinked_prefix() {
+        let root = TempRoot::new("symlinked-prefix");
+        let real = root.path.join("real");
+        std::fs::create_dir_all(&real).expect("the real directory");
+        std::os::unix::fs::symlink(&real, root.path.join("link")).expect("the symlink");
+
+        let store =
+            DiskStore::open(root.path.join("link/store"), 1 << 20, "tst").expect("the store opens through the link");
+        store.write(1, b"x").expect("the entry writes");
+
+        assert!(real.join("store").is_dir(), "the tree lands under the link target");
     }
 
     #[test]
@@ -632,6 +793,70 @@ mod tests {
         assert_eq!(entries.len(), 1, "the second write pruned the store back to its budget");
         let kept: u64 = entries.iter().filter_map(|entry| entry.metadata().ok()).map(|metadata| metadata.len()).sum();
         assert!(kept <= 8, "the tracked total never stays over budget");
+    }
+
+    #[test]
+    fn the_root_and_every_entry_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempRoot::new("modes");
+        let store = store(&root);
+        store.write(7, b"payload").expect("the entry writes");
+
+        let dir_mode = std::fs::metadata(store.root()).expect("the root stats").permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "the cache root is owner-only: {dir_mode:o}");
+        let entry_mode = std::fs::metadata(store.path_for(7)).expect("the entry stats").permissions().mode() & 0o777;
+        assert_eq!(entry_mode, 0o600, "a cached entry is owner-only: {entry_mode:o}");
+    }
+
+    #[test]
+    fn a_lazy_open_defers_the_prune_to_the_first_write() {
+        let root = TempRoot::new("lazy");
+        std::fs::create_dir_all(&root.path).expect("the root is created");
+        for hash in 0..2_u64 {
+            std::fs::write(root.path.join(DiskStore::file_name(hash, "tst")), [0_u8; 8]).expect("the entry writes");
+        }
+
+        let store = DiskStore::open_lazy(root.path.clone(), 8, "tst").expect("the store opens lazily");
+        assert_eq!(
+            std::fs::read_dir(store.root()).expect("the directory reads").flatten().count(),
+            2,
+            "a lazy open scans nothing"
+        );
+
+        store.write(2, &[0_u8; 8]).expect("the first write runs");
+
+        assert!(
+            std::fs::read_dir(store.root()).expect("the directory reads").flatten().count() <= 1,
+            "the first write pruned the tier back to the budget"
+        );
+        assert!(store.tracked_total() <= 8);
+    }
+
+    #[test]
+    fn a_removal_subtracts_the_entry_from_the_tracked_total() {
+        let root = TempRoot::new("remove");
+        let store = store(&root);
+        store.write(7, b"payload").expect("the entry writes");
+        assert_eq!(store.tracked_total(), 7);
+
+        assert!(store.remove(7), "the entry is removed");
+
+        assert_eq!(store.tracked_total(), 0, "the removal is subtracted");
+        assert!(!store.remove(7), "a missing entry removes nothing");
+        assert_eq!(store.tracked_total(), 0);
+    }
+
+    #[test]
+    fn a_removal_after_a_clear_never_underflows_the_total() {
+        let root = TempRoot::new("remove-after-clear");
+        let store = store(&root);
+        store.write(7, b"payload").expect("the entry writes");
+        store.clear().expect("the clear runs");
+
+        assert!(!store.remove(7), "the cleared entry is already gone");
+
+        assert_eq!(store.tracked_total(), 0, "a late removal never wraps the reset total");
     }
 
     #[test]

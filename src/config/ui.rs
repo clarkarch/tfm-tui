@@ -21,7 +21,8 @@ impl UiStyle {
     pub fn parse(value: &str) -> Result<Self, UnknownUiStyle> {
         match value {
             "solid" => Ok(Self::Solid),
-            "outline" => Ok(Self::Outline),
+            // `outline-partial` is the legacy spelling of the outline style.
+            "outline" | "outline-partial" => Ok(Self::Outline),
             _ => Err(UnknownUiStyle { value: value.to_owned() }),
         }
     }
@@ -196,7 +197,8 @@ mod tests {
     fn both_public_styles_parse() {
         assert_eq!(UiStyle::parse("solid").expect("solid should parse"), UiStyle::Solid);
         assert_eq!(UiStyle::parse("outline").expect("outline should parse"), UiStyle::Outline);
-        assert!(UiStyle::parse("outline-partial").is_err());
+        assert_eq!(UiStyle::parse("outline-partial").expect("the legacy spelling parses"), UiStyle::Outline);
+        assert!(UiStyle::parse("outline-whole").is_err());
     }
 
     #[test]

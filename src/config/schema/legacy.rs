@@ -5,6 +5,8 @@
 //! one moved-key warning instead of dropping the value as unknown.
 
 use super::{ConfigKey, key, specs};
+use crate::theme::ThemeName;
+use toml::Value;
 
 /// Resolve a legacy section/key pair onto the current schema.
 ///
@@ -33,6 +35,8 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "tab-bar") => return key("file-view", "tab-bar"),
         ("ui", "dual-pane") => return key("file-view", "dual-pane"),
         ("ui", "restore-session") => return key("behavior", "restore-session"),
+        // The old boolean chose whether the palette followed the terminal.
+        ("ui", "follow-terminal") => return key("appearance", "name"),
         ("ui", "scrim") => return key("appearance", "scrim-style"),
         ("ui", "scrim-dim") => return key("appearance", "scrim-strength"),
         ("ui" | "appearance", "thumbnail-fit") => return key("file-view", "thumbnail-fit"),
@@ -43,6 +47,37 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         _ => return None,
     };
     key(current, toml_key)
+}
+
+/// The precedence of a legacy section when two spellings map to one key.
+///
+/// Lower wins. Current sections are collected before any legacy section, so a
+/// legacy entry only competes with another legacy entry. The loader and the
+/// save normalizer both use this order, so a save never flips the winner.
+#[must_use]
+pub(crate) fn legacy_section_rank(section: &str) -> Option<u8> {
+    match section {
+        "theme" => Some(0),
+        "ui" => Some(1),
+        "browser" => Some(2),
+        _ => None,
+    }
+}
+
+/// Translate a legacy value whose type changed with its key.
+///
+/// `[ui] follow-terminal` was a boolean; the current setting is the theme name
+/// it selected. `true` means the terminal-derived `system` palette, and
+/// `false` keeps the default palette. Every other value passes through.
+#[must_use]
+pub(crate) fn legacy_value(config_key: ConfigKey, value: &Value) -> Value {
+    if config_key == ConfigKey::ThemeName
+        && let Some(follow) = value.as_bool()
+    {
+        let name = if follow { "system".to_owned() } else { ThemeName::default().as_str().to_owned() };
+        return Value::String(name);
+    }
+    value.clone()
 }
 
 /// Resolve one `[ui]`/`[theme]` key that kept its value but moved elsewhere.

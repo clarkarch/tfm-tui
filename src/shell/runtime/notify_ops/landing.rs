@@ -3,7 +3,7 @@
 use super::batch::{Batch, LandingPolicy, StageSource};
 use crate::ops::{OpId, UndoStep};
 use crate::sys;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -104,23 +104,40 @@ pub(in crate::shell::runtime) fn refresh_step(
     }
 }
 
-pub(in crate::shell::runtime) fn id_batch(batches: &HashMap<u64, Batch>, id: OpId) -> Result<u64, ()> {
+/// Why one operation id did not resolve to a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell::runtime) enum BatchLookupError {
+    /// No live batch owns this operation id.
+    UnknownOp,
+}
+
+impl std::fmt::Display for BatchLookupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownOp => formatter.write_str("no batch owns this operation"),
+        }
+    }
+}
+
+impl std::error::Error for BatchLookupError {}
+
+pub(in crate::shell::runtime) fn id_batch(batches: &HashMap<u64, Batch>, id: OpId) -> Result<u64, BatchLookupError> {
     batches
         .iter()
         .find(|(_, batch)| batch.handles.contains_key(&id) || batch.paths.contains_key(&id))
         .map(|(batch, _)| *batch)
-        .ok_or(())
+        .ok_or(BatchLookupError::UnknownOp)
 }
 
-pub(in crate::shell::runtime) fn unique_path_claimed(path: &Path, claimed: &[PathBuf]) -> PathBuf {
-    if sys::stat::lstat(path).is_err() && !claimed.iter().any(|candidate| candidate == path) {
+pub(in crate::shell::runtime) fn unique_path_claimed(path: &Path, claimed: &HashSet<PathBuf>) -> PathBuf {
+    if sys::stat::lstat(path).is_err() && !claimed.contains(path) {
         return path.to_owned();
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path.file_name().unwrap_or_else(|| OsStr::new(""));
     for index in 1.. {
         let candidate = parent.join(crate::fs::name::copy_name(name, index));
-        if sys::stat::lstat(&candidate).is_err() && !claimed.iter().any(|claimed| claimed == &candidate) {
+        if sys::stat::lstat(&candidate).is_err() && !claimed.contains(&candidate) {
             return candidate;
         }
     }
@@ -128,12 +145,39 @@ pub(in crate::shell::runtime) fn unique_path_claimed(path: &Path, claimed: &[Pat
 }
 
 pub(in crate::shell::runtime) fn unique_path(path: &Path) -> PathBuf {
-    unique_path_claimed(path, &[])
+    unique_path_claimed(path, &HashSet::new())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LandingPolicy, StageSource, clean_stages, keeps_extracted_stages};
+    use super::{
+        BatchLookupError, LandingPolicy, StageSource, clean_stages, id_batch, keeps_extracted_stages,
+        unique_path_claimed,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn an_unknown_operation_id_is_a_typed_lookup_error() {
+        let batches = HashMap::new();
+        assert_eq!(id_batch(&batches, crate::ops::OpId::new(7)), Err(BatchLookupError::UnknownOp));
+        assert_eq!(BatchLookupError::UnknownOp.to_string(), "no batch owns this operation");
+    }
+
+    #[test]
+    fn a_claimed_name_is_skipped_for_a_fresh_one() {
+        let root = std::env::temp_dir().join(format!("tfm-claimed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the root");
+        let target = root.join("a.txt");
+        let mut claimed = HashSet::new();
+        claimed.insert(target.clone());
+
+        let fresh = unique_path_claimed(&target, &claimed);
+
+        assert_ne!(fresh, target, "a claimed name is not handed out twice");
+        assert_eq!(fresh.parent(), target.parent(), "the fresh name stays in the parent");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_cancelled_or_failed_extraction_keeps_its_stage() {

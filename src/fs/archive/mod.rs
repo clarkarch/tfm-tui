@@ -43,6 +43,7 @@ pub mod external;
 pub mod extract;
 pub mod format;
 pub mod index;
+mod link_policy;
 pub mod member;
 pub mod reader;
 pub mod scheme;

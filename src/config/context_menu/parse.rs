@@ -47,6 +47,7 @@ impl ContextMenuSettings {
         settings
     }
 
+    #[allow(clippy::too_many_lines, reason = "one row pass keeps each field's warning next to its fallback")]
     fn parse_commands(&mut self, table: &toml::Table) {
         let Some(commands) = table.get("command").and_then(Value::as_array) else {
             return;
@@ -65,8 +66,10 @@ impl ContextMenuSettings {
                 self.warn(format!("context-menu.command.{id}"), id, expected, "no command");
                 continue;
             }
-            let label = command.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
-            let run = command.get("run").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let prefix = format!("context-menu.command.{id}");
+            warn_unknown_keys(command, &COMMAND_KEYS, &prefix, &mut self.warnings);
+            let label = string_at(command, "label", &prefix, &mut self.warnings).unwrap_or_else(|| id.to_owned());
+            let run = string_at(command, "run", &prefix, &mut self.warnings).unwrap_or_default();
             let mut parsed = CustomCommand::new(id.to_owned(), label, run);
             if let Some(surfaces) = command.get("surfaces")
                 && let Some(surfaces) =
@@ -74,8 +77,8 @@ impl ContextMenuSettings {
             {
                 parsed.surfaces = surfaces;
             }
-            if let Some(icon) = command.get("icon").and_then(Value::as_str) {
-                icon.clone_into(&mut parsed.icon);
+            if let Some(icon) = string_at(command, "icon", &prefix, &mut self.warnings) {
+                parsed.icon = icon;
             }
             if let Some(targets) = command.get("targets") {
                 if let Some(targets) = targets.as_str().and_then(CommandTargets::parse) {
@@ -113,9 +116,9 @@ impl ContextMenuSettings {
                     );
                 }
             }
-            parsed.confirm = boolean(command, "confirm", false);
-            parsed.refresh = boolean(command, "refresh", true);
-            parsed.shell = boolean(command, "shell", false);
+            parsed.confirm = boolean_at(command, "confirm", false, &prefix, &mut self.warnings);
+            parsed.refresh = boolean_at(command, "refresh", true, &prefix, &mut self.warnings);
+            parsed.shell = boolean_at(command, "shell", false, &prefix, &mut self.warnings);
             if let Some(timeout) = command.get("timeout-ms") {
                 let accepted = timeout
                     .as_integer()
@@ -132,18 +135,14 @@ impl ContextMenuSettings {
                 }
             }
             if let Some(problem) = parsed.validate() {
-                self.warn(
-                    format!("context-menu.command.{id}"),
-                    "the row",
-                    "a valid command",
-                    &format!("no command ({problem})"),
-                );
+                self.warn(prefix, "the row", "a valid command", &format!("no command ({problem})"));
                 continue;
             }
             self.commands.push(parsed);
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one row pass keeps each field's warning next to its fallback")]
     fn parse_submenus(&mut self, table: &toml::Table) {
         let Some(submenus) = table.get("submenu").and_then(Value::as_array) else {
             return;
@@ -170,10 +169,12 @@ impl ContextMenuSettings {
             // A built-in id replaces its row in place, so the session id and
             // every `menu:` reference keep working.
             let replace_at = self.submenus.iter().position(|submenu| submenu.id == id);
-            let label = submenu.get("label").and_then(Value::as_str).unwrap_or(id).to_owned();
+            let prefix = format!("context-menu.submenu.{id}");
+            warn_unknown_keys(submenu, &SUBMENU_KEYS, &prefix, &mut self.warnings);
+            let label = string_at(submenu, "label", &prefix, &mut self.warnings).unwrap_or_else(|| id.to_owned());
             let mut parsed = Submenu::new(id.to_owned(), label);
-            if let Some(icon) = submenu.get("icon").and_then(Value::as_str) {
-                icon.clone_into(&mut parsed.icon);
+            if let Some(icon) = string_at(submenu, "icon", &prefix, &mut self.warnings) {
+                parsed.icon = icon;
             }
             if let Some(action) = submenu.get("action") {
                 let valid = action
@@ -197,10 +198,19 @@ impl ContextMenuSettings {
             {
                 parsed.surfaces = surfaces;
             }
-            let entries = submenu.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+            let entries = match submenu.get("entries") {
+                None => Vec::new(),
+                Some(Value::Array(entries)) => entries.clone(),
+                Some(value) => {
+                    self.warn(format!("{prefix}.entries"), display(value), "an array of command tokens", "no entries");
+                    Vec::new()
+                }
+            };
             let index = if let Some(index) = replace_at {
-                parsed.session = self.submenus[index].session;
-                self.submenus[index] = parsed;
+                if let Some(existing) = self.submenus.get_mut(index) {
+                    parsed.session = existing.session;
+                    *existing = parsed;
+                }
                 index
             } else {
                 self.submenus.push(parsed);
@@ -227,6 +237,16 @@ impl ContextMenuSettings {
             self.warn("context-menu.layout", display(layout), "a table of surface arrays", "the default layout");
             return;
         };
+        for (key, value) in layout {
+            if MenuSurface::parse(key).is_none() {
+                self.warn(
+                    format!("context-menu.layout.{key}"),
+                    display(value),
+                    "one of files, background, trash, sidebar",
+                    "ignored",
+                );
+            }
+        }
         for surface in MenuSurface::ALL {
             let Some(values) = layout.get(surface.key()) else {
                 continue;
@@ -250,6 +270,9 @@ impl ContextMenuSettings {
         let mut commands: Vec<MenuCommand> = Vec::new();
         for value in values {
             if entries.len() >= max {
+                let setting = format!("context-menu.{where_}");
+                let expected = format!("at most {max} entries");
+                self.warn(setting, format!("more than {max} entries"), &expected, "the extra entries");
                 break;
             }
             let Some(token) = value.as_str() else {
@@ -347,5 +370,85 @@ fn parse_surfaces(
             surfaces.push(surface);
         }
     }
-    if surfaces.is_empty() { None } else { Some(surfaces) }
+    if surfaces.is_empty() {
+        warnings.push(ContextWarning {
+            setting: setting.to_owned(),
+            value: "an empty list".to_owned(),
+            expected: "at least one of files, background, trash, sidebar".to_owned(),
+            fallback: "the default surface".to_owned(),
+        });
+        return None;
+    }
+    Some(surfaces)
+}
+
+const COMMAND_KEYS: [&str; 12] = [
+    "id",
+    "label",
+    "run",
+    "surfaces",
+    "icon",
+    "targets",
+    "folder",
+    "mode",
+    "confirm",
+    "refresh",
+    "shell",
+    "timeout-ms",
+];
+
+const SUBMENU_KEYS: [&str; 6] = ["id", "label", "icon", "action", "surfaces", "entries"];
+
+/// Warn for every key the row does not understand.
+fn warn_unknown_keys(table: &toml::Table, known: &[&str], prefix: &str, warnings: &mut Vec<ContextWarning>) {
+    for (key, value) in table {
+        if !known.contains(&key.as_str()) {
+            warnings.push(ContextWarning {
+                setting: format!("{prefix}.{key}"),
+                value: display(value),
+                expected: "a known key".to_owned(),
+                fallback: "ignored".to_owned(),
+            });
+        }
+    }
+}
+
+/// One optional string field: a wrong type warns instead of vanishing.
+fn string_at(table: &toml::Table, key: &str, prefix: &str, warnings: &mut Vec<ContextWarning>) -> Option<String> {
+    match table.get(key) {
+        None => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(value) => {
+            warnings.push(ContextWarning {
+                setting: format!("{prefix}.{key}"),
+                value: display(value),
+                expected: "a string".to_owned(),
+                fallback: "the default".to_owned(),
+            });
+            None
+        }
+    }
+}
+
+/// One boolean field: a wrong type warns and keeps the fallback.
+fn boolean_at(
+    table: &toml::Table,
+    key: &str,
+    fallback: bool,
+    prefix: &str,
+    warnings: &mut Vec<ContextWarning>,
+) -> bool {
+    match table.get(key) {
+        None => fallback,
+        Some(Value::Boolean(value)) => *value,
+        Some(value) => {
+            warnings.push(ContextWarning {
+                setting: format!("{prefix}.{key}"),
+                value: display(value),
+                expected: "true or false".to_owned(),
+                fallback: fallback.to_string(),
+            });
+            fallback
+        }
+    }
 }

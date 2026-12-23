@@ -254,6 +254,7 @@ impl ShellRuntime {
         self.next_batch = self.next_batch.wrapping_add(1);
         let control = Arc::new(BatchControl::default());
         let generation = 1;
+        let clipboard_generation = self.clipboard.as_ref().map(|clipboard| clipboard.generation);
         let timer = {
             let proxy = self.proxy.clone();
             app.set_timeout(Duration::from_millis(400), move |_| {
@@ -292,7 +293,7 @@ impl ShellRuntime {
             no_undo: false,
             landed_order: Vec::new(),
             replay: Vec::new(),
-            clipboard_generation: None,
+            clipboard_generation,
             staging,
             tag: BatchTag::default(),
             quiet: false,
@@ -412,7 +413,7 @@ impl ShellRuntime {
     ) {
         let prepared =
             entries.into_iter().map(|(from, to)| PreparedEntry { from, to, mode: EntryMode::Exact }).collect();
-        self.submit_batch_inner(
+        let _ = self.submit_batch_inner(
             app,
             "Copying",
             "Drop",

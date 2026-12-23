@@ -29,7 +29,7 @@
 use super::ShellRuntime;
 use crate::browser::Phase;
 use crate::browser::history::{History, HistoryEvent};
-use crate::browser::{Browser, Effect as BrowserEffect};
+use crate::browser::{Browser, Effect as BrowserEffect, Event as BrowserEvent};
 use crate::fs::location::Location;
 use crate::panes::layout::PaneSide;
 use crate::panes::tabs::{TabEffect, TabEvent, TabSeed};
@@ -53,11 +53,6 @@ impl ShellRuntime {
     /// The rows one pane's strip takes from its file area.
     pub(super) fn tab_strip_rows_for(&self, side: PaneSide) -> u16 {
         u16::from(self.tab_strip_visible_for(side))
-    }
-
-    /// The rows the active pane's strip takes from the file area.
-    pub(super) fn tab_strip_rows(&self) -> u16 {
-        self.tab_strip_rows_for(self.active_side())
     }
 
     /// Project one pane's tab set into its mounted strip.
@@ -278,13 +273,130 @@ impl ShellRuntime {
         self.schedule_session_save(app);
     }
 
-    /// Start a read for the entering tab when it was left mid-load.
+    /// Re-arm the entering tab: close a stream left open, restart a read, and
+    /// resume an unsettled search.
+    ///
+    /// A tab switch cancels the pane's shared work but cannot change the
+    /// leaving tab's browser phase, so a tab left mid-`Streaming` or mid-search
+    /// is settled here when it becomes active again.
     pub(super) fn resume_active_tab(&mut self, app: &App) {
-        if !matches!(self.active_pane_mut().tabs.browser().phase(), Phase::Loading { .. }) {
-            return;
+        let phase = self.active_pane_mut().tabs.browser().phase();
+        if matches!(phase, Phase::Loading { .. }) {
+            let location = self.active_pane_mut().tabs.browser().location().clone();
+            let generation = self.active_pane_mut().tabs.browser().listing_generation();
+            self.apply_browser_effect(app, BrowserEffect::Load { location, generation });
+        } else if matches!(phase, Phase::Streaming { .. }) {
+            // The stream's worker was cancelled, so close it with the partial
+            // listing already applied instead of leaving it open forever.
+            let epoch = self.active_pane_mut().listing_epoch;
+            let generation = self.active_pane_mut().tabs.browser().listing_generation();
+            self.apply_listing_batch(app, epoch, generation, Vec::new(), true);
         }
-        let location = self.active_pane_mut().tabs.browser().location().clone();
-        let generation = self.active_pane_mut().tabs.browser().listing_generation();
-        self.apply_browser_effect(app, BrowserEffect::Load { location, generation });
+        let unsettled_search = match self.active_pane_mut().tabs.browser().search() {
+            crate::browser::Search::Open { query, scope } => {
+                let unsettled = matches!(
+                    scope,
+                    crate::browser::SearchScope::Recursive(
+                        crate::browser::SearchPhase::Pending | crate::browser::SearchPhase::Walking { .. },
+                    ) | crate::browser::SearchScope::Filter(
+                        crate::browser::FilterPhase::Pending | crate::browser::FilterPhase::Ranking { .. },
+                    )
+                );
+                (!query.is_empty() && unsettled)
+                    .then(|| (query.to_owned(), matches!(scope, crate::browser::SearchScope::Recursive(_))))
+            }
+            crate::browser::Search::Closed => None,
+        };
+        if let Some((query, recursive)) = unsettled_search {
+            self.apply_browser_event(app, BrowserEvent::ReplaceSearch { query, recursive });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Phase;
+    use crate::fs::listing::{Entry, EntryAccess, EntryKind, ListingError, StatUpdate};
+    use crate::fs::location::Location;
+    use crate::places::PlacesEnvironment;
+    use crate::shell::runtime::ListingBackend;
+    use opentui::testing::TestApp;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Emits one page, then blocks until the test releases it.
+    struct Streaming {
+        started: Mutex<Sender<()>>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl ListingBackend for Streaming {
+        fn scan_stream(
+            &self,
+            _location: &Location,
+            _places: Option<&PlacesEnvironment>,
+            _cancel: &AtomicBool,
+            _stats: bool,
+            emit: &mut dyn FnMut(Vec<Entry>, bool),
+        ) -> Result<(), ListingError> {
+            emit(
+                vec![Entry {
+                    path: std::path::PathBuf::from("/tmp/a"),
+                    name: "a".into(),
+                    kind: EntryKind::File,
+                    access: EntryAccess::Unknown,
+                    size: Some(1),
+                    modified: None,
+                    executable: false,
+                }],
+                false,
+            );
+            if let Ok(started) = self.started.lock() {
+                let _ = started.send(());
+            }
+            if let Ok(release) = self.release.lock() {
+                let _ = release.recv();
+            }
+            emit(Vec::new(), true);
+            Ok(())
+        }
+
+        fn stats(&self, _dir: &Path, _names: &[OsString]) -> Vec<StatUpdate> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn returning_to_a_streaming_tab_closes_its_stream() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let (started, started_rx) = channel();
+        let (release, release_rx) = channel();
+        runtime.borrow_mut().listing_backend =
+            Arc::new(Streaming { started: Mutex::new(started), release: Mutex::new(release_rx) });
+        runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::Refresh);
+        started_rx.recv_timeout(Duration::from_secs(5)).expect("the read starts");
+        app.advance(Duration::ZERO);
+        assert!(
+            matches!(runtime.borrow().active_pane().tabs.browser().phase(), Phase::Streaming { .. }),
+            "the first page leaves the tab streaming"
+        );
+
+        // Opening a tab cancels the stream, and returning sees it still open.
+        runtime.borrow_mut().open_tab(&app);
+        runtime.borrow_mut().select_tab(&app, 0);
+
+        assert!(
+            matches!(runtime.borrow().active_pane().tabs.browser().phase(), Phase::Ready { .. }),
+            "the abandoned stream is closed on return instead of staying open forever"
+        );
+        // Release both held workers so the pools can shut down.
+        let _ = release.send(());
+        let _ = release.send(());
     }
 }

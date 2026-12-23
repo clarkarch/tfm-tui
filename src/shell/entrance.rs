@@ -180,6 +180,22 @@ impl<I> Span<I> {
             }
             last = last.max(item.start_ms);
         }
+        // A reorder keeps every id but changes the order, so the preserved
+        // starts can arrive out of order. Re-normalize against the new spread
+        // and order: sort the starts, rescale them into the spread when a
+        // shrink lowered it, then hand them back in list order. An append has
+        // an already sorted list, so its items never jump.
+        let mut starts: Vec<u32> = items.iter().map(|(item, _)| item.start_ms).collect();
+        starts.sort_unstable();
+        let max = starts.last().copied().unwrap_or(0);
+        if max > spread {
+            for start in &mut starts {
+                *start = start.saturating_mul(spread) / max;
+            }
+        }
+        for ((item, _), start) in items.iter_mut().zip(starts) {
+            item.start_ms = start;
+        }
         self.items = items.into_iter().map(|(item, _)| item).collect();
     }
 
@@ -756,6 +772,49 @@ mod tests {
             .collect();
         assert_eq!(after, vec![100, 0, 0, 0, 0], "new items start no earlier than the last mounted one");
         assert_eq!(&after[..2], &before[..], "the first two never jump");
+    }
+
+    #[test]
+    fn a_reorder_renormalizes_to_a_monotonic_stagger() {
+        let files = AnimationSurface::Files;
+        let mut settings = AnimationSettings::default();
+        settings.set(files, AnimationValue::Enabled(true));
+        settings.set(files, AnimationValue::Stagger(100));
+        settings.set(files, AnimationValue::Ms(100));
+        let mut entrance = Entrance::new();
+        let token = entrance.replace(items(&["a", "b", "c"]), Vec::new(), &settings.spec(files)).expect("runs");
+
+        entrance.sync(items(&["c", "a", "b"]));
+
+        // A later item never starts before an earlier one, so its progress can
+        // never exceed the progress before it.
+        let progresses: Vec<u8> = entrance
+            .frame(token, 50, linear)
+            .expect("a frame")
+            .entering()
+            .iter()
+            .map(|paint| paint.progress())
+            .collect();
+        assert!(progresses.windows(2).all(|pair| pair[0] >= pair[1]), "starts stay ordered: {progresses:?}");
+    }
+
+    #[test]
+    fn a_shrink_pulls_every_start_inside_the_new_spread() {
+        let files = AnimationSurface::Files;
+        let mut settings = AnimationSettings::default();
+        settings.set(files, AnimationValue::Enabled(true));
+        settings.set(files, AnimationValue::Stagger(100));
+        settings.set(files, AnimationValue::Ms(100));
+        let mut entrance = Entrance::new();
+        let token = entrance.replace(items(&["a", "b", "c", "d"]), Vec::new(), &settings.spec(files)).expect("runs");
+
+        entrance.sync(items(&["d"]));
+
+        // One item has spread 0, so its start is pulled to 0 and half the
+        // duration is half progress. A kept start of 50 would report 0.
+        let progress =
+            entrance.frame(token, 50, linear).expect("a frame").entering().first().map(|paint| paint.progress());
+        assert_eq!(progress, Some(50), "the kept start is re-normalized into the new spread");
     }
 
     #[test]

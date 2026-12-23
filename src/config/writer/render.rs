@@ -132,14 +132,108 @@ pub(super) fn render_table(table: &Table) -> Result<String, ConfigSaveError> {
     Ok(add_setting_comments(&rendered))
 }
 
+/// The TOML string context carried from one rendered line to the next.
+///
+/// A multi-line string can hold text that looks like a section header or a
+/// key, so the comment pass must not treat its body as document structure.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StringContext {
+    #[default]
+    None,
+    Basic,
+    Literal,
+    MultiBasic,
+    MultiLiteral,
+}
+
+impl StringContext {
+    fn is_multiline(self) -> bool {
+        matches!(self, Self::MultiBasic | Self::MultiLiteral)
+    }
+
+    /// Advance over one line, honoring escapes in basic strings.
+    fn advance(&mut self, line: &str) {
+        let characters: Vec<char> = line.chars().collect();
+        let at = |index: usize| characters.get(index).copied();
+        let mut index = 0;
+        while let Some(character) = characters.get(index).copied() {
+            match *self {
+                Self::None => {
+                    if character == '#' {
+                        break;
+                    }
+                    if character == '"' && at(index + 1) == Some('"') {
+                        if at(index + 2) == Some('"') {
+                            *self = Self::MultiBasic;
+                            index += 3;
+                        } else {
+                            index += 2;
+                        }
+                    } else if character == '\'' && at(index + 1) == Some('\'') {
+                        if at(index + 2) == Some('\'') {
+                            *self = Self::MultiLiteral;
+                            index += 3;
+                        } else {
+                            index += 2;
+                        }
+                    } else {
+                        *self = match character {
+                            '"' => Self::Basic,
+                            '\'' => Self::Literal,
+                            _ => Self::None,
+                        };
+                        index += 1;
+                    }
+                }
+                Self::Basic => {
+                    index += if character == '\\' {
+                        2
+                    } else {
+                        if character == '"' {
+                            *self = Self::None;
+                        }
+                        1
+                    };
+                }
+                Self::Literal => {
+                    if character == '\'' {
+                        *self = Self::None;
+                    }
+                    index += 1;
+                }
+                Self::MultiBasic => {
+                    if character == '\\' {
+                        index += 2;
+                    } else if character == '"' && at(index + 1) == Some('"') && at(index + 2) == Some('"') {
+                        *self = Self::None;
+                        index += 3;
+                    } else {
+                        index += 1;
+                    }
+                }
+                Self::MultiLiteral => {
+                    if character == '\'' && at(index + 1) == Some('\'') && at(index + 2) == Some('\'') {
+                        *self = Self::None;
+                        index += 3;
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn add_setting_comments(rendered: &str) -> String {
     let mut output = String::with_capacity(rendered.len() + 512);
     let mut section = "";
     let mut commented: Vec<(String, String)> = Vec::new();
+    let mut strings = StringContext::default();
 
     for line in rendered.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
+        let inside_multiline = strings.is_multiline();
+        if !inside_multiline && trimmed.starts_with('[') {
             section = trimmed;
             match section {
                 "[appearance]" => output.push_str("# Palette and interface appearance settings.\n"),
@@ -161,22 +255,23 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
             }
         }
 
-        if (section.starts_with("[animations.")
-            || matches!(
-                section,
-                "[appearance]"
-                    | "[file-view]"
-                    | "[sidebar]"
-                    | "[behavior]"
-                    | "[preview]"
-                    | "[terminal]"
-                    | "[status-bar]"
-                    | "[advanced]"
-                    | "[performance]"
-                    | "[notifications]"
-                    | "[keys]"
-                    | "[context-menu]"
-            ))
+        if !inside_multiline
+            && (section.starts_with("[animations.")
+                || matches!(
+                    section,
+                    "[appearance]"
+                        | "[file-view]"
+                        | "[sidebar]"
+                        | "[behavior]"
+                        | "[preview]"
+                        | "[terminal]"
+                        | "[status-bar]"
+                        | "[advanced]"
+                        | "[performance]"
+                        | "[notifications]"
+                        | "[keys]"
+                        | "[context-menu]"
+                ))
             && let Some((key, _)) = trimmed.split_once('=')
         {
             let key = key.trim().trim_matches('"');
@@ -198,6 +293,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
 
         output.push_str(line);
         output.push('\n');
+        strings.advance(line);
     }
     output
 }

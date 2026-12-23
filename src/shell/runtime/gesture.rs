@@ -426,6 +426,9 @@ impl ShellRuntime {
         if !self.dnd.is_live() {
             return;
         }
+        // A live drag is no longer a click, so a later press must not pair
+        // with the armed one as a double click.
+        self.active_pane_mut().click_state = ClickState::None;
         let app = cx.app();
         self.feed_dnd(app, DndEvent::Move((column, row)));
         if !self.dnd.is_live() {
@@ -458,6 +461,8 @@ impl ShellRuntime {
     /// A left press landed on the empty pane background.
     pub(super) fn background_press(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         let app = cx.app();
+        // A background press is not a continuation of a row click.
+        self.active_pane_mut().click_state = ClickState::None;
         self.cancel_dnd(app);
         self.view.set_band(self.active_side(), None);
         self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));

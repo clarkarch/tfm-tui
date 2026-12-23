@@ -189,6 +189,11 @@ impl Rows {
     #[allow(clippy::fn_params_excessive_bools, reason = "two independent facts from the sync pass")]
     pub(super) fn apply_shape_guard(&mut self, shape_changed: bool, pending_replacement: bool) {
         if shape_changed && !pending_replacement {
+            // A reshape clears the pool and canvas. Settle first so the guard
+            // never unmounts Leaving slots mid-entrance.
+            if self.entrance_running() {
+                self.settle_entrance();
+            }
             self.reshape();
         }
     }
@@ -814,6 +819,22 @@ mod tests {
             rows.settle_entrance();
         }
         assert!(!view.is_transitioning(), "the same input works after settle");
+    }
+
+    #[test]
+    fn a_shape_change_settles_a_running_entrance_first() {
+        let (_app, view) = harness(4, true);
+        let mut rows = view.rows.borrow_mut();
+        rows.set_animation(exiting());
+        rows.drive_entrance_paths(&paths(&["a", "b", "c", "d"]), 1);
+        rows.drive_entrance_paths(&paths(&["e", "f", "g", "h"]), 2);
+        assert!(rows.entrance_running(), "the replacement is exiting");
+        assert!(rows.pool.iter().any(|slot| slot.state.is_leaving()), "old rows leave");
+
+        rows.apply_shape_guard(true, false);
+
+        assert!(!rows.entrance_running(), "the guard settles before reshaping");
+        assert!(rows.pool.iter().all(|slot| !slot.state.is_leaving()), "no leaving slot survives the reshape");
     }
 
     #[test]

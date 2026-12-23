@@ -4,13 +4,17 @@
 //!
 //! - An entry name is the [`RasterKey::disk_hash`] in hex with a `.tfi`
 //!   suffix.
-//! - An entry body is the `TFMI` magic, its layout version, the stored box,
-//!   then exactly the alpha run the key's pixel box implies.
-//! - A short read, a wrong magic or version, an over-box dimension, or a
-//!   length that does not match the key is corrupt and reads as a miss.
+//! - An entry body is the `TFMI` magic, its layout version, the stored box, a
+//!   short key fingerprint, then exactly the alpha run the key's pixel box
+//!   implies.
+//! - A short read, a wrong magic or version, an over-box dimension, a
+//!   fingerprint that does not match the key, or a length that does not match
+//!   the key is corrupt and reads as a miss.
 //! - Every write lands through a temporary file and a rename.
 //! - The budget prune deletes oldest files first and always removes stale
 //!   temporary files.
+//! - A lazy open defers the budget prune to the first write, so opening a tier
+//!   on the event thread never scans it.
 //! - The budget is fixed; the tier does not grow with a settings row.
 
 use super::raster::Coverage;
@@ -26,7 +30,7 @@ pub const ICON_DISK_BUDGET: u64 = 8 * 1024 * 1024;
 pub const ICON_ENTRY_MAX: usize = 1 << 20;
 
 /// The disk layout version, folded into the name and stored in the body.
-const DISK_VERSION: u32 = 1;
+const DISK_VERSION: u32 = 2;
 
 /// The layout marker the key hash starts with.
 pub(super) const ICON_DISK_LAYOUT: &[u8] = &[1, 0, 0, 0];
@@ -34,8 +38,8 @@ pub(super) const ICON_DISK_LAYOUT: &[u8] = &[1, 0, 0, 0];
 /// The on-disk magic.
 const MAGIC: &[u8; 4] = b"TFMI";
 
-/// The fixed header: magic, version, width, height.
-const HEADER: usize = 16;
+/// The fixed header: magic, version, width, height, then a short fingerprint.
+const HEADER: usize = 24;
 
 /// The versioned icon coverage directory.
 #[derive(Debug, Clone)]
@@ -51,6 +55,19 @@ impl IconDiskTier {
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf) -> io::Result<Self> {
         Ok(Self { store: DiskStore::open(root, ICON_DISK_BUDGET, "tfi")? })
+    }
+
+    /// Open or create the directory without pruning it.
+    ///
+    /// The first write runs the budget prune under the store gate, so a cache
+    /// mode change on the event thread never scans the tier. The root is still
+    /// created and opened here, so an unavailable root is still reported.
+    ///
+    /// # Errors
+    ///
+    /// Return the directory failure when it cannot be created.
+    pub fn open_lazy(root: PathBuf) -> io::Result<Self> {
+        Ok(Self { store: DiskStore::open_lazy(root, ICON_DISK_BUDGET, "tfi")? })
     }
 
     /// The directory root.
@@ -118,6 +135,7 @@ impl IconDiskTier {
         rest.write_all(&DISK_VERSION.to_le_bytes())?;
         rest.write_all(&coverage.width().to_le_bytes())?;
         rest.write_all(&coverage.height().to_le_bytes())?;
+        rest.write_all(&fingerprint(key).to_le_bytes())?;
         self.store.write_guarded_parts(key.disk_hash(), &[&header, coverage.alpha()], keep)
     }
 
@@ -145,6 +163,23 @@ impl IconDiskTier {
     }
 }
 
+/// A short second identity stored inside the entry body.
+///
+/// The file name is one 64-bit fold, so a name collision would otherwise serve
+/// another key's coverage. This folds the same fields in a different order with
+/// a domain prefix, so both would have to collide at once.
+fn fingerprint(key: &RasterKey) -> u64 {
+    use crate::cache::disk::HashFold;
+    let mut hash = HashFold::new();
+    hash.feed(b"tfm-icon-fingerprint");
+    hash.feed(key.font_version().as_bytes());
+    hash.feed(key.pixel_box().height().to_le_bytes().as_slice());
+    hash.feed(key.pixel_box().width().to_le_bytes().as_slice());
+    hash.feed(key.renderer_version().to_le_bytes().as_slice());
+    hash.feed(key.recipe().to_string().as_bytes());
+    hash.finish()
+}
+
 fn parse(bytes: &[u8], key: &RasterKey) -> Option<Coverage> {
     if bytes.get(..4)? != MAGIC {
         return None;
@@ -154,6 +189,10 @@ fn parse(bytes: &[u8], key: &RasterKey) -> Option<Coverage> {
     }
     let width = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
     let height = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let stored = u64::from_le_bytes(bytes.get(16..24)?.try_into().ok()?);
+    if stored != fingerprint(key) {
+        return None;
+    }
     let box_pixels = key.pixel_box();
     if width != box_pixels.width() || height != box_pixels.height() {
         return None;
@@ -263,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tampered_fingerprint_is_corrupt() {
+        let root = TempRoot::new("fingerprint");
+        let tier = tier(&root);
+        let key = key("rs", 4, 4);
+        tier.write_coverage(&key, &coverage(4, 4)).expect("the entry writes");
+        let path = tier.path_for(&key);
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        let stored = u64::from_le_bytes(bytes[16..24].try_into().expect("the fingerprint field"));
+        bytes[16..24].copy_from_slice(&stored.wrapping_add(1).to_le_bytes());
+        std::fs::write(&path, &bytes).expect("the tampered entry writes");
+        assert!(tier.read_coverage(&key).is_err(), "a fingerprint mismatch is not a hit");
+    }
+
+    #[test]
     fn an_abandoned_temp_file_is_pruned() {
         let root = TempRoot::new("temp");
         let tier = tier(&root);
@@ -284,8 +337,8 @@ mod tests {
             tier.write_coverage(key, coverage).expect("the entry writes");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // Each body is 16 + 64 bytes; keep only the newest under a tiny budget.
-        let _store = DiskStore::open(root.path.clone(), 80, "tfi").expect("the store opens");
+        // Each body is 24 + 64 bytes; keep only the newest under a tiny budget.
+        let _store = DiskStore::open(root.path.clone(), 100, "tfi").expect("the store opens");
         let remaining = std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count();
         assert_eq!(remaining, 1, "only the newest entry stays");
         let (newest, _) = entries.get(2).expect("the newest entry exists");
@@ -319,6 +372,23 @@ mod tests {
 
         assert_eq!(report.entries, 1);
         assert_eq!(std::fs::read_dir(&root.path).expect("the directory reads").flatten().count(), 0);
+    }
+
+    #[test]
+    fn a_lazy_open_keeps_entries_and_still_writes() {
+        let root = TempRoot::new("lazy");
+        let first = key("rs", 8, 8);
+        {
+            let tier = tier(&root);
+            tier.write_coverage(&first, &coverage(8, 8)).expect("the entry writes");
+        }
+
+        let tier = IconDiskTier::open_lazy(root.path.clone()).expect("the tier opens lazily");
+
+        assert!(tier.read_coverage(&first).expect("the entry reads").is_some(), "a lazy open prunes nothing");
+        let other = key("go", 8, 8);
+        tier.write_coverage(&other, &coverage(8, 8)).expect("the first write runs the deferred prune");
+        assert!(tier.read_coverage(&other).expect("the new entry reads").is_some());
     }
 
     #[test]

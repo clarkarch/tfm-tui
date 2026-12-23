@@ -39,14 +39,17 @@
 //! 1. `Single` exposes no active side and always resolves to the first pane.
 //! 2. `Split` always names one valid active side.
 //! 3. Toggle from `Single` to `Split` seeds the second pane only when presence
-//!    is `NeverShown`, then marks it remembered.
+//!    is `NeverShown`, then marks it remembered. A split constructed directly
+//!    is already remembered.
 //! 4. A request that does not change the variant is a no-op (`None`).
 //! 5. Toggle from `Split` to `Single` requests a swap exactly when the second
 //!    pane is the resolved active one: a pane hidden by a narrow viewport never
 //!    swaps the pane the user is looking at.
 //! 6. When the viewport is too narrow, the resolved active pane is the first
 //!    while the stored active side is kept for when the split returns.
-//! 7. Restore forces the first pane when `split` is false.
+//! 7. `Activate` is a no-op while the split is hidden, for either side: it
+//!    never overwrites the stored side.
+//! 8. Restore forces the first pane when `split` is false.
 
 /// One side of the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -160,9 +163,9 @@ pub enum LayoutEvent {
     },
     /// Adopt a stored layout shape in one step.
     ///
-    /// Not the session restore path: that keeps the saved second-pane record
-    /// with `Remember`, toggles the split, then activates a side. This event is
-    /// for a caller that already holds the shape as a layout fact.
+    /// The session restore path uses this when the split is hidden: `Activate`
+    /// is a no-op there, so the stored active side is recorded directly and a
+    /// later widening returns to it.
     Restore {
         /// Whether the stored layout is a split.
         split: bool,
@@ -189,19 +192,29 @@ pub enum LayoutEffect {
 }
 
 /// The layout plus its memory of the second pane and the viewport fit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaneLayoutState {
     layout: PaneLayout,
     presence: PanePresence,
     wide_enough: bool,
 }
 
+impl Default for PaneLayoutState {
+    fn default() -> Self {
+        Self::new(PaneLayout::Single)
+    }
+}
+
 impl PaneLayoutState {
     /// A split-capable layout at one starting shape. The viewport starts wide
     /// enough; the first resize event corrects it.
+    ///
+    /// A split always starts remembered: the second pane is already part of
+    /// the stored shape, so a later toggle must not reseed it.
     #[must_use]
     pub const fn new(layout: PaneLayout) -> Self {
-        Self { layout, presence: PanePresence::NeverShown, wide_enough: true }
+        let presence = if layout.is_split() { PanePresence::Remembered } else { PanePresence::NeverShown };
+        Self { layout, presence, wide_enough: true }
     }
 
     /// The stored layout.
@@ -288,8 +301,9 @@ impl PaneLayoutState {
         let PaneLayout::Split { active } = self.layout else {
             return LayoutEffect::None;
         };
-        // A hidden second pane cannot take the keyboard.
-        if !self.wide_enough && side == PaneSide::Second {
+        // While the split is hidden the first pane owns the keyboard. Activating
+        // either side must not overwrite the stored side the split returns to.
+        if !self.wide_enough {
             return LayoutEffect::None;
         }
         if side == active {
@@ -427,6 +441,32 @@ mod tests {
         state.transition(LayoutEvent::Viewport { wide_enough: false });
         assert_eq!(state.transition(LayoutEvent::Activate(PaneSide::Second)), LayoutEffect::None);
         assert_eq!(state.stored_active(), PaneSide::First);
+    }
+
+    #[test]
+    fn activating_the_first_pane_while_narrow_keeps_the_stored_second_side() {
+        let mut state = split(PaneSide::Second);
+        assert_eq!(state.transition(LayoutEvent::Viewport { wide_enough: false }), LayoutEffect::FocusRepaired);
+        assert_eq!(state.transition(LayoutEvent::Activate(PaneSide::First)), LayoutEffect::None);
+        assert_eq!(state.stored_active(), PaneSide::Second, "the hidden stored side is untouched");
+
+        assert_eq!(state.transition(LayoutEvent::Viewport { wide_enough: true }), LayoutEffect::Changed);
+        assert_eq!(state.resolved_active(), PaneSide::Second);
+    }
+
+    #[test]
+    fn a_constructed_split_is_already_remembered() {
+        let mut state = split(PaneSide::Second);
+        assert!(state.second_remembered());
+        assert_eq!(state.transition(LayoutEvent::Toggle), LayoutEffect::SwapForSingle, "no reseed on a direct split");
+    }
+
+    #[test]
+    fn default_matches_the_single_constructor() {
+        assert_eq!(PaneLayoutState::default(), PaneLayoutState::new(PaneLayout::Single));
+        let mut state = PaneLayoutState::default();
+        assert_eq!(state.transition(LayoutEvent::Toggle), LayoutEffect::SeedSecond);
+        assert!(state.split_visible(), "the default viewport starts wide enough");
     }
 
     #[test]

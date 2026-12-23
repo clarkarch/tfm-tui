@@ -37,6 +37,9 @@ pub enum DialogKind {
         body: String,
         /// The action verb.
         verb: &'static str,
+        /// The dialog this confirm was stacked over, restored when it is
+        /// cancelled. A confirmed action drops it first.
+        under: Option<Box<Dialog>>,
     },
     /// A destination conflict.
     Conflict {
@@ -188,7 +191,38 @@ impl Dialog {
     /// A confirmation.
     #[must_use]
     pub fn confirm(title: &str, body: &str, verb: &'static str) -> Self {
-        Self { kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned(), verb }, selected: 0 }
+        Self {
+            kind: DialogKind::Confirm { title: title.to_owned(), body: body.to_owned(), verb, under: None },
+            selected: 0,
+        }
+    }
+
+    /// A confirmation stacked over another dialog.
+    ///
+    /// Cancelling it returns to `under` with its draft intact; confirming it
+    /// drops `under` so the action cannot return to a stale editor.
+    #[must_use]
+    pub fn confirm_over(under: Dialog, title: &str, body: &str, verb: &'static str) -> Self {
+        let mut dialog = Self::confirm(title, body, verb);
+        if let DialogKind::Confirm { under: slot, .. } = &mut dialog.kind {
+            *slot = Some(Box::new(under));
+        }
+        dialog
+    }
+
+    /// Take the stacked dialog, so cancelling can restore it.
+    pub fn take_under(&mut self) -> Option<Dialog> {
+        match &mut self.kind {
+            DialogKind::Confirm { under, .. } => under.take().map(|dialog| *dialog),
+            _ => None,
+        }
+    }
+
+    /// Drop the stacked dialog, so a confirmed action cannot return to it.
+    pub fn discard_under(&mut self) {
+        if let DialogKind::Confirm { under, .. } = &mut self.kind {
+            *under = None;
+        }
     }
 
     /// A conflict.

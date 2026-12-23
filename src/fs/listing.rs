@@ -671,7 +671,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
         access,
         size: size_of(&metadata),
         modified: modified.or_else(|| stat::modified_time(&metadata)),
-        executable: false,
+        executable: metadata.st_mode & 0o111 != 0,
     })
 }
 
@@ -721,6 +721,20 @@ mod tests {
 
     fn listed<'a>(entries: &'a [Entry], name: &str) -> &'a Entry {
         entries.iter().find(|entry| entry.name.to_str() == Some(name)).expect("the entry should be listed")
+    }
+
+    #[test]
+    fn a_virtual_entry_reports_the_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let path = tree.path("script");
+        fs::write(&path, b"x").expect("the file should be written");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+
+        let entry = super::virtual_entry(&path, None).expect("the entry builds");
+
+        assert!(entry.executable, "the mode bit is reported");
     }
 
     #[test]

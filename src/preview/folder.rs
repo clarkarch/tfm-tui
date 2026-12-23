@@ -276,7 +276,10 @@ fn project_archive(
     budget: &mut usize,
     mut summary: Option<&mut FolderSummary>,
 ) -> (Vec<FolderEntry>, bool) {
-    let children = index.children(dir);
+    // One past the level cap and the shared budget tells us "there are more"
+    // without materializing the whole directory.
+    let limit = max.min(*budget).saturating_add(1);
+    let children = index.children_take(dir, limit);
     let mut capped = children.len() > max;
     let mut entries = Vec::with_capacity(children.len().min(max));
     for child in children.into_iter().take(max) {

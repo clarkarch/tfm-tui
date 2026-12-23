@@ -64,8 +64,9 @@ pub enum Effect {
     ReportToast(String),
     /// Land these decoded local paths.
     Drop(Vec<PathBuf>),
-    /// Land whatever the runtime staged.
-    Staged,
+    /// Land whatever the runtime staged, into the landing snapshot taken when
+    /// the drop was accepted.
+    Staged(Option<PathBuf>),
     /// Apply one fetch effect.
     Fetch(remote::Effect),
 }
@@ -89,6 +90,9 @@ pub enum Event {
     Landed {
         /// The one-based index of `text/uri-list` in the drop's MIME list.
         mime_index: Option<u32>,
+        /// The landing directory at accept time, so a remote fetch that the
+        /// user navigates away from still lands where the drop was accepted.
+        landing: Option<PathBuf>,
     },
     /// One data chunk carrying its MIME index.
     Data {
@@ -146,11 +150,15 @@ enum State {
         chunks: Vec<Vec<u8>>,
         /// The decoded bytes received so far.
         received: usize,
+        /// The landing directory at accept time.
+        landing: Option<PathBuf>,
     },
     /// The payload named remote files and they are being staged.
     Fetching {
         /// The walk that stages them.
         fetch: remote::Fetch,
+        /// The landing directory at accept time.
+        landing: Option<PathBuf>,
     },
 }
 
@@ -190,7 +198,7 @@ impl Incoming {
         match event {
             Event::Enter { mime_index } => self.hover(mime_index),
             Event::Hover { mime_index } => self.hovered(mime_index),
-            Event::Landed { mime_index } => self.landed(mime_index),
+            Event::Landed { mime_index, landing } => self.landed(mime_index, landing),
             Event::Data { mime_index, remote, more, bytes } => self.received(mime_index, remote, more, bytes),
             Event::Continue { remote, more, bytes } => self.chunk(remote, more, bytes),
             Event::Report { errno, description } => self.reported(&errno, &description),
@@ -230,7 +238,7 @@ impl Incoming {
     }
 
     /// Request the payload for a landing drop.
-    fn landed(&mut self, mime_index: Option<u32>) -> Vec<Effect> {
+    fn landed(&mut self, mime_index: Option<u32>, landing: Option<PathBuf>) -> Vec<Effect> {
         let (negotiated, idle) = match &self.state {
             State::Negotiating { mime_index } => (Some(*mime_index), false),
             State::Idle => (None, true),
@@ -240,7 +248,7 @@ impl Incoming {
             self.state = State::Idle;
             return vec![Effect::Write(protocol::cancel_drop())];
         };
-        self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new(), received: 0 };
+        self.state = State::Receiving { mime_index: index, remote: false, chunks: Vec::new(), received: 0, landing };
         let mut effects = Vec::new();
         if idle {
             effects.push(Effect::Write(protocol::agree_incoming()));
@@ -290,7 +298,7 @@ impl Incoming {
 
     /// The payload is ours: decode it, or hand a remote list to the fetch.
     fn finish(&mut self) -> Vec<Effect> {
-        let State::Receiving { mime_index, remote, chunks, .. } = std::mem::take(&mut self.state) else {
+        let State::Receiving { mime_index, remote, chunks, landing, .. } = std::mem::take(&mut self.state) else {
             return Vec::new();
         };
         let mut payload = Vec::new();
@@ -301,11 +309,11 @@ impl Incoming {
             let mut fetch = remote::Fetch::new(mime_index);
             let uri_list = String::from_utf8_lossy(&payload).lines().map(str::to_owned).collect();
             let effects = fetch.transition(remote::Event::Start { uri_list });
-            self.state = State::Fetching { fetch };
+            self.state = State::Fetching { fetch, landing: landing.clone() };
             // The first fetch answer can already be an ending: an empty URI
             // list finishes and an unsafe one aborts. Both must settle the
             // handshake instead of leaving it stuck in `Fetching`.
-            return self.settle(effects);
+            return self.settle(effects, landing);
         }
         let mut effects = vec![Effect::Write(protocol::finish_incoming())];
         effects.push(Effect::Drop(protocol::decode_uri_list(&payload)));
@@ -357,7 +365,7 @@ impl Incoming {
         if !self.is_fetching() {
             return Vec::new();
         }
-        let State::Fetching { mut fetch } = std::mem::replace(&mut self.state, State::Idle) else {
+        let State::Fetching { mut fetch, .. } = std::mem::replace(&mut self.state, State::Idle) else {
             return Vec::new();
         };
         fetch
@@ -372,11 +380,12 @@ impl Incoming {
 
     /// Forward one fetch event and settle the handshake on its ending.
     fn fetch(&mut self, event: remote::Event) -> Vec<Effect> {
-        let State::Fetching { fetch } = &mut self.state else {
+        let State::Fetching { fetch, landing } = &mut self.state else {
             return Vec::new();
         };
+        let landing = landing.clone();
         let effects = fetch.transition(event);
-        self.settle(effects)
+        self.settle(effects, landing)
     }
 
     /// Pass fetch effects on and land the handshake on an ending.
@@ -384,7 +393,7 @@ impl Incoming {
     /// Exactly one of `Finish` or `Abort` ends the fetch; anything else is data
     /// the runtime applies. Both endings leave the machine `Idle`, so no first
     /// answer can strand the drop in `Fetching`.
-    fn settle(&mut self, effects: Vec<remote::Effect>) -> Vec<Effect> {
+    fn settle(&mut self, effects: Vec<remote::Effect>, landing: Option<PathBuf>) -> Vec<Effect> {
         let mut passed = Vec::new();
         let mut toast = None;
         let mut finished = false;
@@ -399,7 +408,7 @@ impl Incoming {
             self.state = State::Idle;
             let mut all = vec![Effect::Write(protocol::finish_incoming())];
             all.extend(passed);
-            all.push(Effect::Staged);
+            all.push(Effect::Staged(landing));
             all.push(Effect::Finish);
             return all;
         }
@@ -449,7 +458,7 @@ mod tests {
     }
 
     fn landed(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
-        machine.transition(Event::Landed { mime_index: index })
+        machine.transition(Event::Landed { mime_index: index, landing: None })
     }
 
     fn hovered(machine: &mut Incoming, index: Option<u32>) -> Vec<Effect> {
@@ -587,7 +596,7 @@ mod tests {
         let _ = landed(&mut machine, Some(1));
         assert_eq!(
             data(&mut machine, Some(1), true, false, b""),
-            vec![write(FINISH), Effect::Staged, Effect::Finish],
+            vec![write(FINISH), Effect::Staged(None), Effect::Finish],
             "the first fetch answer is already an ending"
         );
         assert!(!machine.is_live());
@@ -657,11 +666,31 @@ mod tests {
                     kind: remote::EntryKind::File,
                     bytes: b"data".to_vec(),
                 }),
-                Effect::Staged,
+                Effect::Staged(None),
                 Effect::Finish,
             ]
         );
         assert!(!machine.is_live());
+    }
+
+    #[test]
+    fn the_landing_snapshot_survives_the_remote_fetch() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = machine.transition(Event::Landed { mime_index: Some(1), landing: Some("/first".into()) });
+        let _ = data(&mut machine, Some(1), true, true, b"file:///far/a");
+        let _ = data(&mut machine, Some(1), true, false, b"");
+        let _ = machine.transition(Event::Fetch(remote::Event::Chunk {
+            keys: keys(1, 1),
+            served: remote::Served::File,
+            more: true,
+            payload: b"data".to_vec(),
+        }));
+        let effects = machine.transition(Event::Fetch(remote::Event::Eof { keys: keys(1, 1) }));
+        assert!(
+            effects.contains(&Effect::Staged(Some("/first".into()))),
+            "the landing is the one taken when the drop was accepted"
+        );
     }
 
     #[test]

@@ -28,19 +28,15 @@
 //! - An Add panel paints its ghost at the hovered slot.
 //! - The page has no Settings search field; typed text filters in place.
 
+// The view is one large paint pass over absolute rows, and its scroll math
+// converts small positive values.
 #![allow(
     clippy::too_many_lines,
     clippy::too_many_arguments,
-    clippy::struct_excessive_bools,
-    clippy::indexing_slicing,
-    clippy::result_unit_err,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::needless_pass_by_value,
-    clippy::cast_lossless,
     clippy::as_conversions,
-    reason = "the view is one large paint pass over absolute rows"
+    reason = "the view is one large paint pass and its scroll math converts small positive values"
 )]
 
 use super::context_settings::{ContextPage, ContextRow, ContextTab, InsertChoice, label_of_choice};
@@ -399,8 +395,8 @@ impl ContextSettingsView {
             }
             let mut extra_parts = None;
             match row {
-                ContextRow::Slot(_) => {
-                    let label = Text::new(app, "Available")
+                ContextRow::Slot(slot) => {
+                    let label = Text::new(app, page.slot_title(*slot, document))
                         .grow(1.0)
                         .truncate(true)
                         .selectable(false)
@@ -825,9 +821,11 @@ fn row_signature(row: &ContextRow, document: &ContextMenuSettings, page: &Contex
     }
 }
 
-/// The painted row index of the Available title, which sits below a gap.
-fn slot_row(page: &ContextPage, document: &ContextMenuSettings, fallback: usize) -> u16 {
-    let index = page.rows(document).iter().position(|row| matches!(row, ContextRow::Slot(_))).unwrap_or(fallback);
+/// The painted row index of one insertion slot. The open Add panel projects
+/// its own slot row, so the panel and its ghost anchor there instead of the
+/// Available title.
+fn slot_row(page: &ContextPage, document: &ContextMenuSettings, slot: usize) -> u16 {
+    let index = page.rows(document).iter().position(|row| *row == ContextRow::Slot(slot)).unwrap_or(slot);
     u16::try_from(index).unwrap_or(u16::MAX)
 }
 
@@ -850,7 +848,7 @@ fn theme_static(root: &View, theme: &Theme) {
 /// The instruction line for the Layout tab.
 #[must_use]
 pub(crate) fn instruction() -> &'static str {
-    "Wheel or ↑/↓ moves · Space adds or removes · ↑/↓ buttons reorder · Shift+↑/↓ moves ::"
+    "Wheel or ↑/↓ moves · Space adds or removes · ↑/↓ buttons reorder · Shift+↑/↓ moves"
 }
 
 #[cfg(test)]
@@ -884,6 +882,38 @@ mod tests {
         let text = app.render().text();
         assert!(text.contains("Layout"), "{text}");
         assert!(text.contains("Extras"), "{text}");
+    }
+
+    #[test]
+    fn the_add_panel_anchors_at_a_middle_insert_slot() {
+        let app = TestApp::new(120, 30);
+        let proxy = app.proxy();
+        let mut view = ContextSettingsView::new(&app, &proxy, &Theme::dark());
+        app.root().add(view.root());
+        view.apply_layout(24, 4, 80, 20);
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let length = document.layout().surface(crate::config::context_menu::MenuSurface::Files).len();
+        page.open_insert(2, length);
+        page.focus_insert(&document, true);
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        view.sync(&app, &page, &document, &resolved, &proxy, true);
+        app.render();
+        // Reorder title, two entries, then the real slot row, then the panel's
+        // one-row gap below it.
+        let slot_row = 3;
+        let expected = view.header_height.saturating_add(slot_row).saturating_add(1);
+        assert_eq!(view.add_top, expected, "the Add panel opens under the real slot");
+        assert!(
+            view.ghost.rect().top < f32::from(expected),
+            "the ghost stays above the panel: {} vs {expected}",
+            view.ghost.rect().top
+        );
     }
 
     #[test]

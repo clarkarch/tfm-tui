@@ -122,6 +122,10 @@ impl ShellRuntime {
             LayoutEffect::SwapForSingle => {
                 self.panes.swap(0, 1);
                 self.view.swap_file_areas();
+                // The focused pane was the second one, so its owners move to
+                // the surviving first slot; the hidden pane's owners are
+                // dropped instead of lingering under the wrong side.
+                self.thumbs.move_pane(PaneSide::Second, PaneSide::First);
                 // The widget instances travelled with the swapped pane state,
                 // so every side-bound closure must follow the new slot index.
                 for side in [PaneSide::First, PaneSide::Second] {
@@ -129,6 +133,7 @@ impl ShellRuntime {
                     pane.grid.rebind_side(side);
                     pane.list.rebind_side(side);
                     pane.tab_strip.rebind_side(side);
+                    pane.top_bar.rebind_side(side);
                     pane.watch.rebind_side(side);
                 }
             }
@@ -144,6 +149,11 @@ impl ShellRuntime {
             } else {
                 self.pane_mut(side).watch.shutdown(app);
             }
+        }
+        if !enabled {
+            // The hidden pane can never paint, so its thumbnail owners only
+            // hold pixels or queued decodes.
+            self.thumbs.clear_pane(PaneSide::Second);
         }
         if enabled {
             // Paint both sides through the normal activation path, then leave
@@ -161,7 +171,7 @@ mod tests {
     use super::super::tests::{TempTree, thumbnail_runtime};
     use crate::fs::location::Location;
     use crate::panes::layout::{LayoutEvent, PaneSide};
-    use crate::shell::state::ShellEffect;
+    use crate::shell::state::{ShellEffect, ShellEvent};
     use opentui::prelude::Widget;
     use opentui::testing::TestApp;
     use std::cell::Cell;
@@ -206,6 +216,193 @@ mod tests {
         app.click(column, row);
 
         assert_eq!(seen.get(), Some(PaneSide::First), "the swapped row reports its new side");
+    }
+
+    #[test]
+    fn closing_the_split_settles_the_surviving_pane_spinner() {
+        use crate::browser::Event as BrowserEvent;
+        use std::sync::Mutex;
+        use std::sync::mpsc::channel;
+
+        struct Held {
+            started: Mutex<std::sync::mpsc::Sender<()>>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+
+        impl super::super::ListingBackend for Held {
+            fn scan_stream(
+                &self,
+                _location: &Location,
+                _places: Option<&crate::places::PlacesEnvironment>,
+                _cancel: &std::sync::atomic::AtomicBool,
+                _stats: bool,
+                _emit: &mut dyn FnMut(Vec<crate::fs::listing::Entry>, bool),
+            ) -> Result<(), crate::fs::listing::ListingError> {
+                if let Ok(started) = self.started.lock() {
+                    let _ = started.send(());
+                }
+                if let Ok(release) = self.release.lock() {
+                    let _ = release.recv();
+                }
+                Ok(())
+            }
+
+            fn stats(
+                &self,
+                _dir: &std::path::Path,
+                _names: &[std::ffi::OsString],
+            ) -> Vec<crate::fs::listing::StatUpdate> {
+                Vec::new()
+            }
+        }
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+
+        // Keep the second pane loading so its spinner stays armed.
+        let (started_tx, started_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        runtime.borrow_mut().listing_backend =
+            std::sync::Arc::new(Held { started: Mutex::new(started_tx), release: Mutex::new(release_rx) });
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.apply_browser_event(&app, BrowserEvent::Refresh);
+        });
+        started_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the held read starts");
+        runtime.borrow_mut().ensure_spinner(&app);
+        let before = runtime.borrow().active_pane().spinner_frame;
+        assert!(runtime.borrow().active_pane().spinner_timer.is_some(), "the spinner is armed");
+
+        // Closing the split on the right swaps that pane into the first slot.
+        // The armed timer must follow it, or its tick lands on the hidden pane
+        // and the visible one stays loading forever.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        app.advance(std::time::Duration::from_millis(200));
+
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::First).spinner_frame,
+            before.wrapping_add(1),
+            "the visible pane ticks"
+        );
+        release_tx.send(()).expect("the held read is released");
+    }
+
+    #[test]
+    fn a_background_press_after_closing_the_split_reports_the_first_side() {
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+        // Closing the split on the right swaps the file-area widgets, so the
+        // press handler mounted in the first slot must report the first side.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+
+        let seen = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::State(ShellEvent::FocusPane(side)) = event {
+                sink.set(Some(*side));
+            }
+        });
+        // The empty-state message is a surface with no handler of its own, so
+        // the press bubbles to the pane root that claims the region.
+        let frame = app.render();
+        let (column, row) = (0..frame.height)
+            .find_map(|y| frame.row(y).find("This folder is empty").map(|x| (x, y)))
+            .expect("the empty-state message is visible");
+        let column = u16::try_from(column).expect("the column fits");
+        let row = u16::try_from(row).expect("the row fits");
+        app.click(column, row);
+
+        assert_eq!(seen.get(), Some(PaneSide::First), "the swapped file area reports its new side");
+    }
+
+    #[test]
+    fn closing_the_split_from_the_right_rebinds_the_top_bar() {
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+
+        // Closing the split while the right pane is active swaps the states,
+        // so the surviving bar must stamp the first side from now on.
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert_eq!(runtime.borrow().pane(PaneSide::First).top_bar.side(), PaneSide::First);
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).top_bar.side(), PaneSide::Second);
+
+        let seen = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::TopBarClick { side, .. } = event {
+                sink.set(Some(*side));
+            }
+        });
+        let _ = app.render();
+        let rect = runtime.borrow().pane(PaneSide::First).top_bar.sort_control_rect();
+        let column = crate::shell::layout::screen_cell(rect.screen_x + f64::from(rect.width) / 2.0);
+        let row = crate::shell::layout::screen_cell(rect.screen_y);
+        app.click(column, row);
+
+        assert_eq!(seen.get(), Some(PaneSide::First), "the surviving bar reports its new side");
+    }
+
+    #[test]
+    fn a_sort_right_click_routes_to_the_pane_that_reports_it() {
+        use crate::shell::runtime::RuntimeEvent;
+        use std::time::Duration;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+
+        app.proxy().send(RuntimeEvent::SortRightClick { side: PaneSide::Second }).expect("the right click sends");
+        app.advance(Duration::ZERO);
+
+        assert_eq!(
+            runtime.borrow().layout.resolved_active(),
+            PaneSide::Second,
+            "a right click opens the popup on the pane that reports it, not the active one"
+        );
+    }
+
+    #[test]
+    fn escape_in_the_second_panes_path_editor_reaches_the_shared_toolbar_gate() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.set_dual_pane(&app, true);
+            runtime.apply_effect(&app, ShellEffect::ActivatePane(PaneSide::Second));
+            // The test key layer captures the first bar's adapter at boot, as
+            // the install does. Sharing it makes the second bar's phase reach
+            // that same closure, which is the production wiring.
+            let shared = runtime.pane(PaneSide::First).top_bar.input_adapter();
+            runtime.pane_mut(PaneSide::Second).top_bar.share_input_adapter(&shared);
+            let _ = runtime.state.transition(ShellEvent::OpenPathEditor { draft: String::new() });
+            runtime.sync_top_bar(&app);
+            let mode = runtime.state.toolbar_mode().cloned();
+            runtime.active_pane().top_bar.focus_toolbar(mode.as_ref());
+            assert!(runtime.active_pane().top_bar.input_adapter().path_editor(), "the second pane owns the editor");
+        }
+
+        app.press("escape");
+
+        assert_eq!(
+            runtime.borrow().state.toolbar_mode(),
+            None,
+            "Escape cancelled the path editor instead of falling through to the menu"
+        );
     }
 
     #[test]

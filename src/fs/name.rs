@@ -99,8 +99,15 @@ pub fn validate(name: &OsStr) -> Result<(), NameError> {
 /// no extension, and the key is lowercase so every lookup and sort agrees.
 #[must_use]
 pub fn extension_key(path: &Path) -> Option<String> {
-    let extension = extension_bytes(path)?;
-    Some(String::from_utf8_lossy(extension).to_ascii_lowercase())
+    extension_bytes(path).map(extension_text)
+}
+
+/// The lowercase text key of raw extension bytes.
+///
+/// An invalid byte sequence becomes `U+FFFD`, exactly like the lossy lookup, so
+/// the comparator and the key always agree.
+fn extension_text(extension: &[u8]) -> String {
+    String::from_utf8_lossy(extension).to_ascii_lowercase()
 }
 
 /// The raw extension of one path, with the same dot rules as [`extension_key`].
@@ -114,10 +121,12 @@ fn extension_bytes(path: &Path) -> Option<&[u8]> {
     (!extension.is_empty()).then_some(extension)
 }
 
-/// Compare two paths by their extension keys without allocating.
+/// Compare two paths by their extension keys.
 ///
 /// This is the ordering form of [`extension_key`]: an extensionless path sorts
-/// first and ASCII case is folded, so a sort and a lookup can never disagree.
+/// first and ASCII case is folded, so a sort and a lookup can never disagree. A
+/// valid extension compares by its raw bytes without allocating; only an
+/// invalid one allocates the same lossy text key the lookup uses.
 #[must_use]
 pub fn compare_extension_keys(left: &Path, right: &Path) -> CmpOrdering {
     match (extension_bytes(left), extension_bytes(right)) {
@@ -125,7 +134,11 @@ pub fn compare_extension_keys(left: &Path, right: &Path) -> CmpOrdering {
         (None, Some(_)) => CmpOrdering::Less,
         (Some(_), None) => CmpOrdering::Greater,
         (Some(left), Some(right)) => {
-            left.iter().map(u8::to_ascii_lowercase).cmp(right.iter().map(u8::to_ascii_lowercase))
+            if std::str::from_utf8(left).is_ok() && std::str::from_utf8(right).is_ok() {
+                left.iter().map(u8::to_ascii_lowercase).cmp(right.iter().map(u8::to_ascii_lowercase))
+            } else {
+                extension_text(left).cmp(&extension_text(right))
+            }
         }
     }
 }
@@ -376,6 +389,23 @@ mod tests {
         );
         assert_eq!(compare_extension_keys(Path::new("a.txt"), Path::new("b")), Ordering::Greater);
         assert_eq!(compare_extension_keys(Path::new(".bashrc"), Path::new("trailing.")), Ordering::Equal);
+    }
+
+    #[test]
+    fn the_comparator_matches_the_key_for_a_non_utf8_extension() {
+        use std::cmp::Ordering;
+        use std::os::unix::ffi::OsStringExt;
+        use std::path::PathBuf;
+
+        let one = PathBuf::from(std::ffi::OsString::from_vec(b"a.\xff".to_vec()));
+        let two = PathBuf::from(std::ffi::OsString::from_vec(b"b.\xfe".to_vec()));
+
+        assert_eq!(extension_key(&one), extension_key(&two), "both invalid bytes share the lossy key");
+        assert_eq!(
+            compare_extension_keys(&one, &two),
+            Ordering::Equal,
+            "the ordering agrees with the lookup instead of comparing raw bytes"
+        );
     }
 
     #[test]

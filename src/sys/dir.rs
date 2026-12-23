@@ -91,6 +91,19 @@ pub fn open_dir(path: &Path) -> Result<OwnedFd, Errno> {
     open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
 }
 
+/// Opens `path` as a directory handle without following a final symlink.
+///
+/// Intermediate components still resolve, so a user's own symlinked layout is
+/// entered, while a link swapped in for the last component is refused.
+///
+/// # Errors
+///
+/// [`Errno::LOOP`] or [`Errno::NOTDIR`] for a symlink, or the error of the
+/// failing `open`.
+pub fn open_dir_nofollow(path: &Path) -> Result<OwnedFd, Errno> {
+    open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW, Mode::empty())
+}
+
 /// Opens `name` below `dirfd` as a directory handle for `*at` calls.
 ///
 /// # Errors
@@ -119,6 +132,11 @@ pub fn open_dir_at_nofollow<Fd: AsFd>(dirfd: &Fd, name: &Path) -> Result<OwnedFd
 ///
 /// `buffer` is reused across calls and grown when the kernel reports that an
 /// entry does not fit. `out` is appended to, so the caller clears it first.
+///
+/// On an error, `out` still holds every entry parsed before the failure: the
+/// kernel's directory offset has already advanced past them, so a caller that
+/// discards them loses entries. A caller may count them and then report the
+/// error, or drop the whole result; it must not treat `out` as complete.
 ///
 /// # Errors
 ///
@@ -294,6 +312,17 @@ impl DirectoryStream {
     }
 }
 
+/// How an existing symlinked component is treated while creating a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirCreatePolicy {
+    /// Refuse a symlinked component, so a planted link cannot redirect a write.
+    /// Extraction and session writes use this.
+    NoFollow,
+    /// Follow a symlink that resolves to a directory. The user's own home
+    /// layout may be symlinked, so trash, cache, and bookmark writes use this.
+    Follow,
+}
+
 /// Creates `path` and every missing parent below `dirfd`.
 ///
 /// An existing component must be a real directory: a component that is a
@@ -306,7 +335,27 @@ impl DirectoryStream {
 /// The error of the failing `mkdirat` or `statat`, and [`Errno::EXIST`] when a
 /// component exists but is not a directory.
 pub fn create_dir_all_at<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno> {
-    let mode = Mode::RWXU | Mode::RWXG | Mode::RWXO;
+    create_dir_all_at_with(dirfd, path, Mode::RWXU | Mode::RWXG | Mode::RWXO, DirCreatePolicy::NoFollow)
+}
+
+/// Creates `path` and every missing parent below `dirfd` with an explicit mode
+/// and symlink policy.
+///
+/// A created component gets `mode` before the umask, which can only remove
+/// bits, so an owner-only `0700` is never wider even for an instant.
+/// `DirCreatePolicy::Follow` resolves an existing symlinked component once and
+/// still requires it to be a directory; every later component stays checked.
+///
+/// # Errors
+///
+/// The error of the failing `mkdirat` or `statat`, and [`Errno::EXIST`] when a
+/// component exists but is not a directory under the chosen policy.
+pub fn create_dir_all_at_with<Fd: AsFd>(
+    dirfd: &Fd,
+    path: &Path,
+    mode: Mode,
+    policy: DirCreatePolicy,
+) -> Result<(), Errno> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
@@ -314,7 +363,13 @@ pub fn create_dir_all_at<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno>
             Ok(()) => {}
             Err(Errno::EXIST) => {
                 let metadata = statat(dirfd, &current, AtFlags::SYMLINK_NOFOLLOW)?;
-                if !is_dir(&metadata) {
+                if is_dir(&metadata) {
+                    continue;
+                }
+                let followed = policy == DirCreatePolicy::Follow
+                    && FileType::from_raw_mode(metadata.st_mode) == FileType::Symlink
+                    && statat(dirfd, &current, AtFlags::empty()).is_ok_and(|target| is_dir(&target));
+                if !followed {
                     return Err(Errno::EXIST);
                 }
             }
@@ -322,6 +377,19 @@ pub fn create_dir_all_at<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno>
         }
     }
     Ok(())
+}
+
+/// Creates `path` below `dirfd`, following an existing symlinked prefix.
+///
+/// The default mode is the process's usual directory mode, and every component
+/// below the first resolved symlink is still checked no-follow.
+///
+/// # Errors
+///
+/// The error of the failing `mkdirat` or `statat`, and [`Errno::EXIST`] when a
+/// component exists but is not a directory.
+pub fn create_dir_all_at_following<Fd: AsFd>(dirfd: &Fd, path: &Path) -> Result<(), Errno> {
+    create_dir_all_at_with(dirfd, path, Mode::RWXU | Mode::RWXG | Mode::RWXO, DirCreatePolicy::Follow)
 }
 
 /// Creates the directory `name` below `dirfd`, failing with [`Errno::EXIST`]
@@ -636,6 +704,66 @@ mod tests {
         let error = create_dir_all_at(&fd, Path::new("link/child")).expect_err("a link is not a directory");
         assert_eq!(error, rustix::io::Errno::EXIST);
         assert!(!outside.join("child").exists(), "nothing is created through the link");
+    }
+
+    #[test]
+    fn create_dir_all_follows_a_symlinked_prefix_only_under_the_follow_policy() {
+        let tree = TempTree::new();
+        let real = tree.join("real");
+        std::fs::create_dir(&real).expect("the real directory");
+        std::os::unix::fs::symlink("real", tree.join("link")).expect("the symlink");
+        let fd = tree.fd();
+
+        assert_eq!(
+            create_dir_all_at(&fd, Path::new("link/child")).expect_err("the strict policy refuses a link"),
+            rustix::io::Errno::EXIST
+        );
+        assert!(!real.join("child").exists());
+
+        super::create_dir_all_at_with(
+            &fd,
+            Path::new("link/child"),
+            rustix::fs::Mode::RWXU,
+            super::DirCreatePolicy::Follow,
+        )
+        .expect("the follow policy resolves the user's own link");
+        assert!(real.join("child").is_dir(), "the tree is created under the link target");
+    }
+
+    #[test]
+    fn create_dir_all_follow_refuses_a_link_to_a_file() {
+        let tree = TempTree::new();
+        std::fs::write(tree.join("file"), b"x").expect("the file should be written");
+        std::os::unix::fs::symlink("file", tree.join("link")).expect("the symlink");
+        let fd = tree.fd();
+
+        let error = super::create_dir_all_at_with(
+            &fd,
+            Path::new("link/child"),
+            rustix::fs::Mode::RWXU,
+            super::DirCreatePolicy::Follow,
+        )
+        .expect_err("a link to a file is not a directory");
+
+        assert_eq!(error, rustix::io::Errno::EXIST);
+    }
+
+    #[test]
+    fn create_dir_all_applies_the_requested_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let fd = tree.fd();
+        super::create_dir_all_at_with(
+            &fd,
+            Path::new("private/leaf"),
+            rustix::fs::Mode::RWXU,
+            super::DirCreatePolicy::NoFollow,
+        )
+        .expect("the tree should be created");
+
+        let mode = std::fs::metadata(tree.join("private/leaf")).expect("the leaf stats").permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "no group or other access even for a permissive umask: {mode:o}");
     }
 
     #[test]

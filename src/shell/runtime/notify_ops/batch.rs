@@ -4,7 +4,7 @@ use crate::notify::{ProgressControl, ProgressUnit, ToastId};
 use crate::ops::{OpControls, OpHandle, OpId, UndoStep};
 use opentui::app::TimerId;
 use opentui::prelude::App;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -196,7 +196,7 @@ pub(in crate::shell::runtime) struct TransferPrep {
     pub(in crate::shell::runtime) entries: Vec<PreparedEntry>,
     pub(in crate::shell::runtime) current: usize,
     pub(in crate::shell::runtime) policy: Option<ConflictPolicy>,
-    pub(in crate::shell::runtime) claimed: Vec<PathBuf>,
+    pub(in crate::shell::runtime) claimed: HashSet<PathBuf>,
     pub(in crate::shell::runtime) tag: BatchTag,
 }
 

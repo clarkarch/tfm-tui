@@ -418,8 +418,11 @@ pub(crate) enum RuntimeEvent {
         /// The terminal height in pixels.
         height: u32,
     },
-    /// A right click on the sort control while menus are enabled.
-    SortRightClick,
+    /// A right click on one pane's sort control while menus are enabled.
+    SortRightClick {
+        /// The pane whose sort control was right-clicked.
+        side: PaneSide,
+    },
     /// A top-bar control was clicked.
     TopBarClick {
         /// The pane whose top bar was clicked.
@@ -482,8 +485,8 @@ pub(crate) enum RuntimeEvent {
     ProtocolDeadline,
     /// A filter rank worker settled.
     FilterRanked {
-        /// The pane that owns the search.
-        side: PaneSide,
+        /// The pane identity that owns the search.
+        pane_generation: u64,
         /// The pane epoch that owns the search.
         epoch: u64,
         /// The stamped search generation.
@@ -495,8 +498,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// One streamed batch of recursive search hits.
     SearchBatch {
-        /// The pane that owns the search.
-        side: PaneSide,
+        /// The pane identity that owns the search.
+        pane_generation: u64,
         /// The pane epoch that owns the search.
         epoch: u64,
         /// The stamped search generation.
@@ -508,8 +511,8 @@ pub(crate) enum RuntimeEvent {
     },
     /// A search worker settled.
     SearchSettled {
-        /// The pane that owns the search.
-        side: PaneSide,
+        /// The pane identity that owns the search.
+        pane_generation: u64,
         /// The pane epoch that owns the search.
         epoch: u64,
         /// The stamped generation.

@@ -5,20 +5,16 @@
 //! enum or re-export in the middle of a file must not hide the rest of it. Four
 //! documented exceptions stay: the non-Linux canonicalize fallback in
 //! `src/sys/path.rs`, the worker spawn in `src/work/mod.rs`, the `File` wrapper
-//! in `src/sys/file.rs`, and the last-resort child reaper in
-//! `src/shell/runtime/navigation.rs`.
+//! in `src/sys/file.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The allowed `std::fs` and `std::thread` uses, each on one file.
-const ALLOWED: [(&str, &str); 4] = [
+const ALLOWED: [(&str, &str); 3] = [
     ("src/sys/path.rs", "std::fs::canonicalize"),
     ("src/work/mod.rs", "std::thread::Builder"),
     ("src/sys/file.rs", "std::fs::File"),
-    // The reaper pool can fail to start, so navigation keeps a plain thread
-    // fallback rather than dropping the child.
-    ("src/shell/runtime/navigation.rs", "std::thread::spawn"),
 ];
 
 fn sources(root: &Path, found: &mut Vec<PathBuf>) {
@@ -335,9 +331,10 @@ fn braces_inside_a_skipped_test_item_do_not_hide_production() {
 }
 
 #[test]
-fn a_thread_spawn_is_a_violation_unless_it_is_the_allowed_reaper() {
+fn a_thread_spawn_is_a_violation_outside_the_worker_pool() {
     assert!(violation("src/fs/listing.rs", "std::thread::spawn(move || {});"));
-    assert!(!violation("src/shell/runtime/navigation.rs", "std::thread::spawn(move || {});"));
+    assert!(violation("src/shell/runtime/navigation/open.rs", "std::thread::spawn(move || {});"));
+    assert!(!violation("src/work/mod.rs", "std::thread::Builder::new();"));
 }
 
 #[test]

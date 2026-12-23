@@ -1,8 +1,8 @@
 //! Entrance and exit paint for the menu container.
 //!
-//! A document replacement enters the panel and its fill scrim, a closing phase
-//! exits them, and a cursor move keeps the document key so it starts nothing.
-//! The inside rows never animate.
+//! The whole menu is one document: opening enters the panel and its fill
+//! scrim, a closing phase exits them, and neither a cursor move nor a page
+//! change starts a transition. The inside rows never animate.
 
 use super::{MenuPaint, MenuView};
 use crate::shell::overlay_entrance::drive;

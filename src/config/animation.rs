@@ -455,13 +455,13 @@ impl AnimationSpec {
         self.exit
     }
 
-    /// The same spec with a different stagger spread.
+    /// The same spec with a different stagger spread, clamped to the range.
     ///
     /// The container is one item, so its adapter runs it with stagger 0 rather
     /// than inheriting the row list's spread.
     #[must_use]
     pub const fn with_stagger(mut self, stagger: u8) -> Self {
-        self.stagger = stagger;
+        self.stagger = if stagger > STAGGER_RANGE.1 { STAGGER_RANGE.1 } else { stagger };
         self
     }
 
@@ -696,6 +696,14 @@ mod tests {
         assert_eq!(spec.stagger(), 100);
         assert_eq!(spec.slide(), u16::MAX);
         assert_eq!(spec.ms(), u16::MAX);
+    }
+
+    #[test]
+    fn with_stagger_keeps_the_documented_clamp() {
+        let spec = AnimationSpec::for_surface(AnimationSurface::Menu);
+        assert_eq!(spec.with_stagger(250).stagger(), 100);
+        assert_eq!(spec.with_stagger(0).stagger(), 0);
+        assert_eq!(spec.with_stagger(40).stagger(), 40);
     }
 
     #[test]

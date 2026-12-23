@@ -203,6 +203,17 @@ impl Rows {
         }
     }
 
+    /// Record the live document counts, unless a frozen replacement is
+    /// pending. The release sync then still sees the change and runs the
+    /// replaced effect instead of finding the counts already updated.
+    pub(super) fn apply_counts(&mut self, entry_count: u32, total_rows: u32, pending: bool) {
+        if pending {
+            return;
+        }
+        self.entry_count = entry_count;
+        self.total_rows = total_rows;
+    }
+
     /// Resize the pool to the current bound.
     ///
     /// Growing appends new roots to the canvas. Shrinking unmounts the surplus,

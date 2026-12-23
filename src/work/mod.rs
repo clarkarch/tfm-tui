@@ -12,6 +12,7 @@
 //! - `clear` drops queued jobs but keeps the workers alive.
 //! - `wait_idle` blocks until no job is queued or in flight.
 //! - `shutdown` stops the queue, wakes all workers, and joins them.
+//! - `detach` stops the queue and wakes all workers without joining them.
 //!
 //! ## Invariants
 //!
@@ -34,6 +35,8 @@
 //!   sequence number is a relaxed atomic.
 //! - The pool knows nothing about the job type; the processor closure owns the
 //!   domain work and any sink it needs.
+//! - A detached pool drops its queued jobs; each worker still finishes the job
+//!   it holds and then exits. Detaching never waits for that job.
 
 pub mod cpu;
 pub mod gate;
@@ -316,6 +319,23 @@ impl<J: Send + 'static> WorkPool<J> {
         }
     }
 
+    /// Stop the queue and wake every worker, without joining them.
+    ///
+    /// Use this when a worker may be blocked in work that cannot be cancelled,
+    /// such as waiting out a long-lived child process, and the caller must not
+    /// hold the process exit. Queued jobs are dropped, and each worker exits
+    /// after the job it already holds returns. The dropped handles detach the
+    /// threads, so no later drop of this pool can join them either.
+    pub fn detach(&mut self) {
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.phase = Phase::Stopped;
+            queue.jobs.clear();
+        }
+        self.shared.wake.notify_all();
+        // Dropping a JoinHandle detaches its thread instead of joining it.
+        self.handles.clear();
+    }
+
     /// Stop the queue, wake every worker, and join them.
     pub fn shutdown(&mut self) {
         if let Ok(mut queue) = self.shared.queue.lock() {
@@ -491,6 +511,28 @@ mod tests {
         assert_eq!(pool.phase(), PhaseView::Stopped);
         pool.enqueue(2, Priority::Backlog, Duration::ZERO);
         assert_eq!(pool.queued(), 0, "a stopped pool refuses work");
+    }
+
+    #[test]
+    fn detach_leaves_a_blocked_worker_without_joining_it() {
+        let (started, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |_: u64| {
+            let _ = started.send(());
+            if let Ok(release_rx) = release_rx.lock() {
+                let _ = release_rx.recv();
+            }
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the worker starts the job");
+
+        let started = Instant::now();
+        pool.detach();
+        assert!(started.elapsed() < Duration::from_secs(1), "detach never waits for the blocked job");
+        assert_eq!(pool.phase(), PhaseView::Stopped);
+        release.send(()).expect("release the worker");
     }
 
     #[test]

@@ -3,9 +3,20 @@
 use super::super::ShellRuntime;
 use crate::browser::Event as BrowserEvent;
 use crate::fs::search::{SearchHit, SearchOutcome};
+use crate::panes::layout::PaneSide;
 use opentui::prelude::Cx;
 
-/// Whether an event stamped for one pane epoch still owns the pane.
+/// The slot that currently holds the pane one worker event was stamped for.
+///
+/// The pane identity travels with its contents across a `SwapForSingle`, so
+/// resolving it at dispatch delivers a late batch or settle to the pane that
+/// owns the walk instead of the slot it was spawned from.
+pub(super) fn owning_side(runtime: &ShellRuntime, pane_generation: u64) -> Option<PaneSide> {
+    [PaneSide::First, PaneSide::Second].into_iter().find(|side| runtime.pane(*side).pane_generation == pane_generation)
+}
+
+/// Whether an event stamped for one pane epoch still owns the pane it was
+/// routed to.
 ///
 /// A tab switch bumps the epoch, so a walk that started in the leaving tab
 /// can never settle into the entering one even when both browsers happen to
@@ -55,7 +66,10 @@ pub(crate) fn batch(
     hits: Vec<SearchHit>,
     visited: usize,
 ) {
-    runtime.search_batch(cx.app(), epoch, generation, hits, visited);
+    if stale(runtime, epoch) {
+        return;
+    }
+    runtime.search_batch(cx.app(), generation, hits, visited);
 }
 
 pub(crate) fn settled(

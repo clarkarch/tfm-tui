@@ -10,6 +10,10 @@ use crate::notify::text::items;
 use crate::theme::ThemeSettings;
 use opentui::prelude::App;
 
+/// Exhaustiveness arm only: the `Cx` sink handles a reset before routing here.
+///
+/// A direct caller that reaches this function with a reset gets nothing done,
+/// which is why the sink must keep that arm.
 pub(crate) fn reset(_runtime: &mut ShellRuntime, _app: &App, _changes: Vec<ConfigChange>) {}
 
 pub(crate) fn config_changed(runtime: &mut ShellRuntime, app: &App, change: &ConfigChange) {
@@ -29,6 +33,8 @@ pub(in crate::shell::runtime) const fn is_runtime_only(change: &ConfigChange) ->
     matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_))
 }
 
+/// Exhaustiveness arm only: the `Cx` sink handles a live setting before
+/// routing here. A direct caller that reaches this function changes nothing.
 pub(crate) fn setting_changed(
     _runtime: &mut ShellRuntime,
     _app: &App,

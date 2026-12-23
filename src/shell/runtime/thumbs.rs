@@ -26,6 +26,8 @@
 //!   owner instead of re-planning it through a placeholder.
 //! - Navigation, a listing replacement, and turning thumbnails off clear every
 //!   owner.
+//! - A pane swap re-keys the focused pane's settled owners onto the surviving
+//!   side and drops the hidden pane's owners.
 //! - The worker re-enqueues a cooling request with its measured delay.
 //!
 //! ## Invariants
@@ -41,13 +43,18 @@
 //! - A failure is keyed and is not retried until its key changes. A stat
 //!   failure has no key, so only the mounted owner blocks its retry.
 //! - A settled owner with no cached pixels re-plans with a new token.
-//! - A first decision mounts any cached pixels, memory before disk, while its
-//!   request still revalidates the key.
+//! - A first decision mounts in-memory cached pixels while its request still
+//!   revalidates the key; the disk tier is read only on the thumbnail worker.
+//! - A render pass never touches the disk tier.
 //! - The wide slot, or a preview, exists from the first paint of every
 //!   eligible row.
 //! - A cancelled request settles nothing.
 //! - The cache and the pool are the only shared state, each behind a mutex
 //!   held for one short lookup or insert.
+
+mod settle;
+
+pub(super) use settle::ThumbnailSettle;
 
 use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::ViewMode;
@@ -56,7 +63,7 @@ use crate::config::ThumbnailFit;
 use crate::fs::listing::Entry;
 use crate::panes::layout::PaneSide;
 use crate::thumbs::cache::{DISK_BUDGET, DiskTier, ThumbnailCache};
-use crate::thumbs::pool::{self, ThumbJob, ThumbnailOutcome, ThumbnailPriority, ThumbnailRequest, ThumbnailResult};
+use crate::thumbs::pool::{self, ThumbJob, ThumbnailPriority, ThumbnailRequest, ThumbnailResult};
 use crate::thumbs::{
     CacheMode, Cancel, Live, SlotToken, ThumbnailBox, ThumbnailKey, ThumbnailPixels, ThumbnailPlan, ThumbnailPolicy,
     ThumbnailSlot, shape_eligible,
@@ -176,45 +183,37 @@ pub(crate) enum ThumbnailDecision {
     Icon,
 }
 
-/// What one accepted settle tells the adapter to do.
-pub(super) enum ThumbnailSettle {
-    /// Mount into the matching slot.
-    Ready {
-        /// The pane that owns the slot.
-        side: PaneSide,
-        /// The view that owns the slot.
-        view: ViewMode,
-        /// The slot index.
-        index: u32,
-        /// The final cache key.
-        key: ThumbnailKey,
-        /// The slot's key intent.
-        plan: ThumbnailPlan,
-        /// The pixels.
-        pixels: Arc<ThumbnailPixels>,
-        /// The generation.
-        generation: u64,
-    },
-    /// Repaint the icon in the matching slot.
-    Failed {
-        /// The pane that owns the slot.
-        side: PaneSide,
-        /// The view that owns the slot.
-        view: ViewMode,
-        /// The slot index.
-        index: u32,
-    },
-    /// Mount pixels into the preview pane.
-    Preview {
-        /// The final cache key.
-        key: ThumbnailKey,
-        /// The pixels.
-        pixels: Arc<ThumbnailPixels>,
-        /// The generation.
-        generation: u64,
-    },
-    /// The preview decode failed, so its icon stays.
-    PreviewFailed,
+/// The live thumbnail pool, or the stopped phase after shutdown.
+///
+/// Dropping the last strong handle runs the pool's own `Drop`, which stops the
+/// queue and joins every worker. `Arc::get_mut` cannot do that while the
+/// processor holds a `Weak`, so the phase decides instead.
+enum Pool {
+    /// Workers are alive and accept jobs.
+    Running(Arc<WorkPool<ThumbJob>>),
+    /// Workers are stopped and no job is accepted.
+    Stopped,
+}
+
+impl Pool {
+    fn running(&self) -> Option<&Arc<WorkPool<ThumbJob>>> {
+        match self {
+            Self::Running(pool) => Some(pool),
+            Self::Stopped => None,
+        }
+    }
+
+    fn clear(&self) {
+        if let Self::Running(pool) = self {
+            pool.clear();
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Self::Running(pool) = std::mem::replace(self, Self::Stopped) {
+            drop(pool);
+        }
+    }
 }
 
 /// The live thumbnail owners and shared decode machinery.
@@ -235,7 +234,7 @@ pub(crate) struct ThumbnailState {
     cache: Arc<Mutex<ThumbnailCache>>,
     cpu: Arc<CpuPool>,
     gate: Arc<Gate>,
-    pool: Arc<WorkPool<ThumbJob>>,
+    pool: Pool,
     #[cfg(test)]
     ffmpeg_path: Option<PathBuf>,
     #[cfg(test)]
@@ -332,7 +331,7 @@ impl ThumbnailState {
             cache,
             cpu,
             gate,
-            pool,
+            pool: Pool::Running(pool),
             #[cfg(test)]
             ffmpeg_path: ffmpeg.map(Path::to_path_buf),
             #[cfg(test)]
@@ -383,6 +382,15 @@ impl ThumbnailState {
         self.owners.values().filter(|owner| matches!(owner, Owner::Pending { .. })).count()
     }
 
+    /// One pane's file-view owner count, for tests.
+    #[cfg(test)]
+    pub(super) fn pane_owner_count(&self, side: PaneSide) -> usize {
+        self.owners
+            .keys()
+            .filter(|slot| matches!(slot, ThumbnailSlot::File { side: owner, .. } if *owner == side))
+            .count()
+    }
+
     /// The number of enqueued requests, for tests.
     #[cfg(test)]
     pub(super) fn enqueued(&self) -> u64 {
@@ -399,9 +407,12 @@ impl ThumbnailState {
         self.cell = (width.max(1), height.max(1));
     }
 
-    /// Replace the live policy. Turning thumbnails off clears the owners.
+    /// Replace the live policy. Turning thumbnails off clears the owners, and a
+    /// changed file cap clears the owners and failure sentinels so a file the
+    /// old cap rejected is retried.
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent policy flags")]
     pub(super) fn apply_policy(&mut self, enabled: bool, uses_glyphs: bool, text_only: bool, cap_mib: u16) {
+        let cap_changed = cap_mib != self.cap_mib;
         self.uses_glyphs = uses_glyphs;
         self.text_only = text_only;
         self.cap_mib = cap_mib;
@@ -410,6 +421,13 @@ impl ThumbnailState {
         if self.active && !active {
             self.clear_slots();
             self.pool.clear();
+        }
+        if cap_changed {
+            self.clear_slots();
+            self.pool.clear();
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.clear_failures();
+            }
         }
         self.enabled = enabled;
         self.active = active;
@@ -450,6 +468,34 @@ impl ThumbnailState {
         });
     }
 
+    /// Re-key one pane's file-view owners onto another side after a swap.
+    ///
+    /// The target's old owners are dropped: after closing the split only the
+    /// moved (focused) pane can paint, so keeping the hidden pane's slots would
+    /// leave stale owners under the visible side.
+    pub(super) fn move_pane(&mut self, from: PaneSide, to: PaneSide) {
+        if from == to {
+            return;
+        }
+        let owners = std::mem::take(&mut self.owners);
+        self.owners = owners
+            .into_iter()
+            .filter_map(|(slot, owner)| match slot {
+                ThumbnailSlot::File { side, view, index } if side == from => {
+                    // A pending request still carries the old slot on its
+                    // result, so it could never settle under the new key. Drop
+                    // it (which cancels it) and let the next decide re-request.
+                    if let Owner::Pending(_) = &owner {
+                        return None;
+                    }
+                    Some((ThumbnailSlot::file(to, view, index), owner))
+                }
+                ThumbnailSlot::File { side, .. } if side == to => None,
+                other => Some((other, owner)),
+            })
+            .collect();
+    }
+
     /// Drop the owners outside one pane view's mounted window.
     ///
     /// The window is the only set of rows that can paint, so an owner for a
@@ -476,18 +522,26 @@ impl ThumbnailState {
     pub(super) fn clear_cache(&mut self) -> io::Result<ClearReport> {
         self.clear_slots();
         self.pool.clear();
-        let mut cache = match self.cache.lock() {
-            Ok(cache) => cache,
-            Err(poisoned) => poisoned.into_inner(),
+        // Hold the cache lock only for the in-memory clear and the token
+        // cancel. The disk scan runs after it is released, so workers that
+        // only need the in-memory cache are not blocked behind a directory
+        // walk.
+        let disk = {
+            let mut cache = match self.cache.lock() {
+                Ok(cache) => cache,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cache.clear_memory()
         };
-        cache.clear()
+        match disk {
+            Some(disk) => disk.clear(),
+            None => Ok(ClearReport::default()),
+        }
     }
 
     /// Stop the workers and join them.
     pub(super) fn shutdown(&mut self) {
-        if let Some(pool) = Arc::get_mut(&mut self.pool) {
-            pool.shutdown();
-        }
+        self.pool.stop();
     }
 
     fn policy(&self) -> ThumbnailPolicy {
@@ -642,11 +696,10 @@ impl ThumbnailState {
 
     /// Cached pixels this slot can paint before its request settles.
     ///
-    /// A keyed plan reads its exact entry from memory, then from the disk tier
-    /// in `Disk` mode. That one capped read is synchronous so a revisit paints
-    /// in the same frame instead of popping in per worker result, as the
-    /// previous implementation did. A shape plan has no key yet, so it only
-    /// uses the hot index. The request is enqueued either way and revalidates.
+    /// Only the in-memory tier is read here: a render pass never touches the
+    /// disk. A keyed plan reads its exact entry from memory, and a shape plan
+    /// uses the hot index. The request is enqueued either way and revalidates,
+    /// so a disk hit paints when its worker settles instead of blocking paint.
     fn cached_preview(
         &mut self,
         plan: &ThumbnailPlan,
@@ -657,21 +710,11 @@ impl ThumbnailState {
         let ThumbnailPlan::Listed(key) = plan else {
             return self.hot_preview(entry, kind, box_pixels);
         };
-        let (hit, disk) = {
-            let mut cache = self.cache.lock().ok()?;
-            if cache.mode() == CacheMode::Off || cache.is_failed(key) {
-                return None;
-            }
-            (cache.get(key), cache.disk().cloned())
-        };
-        if let Some(pixels) = hit {
-            return Some((key.clone(), pixels));
+        let mut cache = self.cache.lock().ok()?;
+        if cache.mode() == CacheMode::Off || cache.is_failed(key) {
+            return None;
         }
-        let pixels = Arc::new(disk?.read(key).ok().flatten()?);
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(key.clone(), Arc::clone(&pixels));
-        }
-        Some((key.clone(), pixels))
+        cache.get(key).map(|pixels| (key.clone(), pixels))
     }
 
     /// Cached pixels that a shape plan can show until the request revalidates
@@ -716,61 +759,12 @@ impl ThumbnailState {
             cap_bytes: self.cap_bytes,
             live,
         };
-        #[cfg(test)]
-        {
-            self.enqueued = self.enqueued.saturating_add(1);
-        }
-        pool::enqueue(&self.pool, request);
-    }
-
-    /// Accept one worker result while its owner still matches.
-    pub(super) fn settle(&mut self, result: &ThumbnailResult) -> Option<ThumbnailSettle> {
-        let slot = result.slot;
-        let target = match self.owners.get(&slot) {
-            Some(Owner::Pending(pending))
-                if pending.token == result.token
-                    && !pending.cancel.is_cancelled()
-                    && pending.target.path == result.path
-                    && pending.target.box_pixels == result.box_pixels
-                    && pending.target.kind == result.kind
-                    && pending.target.plan == result.plan =>
+        if let Some(pool) = self.pool.running() {
+            #[cfg(test)]
             {
-                pending.target.clone()
+                self.enqueued = self.enqueued.saturating_add(1);
             }
-            _ => return None,
-        };
-        let generation = target.generation;
-        match (&slot, &result.outcome) {
-            (ThumbnailSlot::File { side, view, index }, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
-                // A cache that is off holds no pixels beyond the paint, so the
-                // owner keeps none and the next decide re-requests them.
-                let held = (self.cache_mode != CacheMode::Off).then(|| Arc::clone(pixels));
-                self.owners
-                    .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
-                Some(ThumbnailSettle::Ready {
-                    side: *side,
-                    view: *view,
-                    index: *index,
-                    key: final_key.clone(),
-                    plan: target.plan,
-                    pixels: Arc::clone(pixels),
-                    generation,
-                })
-            }
-            (ThumbnailSlot::File { side, view, index }, ThumbnailOutcome::Failed { sentinel }) => {
-                self.owners.insert(slot, Owner::Failed(Failed { target, sentinel: sentinel.clone() }));
-                Some(ThumbnailSettle::Failed { side: *side, view: *view, index: *index })
-            }
-            (ThumbnailSlot::Preview, ThumbnailOutcome::Ready { key: final_key, pixels }) => {
-                let held = (self.cache_mode != CacheMode::Off).then(|| Arc::clone(pixels));
-                self.owners
-                    .insert(slot, Owner::Ready(Ready { target: target.clone(), key: final_key.clone(), pixels: held }));
-                Some(ThumbnailSettle::Preview { key: final_key.clone(), pixels: Arc::clone(pixels), generation })
-            }
-            (ThumbnailSlot::Preview, ThumbnailOutcome::Failed { sentinel }) => {
-                self.owners.insert(slot, Owner::Failed(Failed { target, sentinel: sentinel.clone() }));
-                Some(ThumbnailSettle::PreviewFailed)
-            }
+            pool::enqueue(pool, request);
         }
     }
 
@@ -815,7 +809,14 @@ impl ThumbnailState {
     pub(super) fn replace_test_gate(&mut self, gate: Arc<Gate>) {
         let sink = Arc::clone(&self.sink);
         self.gate = gate;
-        self.pool = pool::new(worker_count(), &self.cache, self.ffmpeg_path.clone(), &self.cpu, &self.gate, &sink);
+        self.pool = Pool::Running(pool::new(
+            worker_count(),
+            &self.cache,
+            self.ffmpeg_path.clone(),
+            &self.cpu,
+            &self.gate,
+            &sink,
+        ));
     }
 
     #[cfg(test)]
@@ -1267,6 +1268,22 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_stops_the_pool_and_refuses_new_work() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(state.enqueued(), 1);
+
+        state.shutdown();
+
+        assert!(matches!(&state.pool, super::Pool::Stopped), "the pool phase is stopped");
+        state.clear_slots();
+        let _ = state.decide(PaneSide::First, ViewMode::Grid, 1, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        assert_eq!(state.enqueued(), 1, "a stopped pool refuses the request");
+    }
+
+    #[test]
     fn a_cancelled_request_settles_nothing_and_leaves_the_cache_empty() {
         let app = TestApp::new(20, 5);
         let mut state = state(&app);
@@ -1375,6 +1392,35 @@ mod tests {
         };
         assert_eq!(key, cached);
         assert_eq!(state.pending_count(), 1, "the preview still revalidates through the pool");
+    }
+
+    #[test]
+    fn a_memory_cache_never_previews_from_the_disk_tier() {
+        let root = std::env::temp_dir().join(format!("tfm-thumb-memory-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache_root = root.join("cache");
+        let app = TestApp::new(20, 5);
+        let mut state = ThumbnailState::for_test(&app.proxy(), None, Some(cache_root));
+        let entry = make_entry("a.png");
+        let disk_key = key(&entry);
+        let pixels = Arc::new(ThumbnailPixels::from_rgba(2, 2, [7, 8, 9, 255].repeat(4)).expect("valid pixels"));
+        state
+            .cache
+            .lock()
+            .expect("the cache locks")
+            .disk()
+            .expect("the tier exists")
+            .write(&disk_key, &pixels)
+            .expect("the disk entry writes");
+        state.set_cache_mode(CacheMode::Memory);
+
+        let decision = state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+
+        assert!(
+            matches!(decision, ThumbnailDecision::Pending { preview: None, .. }),
+            "Memory mode never reads the disk tier"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn cache_entries(path: &std::path::Path) -> usize {
@@ -1497,10 +1543,10 @@ mod tests {
             1,
             ThumbnailPriority::Window,
         );
-        let ThumbnailDecision::Pending { preview: Some((preview, _)), .. } = decision else {
-            panic!("the disk entry previews before the worker runs");
-        };
-        assert_eq!(preview, restored_key, "the restart paints the entry the disk holds");
+        assert!(
+            matches!(decision, ThumbnailDecision::Pending { preview: None, .. }),
+            "the disk tier is never read in a render pass"
+        );
         assert!(wait_ready(&app2, &second), "a restart must reuse the disk entry");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1518,6 +1564,44 @@ mod tests {
         assert!(!state.active());
         state.apply_policy(true, false, false, 25);
         assert!(state.active());
+    }
+
+    #[test]
+    fn raising_the_file_cap_retries_a_sentinel_failure() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        let _ = state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = pending_token(&state, ViewMode::Grid, 0);
+        let sentinel = key(&entry);
+        let failed = result(
+            &state,
+            token,
+            &entry,
+            ThumbnailPlan::Listed(sentinel.clone()),
+            ThumbnailOutcome::Failed { sentinel: Some(sentinel.clone()) },
+        );
+        assert!(state.settle(&failed).is_some());
+        state.cache.lock().expect("the cache locks").mark_failed(sentinel.clone());
+        assert!(state.cache.lock().expect("the cache locks").is_failed(&sentinel));
+        assert!(matches!(
+            state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+            ThumbnailDecision::Icon
+        ));
+
+        state.apply_policy(true, false, false, 50);
+
+        assert!(
+            !state.cache.lock().expect("the cache locks").is_failed(&sentinel),
+            "the changed cap clears the sentinel"
+        );
+        assert!(
+            matches!(
+                state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window),
+                ThumbnailDecision::Pending { .. }
+            ),
+            "a higher cap retries the file the old cap rejected"
+        );
     }
 
     #[test]
@@ -1644,5 +1728,50 @@ mod tests {
         state.clear_pane(PaneSide::First);
         assert!(!state.owners.contains_key(&first));
         assert!(state.owners.contains_key(&second), "clearing one pane leaves the other");
+    }
+
+    #[test]
+    fn moving_a_pane_rekeys_its_ready_owners_and_drops_the_target() {
+        let app = TestApp::new(20, 5);
+        let mut state = state(&app);
+        let entry = make_entry("a.png");
+        // Settle the second pane's slot to a ready owner.
+        let _ = state.decide(PaneSide::Second, ViewMode::Grid, 1, &entry, (4, 2), 1, ThumbnailPriority::Window);
+        let token = state
+            .owners
+            .iter()
+            .find_map(|(slot, owner)| match (slot, owner) {
+                (ThumbnailSlot::File { side: PaneSide::Second, .. }, super::Owner::Pending(pending)) => {
+                    Some(pending.token)
+                }
+                _ => None,
+            })
+            .expect("the second slot is pending");
+        let settled = result(&state, token, &entry, ThumbnailPlan::Listed(key(&entry)), ready(&entry));
+        assert!(state.settle(&settled).is_some());
+        // A pending owner on the target side must be dropped, not rekeyed: its
+        // in-flight result still names the old slot.
+        let _ = state.decide(PaneSide::First, ViewMode::Grid, 0, &entry, (4, 2), 1, ThumbnailPriority::Window);
+
+        state.move_pane(PaneSide::Second, PaneSide::First);
+
+        assert!(
+            matches!(
+                state.owners.get(&ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 1)),
+                Some(super::Owner::Ready(_))
+            ),
+            "the moved pane's ready owner is rekeyed onto the surviving side"
+        );
+        assert!(
+            !state.owners.contains_key(&ThumbnailSlot::file(PaneSide::First, ViewMode::Grid, 0)),
+            "the hidden pane's pending owner is dropped"
+        );
+        assert!(
+            !state
+                .owners
+                .keys()
+                .any(|slot| matches!(slot, ThumbnailSlot::File { side, .. } if *side == PaneSide::Second)),
+            "no owner stays keyed to the hidden side"
+        );
     }
 }

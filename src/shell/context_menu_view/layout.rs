@@ -27,6 +27,43 @@ pub(super) fn panel_chrome(menu: &ContextMenu, settings: &ContextMenuSettings, u
     border + 2 + header
 }
 
+/// The rows painted above the first menu row: the top border, the panel's top
+/// padding, and the title block when it shows.
+fn content_offset(menu: &ContextMenu, settings: &ContextMenuSettings, ui_style: UiStyle) -> u16 {
+    let border = u16::from(ui_style == UiStyle::Outline);
+    let header: u16 = if settings.show_header() && !menu.title().is_empty() { 2 } else { 0 };
+    border + 1 + header
+}
+
+/// The painted window of main-panel rows: the content offset, the first
+/// visible row, and how many rows fit.
+pub(super) fn content_window(
+    menu: &ContextMenu,
+    settings: &ContextMenuSettings,
+    ui_style: UiStyle,
+    panel_height: u16,
+) -> (u16, usize, usize) {
+    let visible = usize::from(panel_height.saturating_sub(panel_chrome(menu, settings, ui_style)));
+    let start = crate::shell::choice::window_start(menu.selected(), menu.rows().len(), visible);
+    (content_offset(menu, settings, ui_style), start, visible)
+}
+
+/// The painted row of one full row index inside the window, clamped to it.
+pub(super) fn painted_row(index: usize, start: usize, visible: usize) -> u16 {
+    u16::try_from(index.saturating_sub(start).min(visible.saturating_sub(1))).unwrap_or(0)
+}
+
+/// The rows a nested flyout can show inside a clamped height: bottom padding
+/// plus an outline border take the rest.
+pub(super) fn flyout_window(selected: Option<usize>, rows: usize, height: u16, ui_style: UiStyle) -> (usize, usize) {
+    let chrome: u16 = match ui_style {
+        UiStyle::Solid => 1,
+        UiStyle::Outline => 3,
+    };
+    let visible = usize::from(height.saturating_sub(chrome));
+    (crate::shell::choice::window_start(selected, rows, visible), visible)
+}
+
 /// Whether a cell sits on the main panel or its submenu.
 #[must_use]
 pub(crate) fn menu_contains(
@@ -37,18 +74,20 @@ pub(crate) fn menu_contains(
     column: u16,
     row: u16,
 ) -> bool {
-    let (panel_left, panel_top, width, height) = panel_bounds(menu, settings, ui_style, viewport);
-    if inside(panel_left, panel_top, width, height, column, row) {
+    let (panel_left, panel_top, width, panel_height) = panel_bounds(menu, settings, ui_style, viewport);
+    if inside(panel_left, panel_top, width, panel_height, column, row) {
         return true;
     }
     let Some(submenu) = menu.submenu() else {
         return false;
     };
-    let height = crate::shell::nested_menu::height(submenu.rows().len(), ui_style);
+    let height = crate::shell::nested_menu::height(submenu.rows().len(), ui_style).min(viewport.1);
     let width = ContextMenu::submenu_width().min(viewport.0);
+    let (offset, start, visible) = content_window(menu, settings, ui_style, panel_height);
+    let parent = painted_row(submenu.parent(), start, visible);
     // Anchor from the clamped panel, not the raw pointer, so hit testing
     // follows the painted submenu near the right or bottom edge.
-    let (left, top) = submenu_anchor(panel_left, panel_top, submenu.parent(), width, height, viewport);
+    let (left, top) = submenu_anchor(panel_left, panel_top.saturating_add(offset), parent, width, height, viewport);
     inside(left, top, width, height, column, row)
 }
 
@@ -66,11 +105,12 @@ pub(crate) fn clamp_anchor(column: u16, row: u16, width: u16, height: u16, viewp
 }
 
 /// Places a sibling submenu next to its parent row and flips when needed.
+/// `parent` is the parent row's painted offset inside the panel.
 #[must_use]
 pub(crate) fn submenu_anchor(
     column: u16,
     row: u16,
-    parent: usize,
+    parent: u16,
     width: u16,
     height: u16,
     viewport: (u16, u16),
@@ -79,6 +119,6 @@ pub(crate) fn submenu_anchor(
     // The flyout sticks to the parent panel: no gap column between them.
     let right = column.saturating_add(width);
     let column = if right.saturating_add(width) > viewport.0 { column.saturating_sub(width) } else { right };
-    let row = row.saturating_add(u16::try_from(parent).unwrap_or(0));
+    let row = row.saturating_add(parent);
     (column, row.min(viewport.1.saturating_sub(height)))
 }

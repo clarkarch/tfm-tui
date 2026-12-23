@@ -121,10 +121,25 @@ fn flush(runtime: &mut ShellRuntime, app: &App) {
     runtime.save.flush();
 }
 
-/// Settle a failed exec: report it and allow another request.
+/// Settle a failed exec: report it, reconcile the drawer, and allow another
+/// request.
 pub(in crate::shell::runtime) fn failed(runtime: &mut ShellRuntime, app: &App, error: &str) {
     runtime.restart.fail();
     runtime.push_error(app, &format!("Restart failed: {error}"));
+    // The request already hung up the session. Without this the drawer keeps
+    // showing a dead terminal, so close it through the explicit close path,
+    // exactly as a user-requested close does.
+    if runtime.state.terminal_open() {
+        let effects = runtime.state.transition(crate::shell::state::ShellEvent::CloseTerminal);
+        for effect in effects {
+            match effect {
+                crate::shell::state::ShellEffect::TerminalVisibility(false) => {
+                    super::layout::terminal_close(runtime, app);
+                }
+                other => runtime.apply_effect(app, other),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +233,23 @@ mod tests {
                 .any(|toast| toast.message().contains("Restart failed: boom")),
             "the failure is reported"
         );
+    }
+
+    #[test]
+    fn a_failed_restart_reconciles_the_terminal_drawer() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (exec, recorded) = recording_exec();
+        runtime.borrow_mut().restart_exec = exec;
+
+        send(&app, RuntimeEvent::Action(Action::ToggleTerminal));
+        assert!(runtime.borrow().state.terminal_open(), "the drawer is open");
+
+        send(&app, RuntimeEvent::Action(Action::Restart));
+
+        assert_eq!(attempts(&recorded), 1, "the restart ran");
+        assert!(!runtime.borrow().state.terminal_open(), "the failed restart closes the dead drawer");
     }
 
     #[test]

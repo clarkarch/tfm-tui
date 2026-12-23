@@ -1,6 +1,7 @@
 //! Framework-only visual phases and the input gate.
 
 use crate::fs::breadcrumbs::CrumbKind;
+use crate::panes::layout::PaneSide;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -85,14 +86,21 @@ pub(super) enum ToolbarPhase {
 }
 
 /// Framework-only input gate so the key closure knows the toolbar phase.
+///
+/// One adapter is shared by both panes, because the toolbar mode lives in the
+/// shell state rather than in a pane. The phase is owned by the bar that last
+/// opened a control: an inactive bar only ever syncs `Off`, and it must not
+/// clear the active bar's phase. `owner` is that one owner, so no second
+/// boolean has to stand for it.
 #[derive(Debug, Clone)]
 pub(crate) struct ToolbarInputAdapter {
     phase: Rc<Cell<ToolbarPhase>>,
+    owner: Rc<Cell<Option<PaneSide>>>,
 }
 
 impl ToolbarInputAdapter {
-    pub(super) fn new() -> Self {
-        Self { phase: Rc::new(Cell::new(ToolbarPhase::Off)) }
+    pub(crate) fn new() -> Self {
+        Self { phase: Rc::new(Cell::new(ToolbarPhase::Off)), owner: Rc::new(Cell::new(None)) }
     }
 
     /// Whether a toolbar control currently owns input.
@@ -110,8 +118,22 @@ impl ToolbarInputAdapter {
         self.phase.get() == ToolbarPhase::Search
     }
 
-    pub(super) fn set(&self, phase: ToolbarPhase) {
-        self.phase.set(phase);
+    /// Project one bar's phase. A non-`Off` phase claims ownership; `Off` only
+    /// clears it when this bar is the owner, so the inactive bar syncing with no
+    /// toolbar cannot wipe the active bar's live control.
+    pub(super) fn set(&self, side: PaneSide, phase: ToolbarPhase) {
+        match phase {
+            ToolbarPhase::Off => {
+                if self.owner.get() == Some(side) {
+                    self.phase.set(ToolbarPhase::Off);
+                    self.owner.set(None);
+                }
+            }
+            ToolbarPhase::PathEditor | ToolbarPhase::SortMenu | ToolbarPhase::Search => {
+                self.phase.set(phase);
+                self.owner.set(Some(side));
+            }
+        }
     }
 }
 

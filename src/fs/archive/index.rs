@@ -162,6 +162,15 @@ impl ArchiveIndex {
     /// directory's children are visited, and `a/` never matches `ab`.
     #[must_use]
     pub fn children(&self, dir: &Path) -> Vec<ArchiveMember> {
+        self.children_take(dir, usize::MAX)
+    }
+
+    /// The first `max` direct children of `dir`, in path order.
+    ///
+    /// Iteration stops at `max`, so a projection with an entry budget never
+    /// materializes a whole directory first.
+    #[must_use]
+    pub fn children_take(&self, dir: &Path, max: usize) -> Vec<ArchiveMember> {
         let mut prefix = dir.as_os_str().as_bytes().to_vec();
         if !prefix.is_empty() {
             prefix.push(b'/');
@@ -176,6 +185,9 @@ impl ArchiveIndex {
         };
         let mut children = Vec::new();
         for (path, meta) in self.members.range::<Path, _>(range) {
+            if children.len() >= max {
+                break;
+            }
             let bytes = path.as_os_str().as_bytes();
             let Some(rest) = bytes.strip_prefix(prefix.as_slice()) else {
                 break;
@@ -237,8 +249,16 @@ impl ArchiveIndex {
                 continue;
             }
             if self.dirs.insert(ancestor.to_path_buf()) {
-                self.charge(ancestor.as_os_str().as_bytes().len());
-                self.members.entry(ancestor.to_path_buf()).or_insert_with(MemberMeta::directory);
+                let is_new = !self.members.contains_key(ancestor);
+                let entry = self.members.entry(ancestor.to_path_buf()).or_insert_with(MemberMeta::directory);
+                // A directory wins over a file with the same name, even when
+                // the directory is only implied by a deeper member.
+                if entry.kind != MemberKind::Directory {
+                    *entry = MemberMeta::directory();
+                }
+                if is_new {
+                    self.charge(ancestor.as_os_str().as_bytes().len());
+                }
             }
         }
         let meta = MemberMeta { kind: raw.kind, size: raw.size, modified: raw.modified, mode: raw.mode };
@@ -376,12 +396,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bounded_children_read_stops_at_the_cap() {
+        let index = build(&[("a/1", MemberKind::File), ("a/2", MemberKind::File), ("a/3", MemberKind::File)]);
+        assert_eq!(index.children(Path::new("a")).len(), 3);
+        let bounded = index.children_take(Path::new("a"), 2);
+        assert_eq!(bounded.len(), 2, "iteration stops at the cap instead of materializing the rest");
+    }
+
+    #[test]
     fn a_directory_wins_over_a_file_with_the_same_name() {
         let index = build(&[("x", MemberKind::File), ("x/", MemberKind::Directory), ("x/y", MemberKind::File)]);
         let children = index.children(Path::new(""));
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].meta.kind, MemberKind::Directory);
         assert_eq!(index.children(Path::new("x")).len(), 1);
+    }
+
+    #[test]
+    fn an_implicit_ancestor_upgrades_an_earlier_file_member() {
+        let index = build(&[("a", MemberKind::File), ("a/b", MemberKind::File)]);
+        assert_eq!(index.member(Path::new("a")).map(|meta| meta.kind), Some(MemberKind::Directory));
+        assert!(index.has_dir(Path::new("a")));
     }
 
     #[test]

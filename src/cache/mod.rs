@@ -82,8 +82,9 @@ impl std::error::Error for UnknownCacheMode {}
 /// Resolve the base cache directory from the three environment sources.
 ///
 /// `TFM_CACHE_HOME` wins for tests and overrides, then `XDG_CACHE_HOME`, then
-/// `$HOME/.cache`. The returned path already ends in `tfm`, so a caller joins
-/// its own tier name.
+/// `$HOME/.cache`. The `XDG_CACHE_HOME` and `$HOME/.cache` fallbacks gain the
+/// `tfm` segment; the `TFM_CACHE_HOME` override is the base itself, so a caller
+/// joins its own tier name to the returned path either way.
 #[must_use]
 pub fn resolve_cache_base(tfm: Option<OsString>, xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     if let Some(override_root) = tfm {

@@ -75,7 +75,7 @@ use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MouseButton, MouseEventKind,
     MousePointer, Sides, Text, Theme as OpenTheme, View, Widget,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 mod crumbs;
@@ -157,8 +157,9 @@ struct SortRowWidgets {
 pub(crate) struct TopBarView {
     app: App,
     proxy: AppProxy,
-    /// The pane this bar belongs to, stamped on every event it emits.
-    side: PaneSide,
+    /// The pane this bar belongs to, stamped on every event it emits. Shared
+    /// with every mounted closure, so a pane swap rebinds the whole bar at once.
+    side: Rc<Cell<PaneSide>>,
     root: View,
     back: NavButtonWidgets,
     forward: NavButtonWidgets,
@@ -232,8 +233,9 @@ impl TopBarView {
     /// Build the bar widgets and the anchored sort popup.
     #[allow(clippy::too_many_lines, reason = "one constructor wires every bar control and its popup rows")]
     pub(crate) fn new(app: &App, proxy: &AppProxy, theme: &OpenTheme, side: PaneSide) -> Self {
-        let back = build_nav_button(app, proxy, NavButton::Back, side);
-        let forward = build_nav_button(app, proxy, NavButton::Forward, side);
+        let side = Rc::new(Cell::new(side));
+        let back = build_nav_button(app, proxy, NavButton::Back, Rc::clone(&side));
+        let forward = build_nav_button(app, proxy, NavButton::Forward, Rc::clone(&side));
 
         let crumb_container = View::new(app).row().shrink(0.0);
         let ellipsis = Text::new(app, "…").fg(theme.muted).selectable(false);
@@ -255,22 +257,30 @@ impl TopBarView {
             .mouse_pointer(MousePointer::POINTER)
             .child(sort_icon.slot());
         let sort_proxy = proxy.clone();
+        let sort_click_side = Rc::clone(&side);
         sort_control.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = sort_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Sort });
+            let _ =
+                sort_proxy.send(RuntimeEvent::TopBarClick { side: sort_click_side.get(), click: TopBarClick::Sort });
         });
         // A right click on the sort control opens the same popup, like the old
         // app, instead of only closing whatever menu was open.
         let sort_right = proxy.clone();
+        let sort_right_side = Rc::clone(&side);
         sort_control.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
                 cx.stop_propagation();
-                let _ = sort_right.send(RuntimeEvent::SortRightClick);
+                let _ = sort_right.send(RuntimeEvent::SortRightClick { side: sort_right_side.get() });
             }
         });
         let sort_hover_proxy = proxy.clone();
+        let sort_hover_side = Rc::clone(&side);
         sort_control.on_hover(move |_, hovered| {
-            let _ = sort_hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::Sort, hovered });
+            let _ = sort_hover_proxy.send(RuntimeEvent::TopBarHover {
+                side: sort_hover_side.get(),
+                target: TopBarHover::Sort,
+                hovered,
+            });
         });
 
         let search_icon = IconView::new(app, BAR_ICON_SLOT.width(), BAR_ICON_SLOT.height());
@@ -283,13 +293,20 @@ impl TopBarView {
             .mouse_pointer(MousePointer::POINTER)
             .child(search_icon.slot());
         let search_proxy = proxy.clone();
+        let search_click_side = Rc::clone(&side);
         search_control.on_click(move |cx, _| {
             cx.stop_propagation();
-            let _ = search_proxy.send(RuntimeEvent::TopBarClick { side, click: TopBarClick::Search });
+            let _ = search_proxy
+                .send(RuntimeEvent::TopBarClick { side: search_click_side.get(), click: TopBarClick::Search });
         });
         let search_hover_proxy = proxy.clone();
+        let search_hover_side = Rc::clone(&side);
         search_control.on_hover(move |_, hovered| {
-            let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover { side, target: TopBarHover::Search, hovered });
+            let _ = search_hover_proxy.send(RuntimeEvent::TopBarHover {
+                side: search_hover_side.get(),
+                target: TopBarHover::Search,
+                hovered,
+            });
         });
 
         // The search field sits at the far right, directly after its control.
@@ -314,7 +331,7 @@ impl TopBarView {
             .child(&search_input);
 
         let popup = build_popup(app, theme);
-        let popup_rows = build_popup_rows(app, proxy, theme, side);
+        let popup_rows = build_popup_rows(app, proxy, theme, &side);
         for row in &popup_rows {
             popup.child(&row.root);
         }
@@ -364,9 +381,42 @@ impl TopBarView {
         &self.root
     }
 
+    /// Point the bar's pointer closures at another pane after a pane swap.
+    pub(crate) fn rebind_side(&mut self, side: PaneSide) {
+        self.side.set(side);
+    }
+
+    /// Share one toolbar input adapter across both panes.
+    ///
+    /// The toolbar mode is shell-global, so the key closure must see whichever
+    /// bar owns the open control, not the boot pane's copy.
+    pub(crate) fn share_input_adapter(&mut self, adapter: &ToolbarInputAdapter) {
+        self.input_adapter = adapter.clone();
+    }
+
     /// The adapter used by the global key router.
     pub(crate) fn input_adapter(&self) -> ToolbarInputAdapter {
         self.input_adapter.clone()
+    }
+
+    /// The shared pane-side cell.
+    ///
+    /// The bar's pointer closures and the pane's timers both read it, so one
+    /// swap rebind moves every side stamp at once.
+    pub(crate) fn side_cell(&self) -> Rc<Cell<PaneSide>> {
+        Rc::clone(&self.side)
+    }
+
+    /// The pane this bar currently stamps on its events, for tests.
+    #[cfg(test)]
+    pub(crate) fn side(&self) -> PaneSide {
+        self.side.get()
+    }
+
+    /// The sort control's screen rect, for pointer tests.
+    #[cfg(test)]
+    pub(crate) fn sort_control_rect(&self) -> opentui::prelude::Rect {
+        self.sort_control.rect()
     }
 
     /// Record a navigation-button hover, preserving its enabled bit.
@@ -416,7 +466,8 @@ impl TopBarView {
         // Rebuild the crumb pool only when the crumb identities change. That
         // is the one crumb document replacement; a hover, theme, or resize
         // repaint never reaches it.
-        if identity != self.last_identity {
+        let rebuilt = identity != self.last_identity;
+        if rebuilt {
             self.generation = self.generation.saturating_add(1);
             let leaving: Vec<(String, View)> =
                 self.crumbs.iter().map(|crumb| (crumb.id.clone(), crumb.root.clone())).collect();
@@ -455,17 +506,29 @@ impl TopBarView {
         let bar_layout = layout::top_bar_layout(crumb_width, &self.last_widths);
         let sort_open = model.toolbar.is_some_and(|toolbar| matches!(toolbar, ToolbarMode::SortMenu { .. }));
 
-        self.input_adapter.set(match model.toolbar {
-            Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
-            Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
-            Some(ToolbarMode::Search) => ToolbarPhase::Search,
-            None => ToolbarPhase::Off,
-        });
+        self.input_adapter.set(
+            self.side.get(),
+            match model.toolbar {
+                Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
+                Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
+                Some(ToolbarMode::Search) => ToolbarPhase::Search,
+                None => ToolbarPhase::Off,
+            },
+        );
 
         self.sync_nav_buttons(model.history, paint);
         self.sync_search_control(paint);
         self.sync_sort_control(sort_open, paint);
         self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
+        // A rebuild detached the old crumb roots; keep them mounted while the
+        // running exit still paints them. `sync_crumbs` repopulated the
+        // container above, so this runs after it.
+        if rebuilt {
+            let leaving = self.animation.borrow().leaving_roots();
+            for root in leaving {
+                self.crumb_container.add(&root);
+            }
+        }
         let text_selection = crate::shell::theme_adapter::text_selection_colors(paint.resolved);
         self.sync_path_input(model.toolbar, editing, &theme, text_selection);
         self.sync_search_input(searching, model.search, search_width, &theme, text_selection);
@@ -639,10 +702,13 @@ mod tests {
     use crate::icons::runtime::IconRuntime;
     use crate::panes::layout::PaneSide;
     use crate::shell::layout::{ShellLayout, ShellViewport};
+    use crate::shell::state::ToolbarMode;
     use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings, resolve};
-    use opentui::prelude::Container;
+    use opentui::prelude::{Container, Edge, View, Widget};
     use opentui::testing::TestApp;
+    use std::cell::Cell;
     use std::path::PathBuf;
+    use std::rc::Rc;
 
     fn resolved() -> ResolvedTheme {
         let resolution =
@@ -736,6 +802,23 @@ mod tests {
     }
 
     #[test]
+    fn the_leaving_crumb_stays_mounted_during_its_exit() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        settle(&bar);
+        let old = bar.crumbs.first().expect("one crumb").root.clone();
+
+        sync(&mut bar, &app, "/a/b", 120);
+
+        assert!(bar.animation.borrow().is_running(), "the rebuild runs an exit");
+        assert!(
+            bar.crumb_container.children().iter().any(|child| child.is(&old)),
+            "the leaving crumb root stays a child of the container while it exits"
+        );
+    }
+
+    #[test]
     fn a_hover_theme_or_resize_repaint_never_starts_a_transition() {
         let app = TestApp::new(120, 24);
         let mut bar = bar(&app);
@@ -779,6 +862,95 @@ mod tests {
         settle(&bar);
         assert!(!bar.animation.borrow().is_running());
         assert!(!bar.animation.borrow().ticker_armed(), "the settled entrance drops its ticker");
+    }
+
+    #[test]
+    fn the_sort_popup_stays_in_the_active_pane() {
+        let app = TestApp::new(120, 24);
+        let resolved = resolved();
+        let theme = crate::shell::theme_adapter::to_opentui(&resolved, TransparentBg::Off);
+        let mut bar = TopBarView::new(&app, &app.proxy(), &theme, PaneSide::First);
+        // A split's first pane is the left half. The popup must stay inside it,
+        // not drift over the second pane from whole-file-region math.
+        let pane = View::new(&app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32).width(60).height(24);
+        pane.add(bar.widget());
+        app.root().add(&pane);
+        let _ = app.render();
+
+        let location = Location::Directory(PathBuf::from("/a"));
+        let history = crate::browser::history::History::new();
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, false, 0, false, 0, 0);
+        let toolbar = ToolbarMode::SortMenu { selected: SortMode::Name };
+        let model = TopBarModel {
+            location: &location,
+            home: None,
+            root_label: Some("/"),
+            history: &history,
+            sort: SortMode::Name,
+            direction: SortDirection::Ascending,
+            toolbar: Some(&toolbar),
+            search: None,
+            ui_style: UiStyle::Solid,
+            transparent_bg: TransparentBg::Off,
+            viewport,
+            layout,
+            notice_visible: false,
+            above_bar_rows: 0,
+        };
+        let mut runtime = settled_runtime();
+        let mut paint = TopBarPaint {
+            app: &app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            resting_base: resolved.surface_base.bumped(),
+        };
+        bar.sync(&model, &mut paint);
+        let _ = app.render();
+
+        let popup = bar.popup.rect();
+        assert!(popup.width > 0.0 && popup.height > 0.0, "the popup is shown");
+        assert!(
+            popup.screen_x >= 0.0 && popup.screen_x + f64::from(popup.width) <= 60.0,
+            "the popup stays inside the first pane: {popup:?}"
+        );
+    }
+
+    #[test]
+    fn a_rebound_bar_stamps_its_new_side_on_a_sort_click() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        let _ = app.render();
+        let seen = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&seen);
+        app.on_message(move |_, event: &crate::shell::runtime::RuntimeEvent| {
+            if let crate::shell::runtime::RuntimeEvent::TopBarClick { side, .. } = event {
+                sink.set(Some(*side));
+            }
+        });
+
+        bar.rebind_side(PaneSide::Second);
+        let rect = bar.sort_control_rect();
+        let column = crate::shell::layout::screen_cell(rect.screen_x + f64::from(rect.width) / 2.0);
+        let row = crate::shell::layout::screen_cell(rect.screen_y);
+        app.click(column, row);
+
+        assert_eq!(seen.get(), Some(PaneSide::Second), "the rebound bar stamps the side it now shows");
+    }
+
+    #[test]
+    fn an_inactive_bar_cannot_clear_the_shared_toolbar_phase() {
+        use super::ToolbarInputAdapter;
+        use super::phases::ToolbarPhase;
+
+        let adapter = ToolbarInputAdapter::new();
+        adapter.set(PaneSide::First, ToolbarPhase::PathEditor);
+        adapter.set(PaneSide::Second, ToolbarPhase::Off);
+        assert!(adapter.path_editor(), "the inactive bar's Off cannot wipe the active editor");
+
+        adapter.set(PaneSide::First, ToolbarPhase::Off);
+        assert!(!adapter.is_active(), "the owning bar clears its own phase");
     }
 
     #[test]

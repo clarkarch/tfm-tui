@@ -32,7 +32,18 @@ pub fn canonicalize(path: &std::path::Path) -> Result<PathBuf, Errno> {
     // directory or regular final component.
     let link = format!("/proc/self/fd/{}", fd.as_raw_fd());
     let target = readlinkat(CWD, &link, Vec::new())?;
-    Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))
+    Ok(PathBuf::from(OsString::from_vec(strip_deleted(target.into_bytes()))))
+}
+
+/// The procfs readlink of a deleted file ends in ` (deleted)`; that suffix is
+/// not part of the path.
+#[cfg(target_os = "linux")]
+fn strip_deleted(mut target: Vec<u8>) -> Vec<u8> {
+    const SUFFIX: &[u8] = b" (deleted)";
+    if target.ends_with(SUFFIX) {
+        target.truncate(target.len() - SUFFIX.len());
+    }
+    target
 }
 
 /// Resolves `path` with the standard library on non-Linux targets.
@@ -80,6 +91,12 @@ mod tests {
         let expected = std::fs::canonicalize(path).expect("std should canonicalize");
         let actual = canonicalize(path).expect("the kernel should canonicalize");
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_deleted_suffix_is_stripped_from_a_procfs_target() {
+        assert_eq!(super::strip_deleted(b"/tmp/x (deleted)".to_vec()), b"/tmp/x");
+        assert_eq!(super::strip_deleted(b"/tmp/x".to_vec()), b"/tmp/x");
     }
 
     #[test]

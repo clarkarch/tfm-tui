@@ -19,18 +19,46 @@ use super::search::SearchJob;
 use super::topbar::CrumbPress;
 use super::watch;
 use super::{ClickState, GridView, ListView, StatusModel, TopBarView};
+use crate::panes::layout::PaneSide;
 use crate::panes::tabs::TabSet;
 use crate::shell::tab_strip_view::TabStripView;
 use crate::work::WorkPool;
 use opentui::app::TimerId;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Names each pane once for the life of the process.
+///
+/// A per-pane counter that both panes bump independently can collide: both
+/// start at zero and can reach the same value. One shared allocator makes every
+/// [`PaneRuntime::pane_generation`] distinct, so an event stamped by a worker
+/// can be matched to exactly one pane.
+static NEXT_PANE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn next_pane_generation() -> u64 {
+    NEXT_PANE_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The state and mounted views owned by one pane.
 #[allow(clippy::struct_excessive_bools, reason = "the stats flags are independent runtime facts of one metadata pass")]
 pub(super) struct PaneRuntime {
+    /// The pane's slot side, shared with its mounted widgets and timers.
+    ///
+    /// Reading it when a timer fires, instead of when it is armed, keeps a
+    /// callback pointed at the pane after a split close swaps the slots.
+    pub(super) side: Rc<Cell<PaneSide>>,
+    /// The pane's process-unique identity, stamped on every worker event.
+    ///
+    /// It belongs to the pane's contents, so a `SwapForSingle` moves it with
+    /// them: a late event resolves back to this pane wherever it now sits
+    /// instead of landing in the slot it was spawned from. A change within the
+    /// pane (tab switch, restore, seed) is a different identity question and
+    /// stays covered by [`Self::listing_epoch`].
+    pub(super) pane_generation: u64,
     /// The pane's tabs. Every tab owns its browser, history, and scroll.
     pub(super) tabs: TabSet,
     pub(super) grid: GridView,
@@ -91,7 +119,12 @@ impl PaneRuntime {
         top_bar: TopBarView,
         tab_strip: TabStripView,
     ) -> Self {
+        // The top bar owns the pane-side cell; the timers share it so one
+        // rebind after a swap moves every stamp together.
+        let side = top_bar.side_cell();
         Self {
+            side,
+            pane_generation: next_pane_generation(),
             tabs,
             grid,
             list,

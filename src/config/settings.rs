@@ -902,7 +902,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 265);
+        assert_eq!(rows.len(), 264);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -976,6 +976,12 @@ mod tests {
                     if animation.surface() == crate::config::AnimationSurface::DirectoryBar =>
                 {
                     assert!(row.is_none(), "the directory-bar alias gets no second row");
+                }
+                ConfigKey::Animation(animation)
+                    if animation.surface() == crate::config::AnimationSurface::Terminal
+                        && animation.field() == crate::config::AnimationField::Enabled =>
+                {
+                    assert!(row.is_none(), "the terminal's always-off enabled field gets no row");
                 }
                 _ => assert!(row.is_some(), "{:?} has no Settings row", spec.key),
             }
@@ -1648,8 +1654,8 @@ mod tests {
         let model = model();
 
         assert_eq!(model.rows("theme", &context(UiStyle::Solid), None).len(), 3);
-        // The terminal settings plus the eight surface-prefixed terminal animation rows.
-        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 16);
+        // The terminal settings plus the seven surface-prefixed terminal animation rows.
+        assert_eq!(model.rows("terminal", &context(UiStyle::Solid), None).len(), 15);
         assert_eq!(model.rows("tokyo night", &context(UiStyle::Solid), None).len(), 1);
         assert_eq!(model.rows("transparency", &context(UiStyle::Solid), None).len(), 0);
         assert_eq!(model.rows("not a setting", &context(UiStyle::Solid), None).len(), 0);

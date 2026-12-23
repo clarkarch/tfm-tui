@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::browser::geometry::BrowserLayout;
+use crate::browser::geometry::{BrowserLayout, ZOOM_MAX, ZOOM_MIN};
 use crate::browser::{Preferences, SortDirection, SortMode};
 
 /// The file view shown at startup. The domain owns the type; config re-exports
@@ -148,7 +148,7 @@ impl BrowserSettings {
             show_hidden,
             sort,
             direction,
-            zoom,
+            zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
             view,
             layout,
             type_to_search,
@@ -318,6 +318,34 @@ mod tests {
             false,
         );
         assert_eq!(settings.preferences().view, BrowserView::List);
+    }
+
+    #[test]
+    fn the_zoom_is_clamped_to_the_documented_range() {
+        use crate::browser::geometry::{ZOOM_MAX, ZOOM_MIN};
+
+        let build = |zoom: i8| {
+            BrowserSettings::new(
+                false,
+                SortMode::Name,
+                SortDirection::Ascending,
+                zoom,
+                BrowserView::Grid,
+                BrowserLayout::default(),
+                true,
+                true,
+                false,
+                true,
+                true,
+                true,
+                ThumbnailFit::Fit,
+                false,
+                false,
+            )
+        };
+        assert_eq!(build(99).zoom(), ZOOM_MAX);
+        assert_eq!(build(-99).zoom(), ZOOM_MIN);
+        assert_eq!(build(2).zoom(), 2);
     }
 
     #[test]

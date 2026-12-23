@@ -38,6 +38,10 @@ pub fn machine_id_at(path: &Path) -> String {
     let Ok(read) = read_capped(&fd, READ_MAX) else {
         return String::new();
     };
+    if read.truncated {
+        // A file longer than an id is not one, even if its prefix looks like it.
+        return String::new();
+    }
     let Ok(text) = std::str::from_utf8(&read.bytes) else {
         return String::new();
     };
@@ -104,6 +108,12 @@ mod tests {
     #[test]
     fn an_empty_file_has_no_id() {
         assert_eq!(machine_id_at(&TempFile::holding("\n").path), "");
+    }
+
+    #[test]
+    fn a_truncated_file_has_no_id() {
+        let long = TempFile::holding(&"a".repeat(200));
+        assert_eq!(machine_id_at(&long.path), "", "a file longer than an id is not one");
     }
 
     #[test]

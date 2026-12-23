@@ -232,8 +232,17 @@ pub struct TabSet {
 
 impl TabSet {
     /// A set with one tab.
+    ///
+    /// The history must already name an entry: the session writer persists a
+    /// tab's history list, and the reader drops a tab with an empty one, so an
+    /// empty history could never round-trip. Startup seeds it from the launch
+    /// location.
     #[must_use]
     pub fn new(browser: Browser, history: History) -> Self {
+        debug_assert!(
+            !matches!(&history, History::Empty),
+            "a tab's history must name an entry so the session writer can round-trip it"
+        );
         let first = Tab { id: TabId(0), browser, history, scroll: ScrollMemory::new(0) };
         Self { first, rest: Vec::new(), active: 0, next_id: 1 }
     }
@@ -460,6 +469,7 @@ impl TabSet {
     /// first stored tab always leaves the set non-empty.
     fn take(&mut self, index: usize) -> Tab {
         if index == 0 {
+            debug_assert!(!self.rest.is_empty(), "taking the first tab requires a second stored tab");
             let promoted = self.rest.remove(0);
             std::mem::replace(&mut self.first, promoted)
         } else {
@@ -791,5 +801,20 @@ mod tests {
         let mut set = TabSet::new(browser("/b"), history("/b"));
         set.transition(TabEvent::Open(Box::new(seeded)));
         assert_eq!(set.scroll().top(), 9);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a tab's history must name an entry")]
+    fn a_tab_cannot_start_with_an_empty_history() {
+        let _ = TabSet::new(browser("/only"), History::new());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "taking the first tab requires a second stored tab")]
+    fn taking_the_first_tab_requires_a_second_one() {
+        let mut set = TabSet::new(browser("/only"), history("/only"));
+        let _ = set.take(0);
     }
 }

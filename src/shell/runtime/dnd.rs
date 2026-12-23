@@ -54,7 +54,7 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             feed(runtime, app, DndEvent::Op(op));
         }
         protocol::MetaKind::Landed => {
-            if runtime.dnd.session_payload().is_some() {
+            if runtime.dnd.is_session_live() {
                 let target = cell(&meta).and_then(|(column, row)| runtime.drop_target(column, row));
                 let payload = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
                 runtime.dnd.log(&format!(
@@ -101,15 +101,19 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
         protocol::MetaKind::Request => incoming_data(runtime, app, &meta, payload),
         protocol::MetaKind::Continue => {
             if let Some(bytes) = chunk_or_cancel(runtime, app, payload) {
-                feed(
-                    runtime,
-                    app,
-                    DndEvent::Incoming(IncomingEvent::Continue {
-                        remote: meta.pixel_x == Some(1),
-                        more: meta.more,
-                        bytes,
-                    }),
-                );
+                if runtime.dnd.incoming().is_fetching() {
+                    fetch_frame(runtime, app, &meta, bytes);
+                } else {
+                    feed(
+                        runtime,
+                        app,
+                        DndEvent::Incoming(IncomingEvent::Continue {
+                            remote: meta.pixel_x == Some(1),
+                            more: meta.more,
+                            bytes,
+                        }),
+                    );
+                }
             }
         }
         protocol::MetaKind::Report => incoming_report(runtime, app, &meta, payload),
@@ -141,7 +145,12 @@ fn incoming_hover(
     payload: &[u8],
     kind: protocol::MetaKind,
 ) {
-    if runtime.dnd.session_payload().is_some() {
+    if runtime.dnd.is_session_live() {
+        if departing(meta) {
+            runtime.dnd.log("outgoing drag left the window");
+            feed(runtime, app, DndEvent::End { canceled: true });
+            return;
+        }
         let point = cell(meta);
         runtime.dnd_hover_crumb = point.and_then(|(column, row)| runtime.crumb_hover(column, row));
         let target = point.and_then(|(column, row)| runtime.drop_target(column, row));
@@ -186,14 +195,17 @@ fn incoming_drop(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
         runtime.dnd.log(&format!("incoming drop targets the {side:?} pane"));
         runtime.apply_effect(app, ShellEffect::ActivatePane(side));
     }
-    if !matches!(runtime.active_pane_mut().tabs.browser().location(), Location::Directory(_)) {
+    // Snapshot the landing now: the remote fetch may run while the user
+    // navigates the pane, and the drop still belongs to this folder.
+    let Location::Directory(landing) = runtime.active_pane_mut().tabs.browser().location() else {
         runtime.dnd.log("incoming drop in a virtual location");
         write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
         feed(runtime, app, DndEvent::Incoming(IncomingEvent::Leave));
         runtime.push_info(app, "Can't drop: the target is not a folder.");
         return;
-    }
-    feed(runtime, app, DndEvent::Incoming(IncomingEvent::Landed { mime_index: index }));
+    };
+    let landing = landing.clone();
+    feed(runtime, app, DndEvent::Incoming(IncomingEvent::Landed { mime_index: index, landing: Some(landing) }));
 }
 
 /// Answer one terminal self hover and feed it to the session.
@@ -210,17 +222,7 @@ fn incoming_data(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
         return;
     };
     if runtime.dnd.incoming().is_fetching() {
-        let keys = fetch_keys(meta);
-        if bytes.is_empty() && !meta.more {
-            runtime.dnd.log("fetch eof");
-            feed(runtime, app, DndEvent::Fetch(FetchEvent::Eof { keys }));
-            return;
-        }
-        feed(
-            runtime,
-            app,
-            DndEvent::Fetch(FetchEvent::Chunk { keys, served: served(meta), more: meta.more, payload: bytes }),
-        );
+        fetch_frame(runtime, app, meta, bytes);
         return;
     }
     feed(
@@ -232,6 +234,21 @@ fn incoming_data(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, p
             more: meta.more,
             bytes,
         }),
+    );
+}
+
+/// Apply one fetch response frame, keyed or keyless.
+fn fetch_frame(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, bytes: Vec<u8>) {
+    let keys = fetch_keys(meta);
+    if bytes.is_empty() && !meta.more {
+        runtime.dnd.log("fetch eof");
+        feed(runtime, app, DndEvent::Fetch(FetchEvent::Eof { keys }));
+        return;
+    }
+    feed(
+        runtime,
+        app,
+        DndEvent::Fetch(FetchEvent::Chunk { keys, served: served(meta), more: meta.more, payload: bytes }),
     );
 }
 
@@ -459,17 +476,21 @@ pub(super) fn apply_incoming(runtime: &mut ShellRuntime, app: &App, effect: crat
             runtime.remote.clear_timeouts(app);
             runtime.remote.clear();
         }
-        IncomingEffect::Drop(paths) => land(runtime, app, paths),
-        IncomingEffect::Staged => {
+        IncomingEffect::Drop(paths) => land(runtime, app, paths, None),
+        IncomingEffect::Staged(landing) => {
             let paths = runtime.remote.take_staged();
-            land(runtime, app, paths);
+            land(runtime, app, paths, landing);
         }
         IncomingEffect::Fetch(effect) => super::dnd_remote::apply(runtime, app, effect),
     }
 }
 
 /// Land one decoded or staged drop in the current folder or the Trash.
-fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>) {
+///
+/// A staged remote drop carries the landing directory it was accepted at, so
+/// navigation during the fetch cannot retarget it. A local drop lands now and
+/// uses the current folder.
+fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>, landing: Option<PathBuf>) {
     if paths.is_empty() {
         return;
     }
@@ -479,11 +500,15 @@ fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>) {
         runtime.trash_paths(app, paths, staging);
         return;
     }
-    let Location::Directory(cwd) = runtime.active_pane_mut().tabs.browser().location() else {
-        runtime.push_info(app, "Can't drop: the target is not a folder.");
-        return;
+    let cwd = if let Some(landing) = landing {
+        landing
+    } else {
+        let Location::Directory(cwd) = runtime.active_pane_mut().tabs.browser().location() else {
+            runtime.push_info(app, "Can't drop: the target is not a folder.");
+            return;
+        };
+        cwd.clone()
     };
-    let cwd = cwd.clone();
     let mut claimed: Vec<PathBuf> = Vec::new();
     let mut pairs = Vec::with_capacity(paths.len());
     for from in paths {
@@ -637,6 +662,156 @@ mod tests {
         let frame = format!("\x1b]72;{meta}\x1b\\").into_bytes();
         app.proxy().send(RuntimeEvent::DndReply(frame)).expect("the reply sends");
         app.advance(Duration::ZERO);
+    }
+
+    /// Drain every queued terminal write and return the OSC 72 frames in order.
+    fn written(app: &TestApp) -> Vec<Vec<u8>> {
+        let session = app.session();
+        let mut output = Vec::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        while let Some(ticket) = session.read_output(&mut buffer).expect("the output reads") {
+            let len = ticket.len();
+            output.extend_from_slice(buffer.get(..len).expect("the read fits the buffer"));
+            session.complete_output(ticket, true).expect("the output completes");
+        }
+        let mut frames = Vec::new();
+        let mut index = 0;
+        while let Some(offset) =
+            output.get(index..).and_then(|rest| rest.windows(4).position(|pair| pair == b"\x1b]72"))
+        {
+            let start = index.saturating_add(offset);
+            let Some(rest) = output.get(start..) else { break };
+            let Some(end) = rest.windows(2).position(|pair| pair == b"\x1b\\") else { break };
+            let frame = rest.get(..end.saturating_add(2)).expect("the frame end").to_vec();
+            if frame.starts_with(b"\x1b]72;") {
+                frames.push(frame);
+            }
+            index = start.saturating_add(end).saturating_add(2);
+        }
+        frames
+    }
+
+    /// The base64 of one frame payload.
+    fn b64(payload: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(payload)
+    }
+
+    /// Drive one remote `text/uri-list` drop up to its first fetch response.
+    fn begin_remote_file(app: &TestApp, uri: &[u8]) {
+        reply(app, "t=m;text/uri-list text/plain");
+        reply(app, "t=M;text/uri-list text/plain");
+        reply(app, &format!("t=r:x=1:X=1:m=1;{}", b64(uri)));
+        reply(app, "t=r:x=1:X=1:m=0;");
+    }
+
+    #[test]
+    fn an_incoming_drag_during_the_ending_epilogue_is_not_a_self_hover() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let payload = crate::dnd::Payload::new(vec![crate::dnd::PendingItem::real(tree.root.join("x"), false)]);
+            let _ = runtime.dnd.transition(
+                crate::dnd::DndEvent::PressEntry {
+                    payload,
+                    collapse: None,
+                    pending: None,
+                    mods: crate::dnd::PressMods::default(),
+                    at: (1, 1),
+                },
+                1,
+            );
+            let _ = runtime.dnd.transition(crate::dnd::DndEvent::Offer, 1);
+            let _ = runtime.dnd.transition(crate::dnd::DndEvent::End { canceled: false }, 1);
+        }
+        assert!(runtime.borrow().dnd.session_payload().is_some(), "the epilogue keeps the payload");
+        assert!(!runtime.borrow().dnd.is_session_live());
+        let _ = written(&app);
+
+        reply(&app, "t=m;text/uri-list");
+        let frames = written(&app);
+        assert!(
+            frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=1")),
+            "the hover is answered as an incoming one: {frames:?}"
+        );
+        reply(&app, "t=M;text/uri-list");
+        let frames = written(&app);
+        assert!(
+            frames.iter().any(|frame| frame.starts_with(b"\x1b]72;t=r:x=1")),
+            "the drop requests its data instead of being swallowed: {frames:?}"
+        );
+    }
+
+    #[test]
+    fn a_departing_frame_clears_a_live_outgoing_session() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let payload = crate::dnd::Payload::new(vec![crate::dnd::PendingItem::real(tree.root.join("x"), false)]);
+            let _ = runtime.dnd.transition(
+                crate::dnd::DndEvent::PressEntry {
+                    payload,
+                    collapse: None,
+                    pending: None,
+                    mods: crate::dnd::PressMods::default(),
+                    at: (1, 1),
+                },
+                1,
+            );
+            let _ = runtime.dnd.transition(crate::dnd::DndEvent::Offer, 1);
+        }
+        assert!(runtime.borrow().dnd.is_session_live());
+        reply(&app, "t=m:x=-1:y=-1");
+        assert!(!runtime.borrow().dnd.is_session_live(), "the drag left the window, so the session ends");
+        assert_eq!(runtime.borrow().dnd.session_token(), None, "a later drag is not blocked");
+    }
+
+    #[test]
+    fn a_keyless_fetch_continuation_is_not_dropped() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let _runtime = thumbnail_runtime(&app, &tree);
+        begin_remote_file(&app, b"file:///far/x");
+
+        reply(&app, &format!("t=r:x=1:y=1:m=1;{}", b64(b"first")));
+        reply(&app, &format!("m=1;{}", b64(b"-second")));
+        reply(&app, "m=0;");
+
+        assert!(app.wait_until(Duration::from_secs(5), || tree.root.join("x").exists()), "the staged file lands");
+        assert_eq!(
+            std::fs::read(tree.root.join("x")).expect("the staged file lands"),
+            b"first-second",
+            "the keyless continuation extends the staged file"
+        );
+    }
+
+    #[test]
+    fn a_remote_drop_lands_where_it_was_accepted_after_navigation() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let elsewhere = tree.root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("the other folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/x");
+        reply(&app, &format!("t=r:x=1:y=1:m=1;{}", b64(b"first")));
+
+        runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
+            this.navigate_fresh(&app, Location::Directory(elsewhere.clone()), None);
+        });
+        reply(&app, &format!("m=1;{}", b64(b"-second")));
+        reply(&app, "m=0;");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("x").exists()),
+            "the file lands at the accepted folder"
+        );
+        assert_eq!(std::fs::read(tree.root.join("x")).expect("the file lands"), b"first-second");
+        assert!(!elsewhere.join("x").exists(), "navigation during the fetch does not retarget the drop");
     }
 
     #[test]

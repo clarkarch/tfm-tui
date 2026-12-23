@@ -88,19 +88,12 @@ pub(super) fn run(
     }
     let mut plan = Plan { id: job.id, follow: job.follow, controls, devices, sink, done: 0, total: 0 };
     controls.checkpoint()?;
+    let Some(base) = dst_name.file_name() else {
+        return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
+    };
     let final_name = match job.landing {
-        Landing::Unique => {
-            let Some(base) = dst_name.file_name() else {
-                return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
-            };
-            unique_name(&dst_parent, base)?
-        }
-        Landing::Exact => {
-            let Some(base) = dst_name.file_name() else {
-                return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
-            };
-            base.to_os_string()
-        }
+        Landing::Unique => unique_name(&dst_parent, base)?,
+        Landing::Exact => base.to_os_string(),
     };
     let temp = Path::new(&temp_name(&final_name, proc::pid())).to_path_buf();
     let result = stage(&mut plan, &src_parent, &src_name, &dst_parent, &temp, &metadata);
@@ -113,6 +106,7 @@ pub(super) fn run(
         &dst_parent,
         &temp,
         final_path,
+        base,
         &job.to,
         job.landing,
         job.conflict,
@@ -147,7 +141,7 @@ fn stage(
         return stage_link(plan, src_parent, src_name, dst_parent, temp);
     }
     if file_type.is_dir() {
-        return stage_dir(plan, src_parent, src_name, dst_parent, temp, metadata);
+        return stage_dir(plan, src_parent, src_name, dst_parent, temp, metadata, 0);
     }
     if !file_type.is_file() {
         return Err(Fault::Failed(format!("Can't copy a special file: {}", src_name.display())));
@@ -178,6 +172,22 @@ fn open_source_dir(follow: bool, parent: &OwnedFd, name: &Path) -> Result<OwnedF
     opened.map_err(Fault::from)
 }
 
+/// Opens one freshly made destination directory and proves it is that one.
+///
+/// The exclusive `mkdir` and this open are separate calls, so a writer in the
+/// destination could replace the new directory with a symlink between them.
+/// A no-follow open rejects the link, and the identity check rejects a
+/// different real directory swapped in under the same name.
+fn open_destination_dir(parent: &OwnedFd, name: &Path) -> Result<OwnedFd, Fault> {
+    let fd = dir::open_dir_at_nofollow(parent, name)?;
+    let named = identity_at(parent, name)?;
+    let opened = rustix::fs::fstat(&fd).map_err(Fault::from)?;
+    if !named.matches(&opened) {
+        return Err(Fault::from(Errno::EXIST));
+    }
+    Ok(fd)
+}
+
 fn stage_dir(
     plan: &mut Plan<'_>,
     src_parent: &OwnedFd,
@@ -185,12 +195,33 @@ fn stage_dir(
     dst_parent: &OwnedFd,
     temp: &Path,
     metadata: &Stat,
+    depth: usize,
 ) -> Result<(), Fault> {
+    super::check_depth(depth)?;
     let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
     plan.controls.checkpoint()?;
     dir::mkdir_exclusive_at(dst_parent, temp)?;
+    let (src_dir, dst_dir) = walk_dir(plan, src_parent, src_name, dst_parent, temp, depth)?;
+    copy_xattrs(&src_dir, &dst_dir);
+    file::fchmod(&dst_dir, mode)?;
+    file::futimens(&dst_dir, metadata)?;
+    Ok(())
+}
+
+/// Walks one source directory into one destination directory.
+///
+/// Both descriptors are returned so the caller applies xattrs and metadata
+/// once the whole subtree landed.
+fn walk_dir(
+    plan: &mut Plan<'_>,
+    src_parent: &OwnedFd,
+    src_name: &Path,
+    dst_parent: &OwnedFd,
+    dst_name: &Path,
+    depth: usize,
+) -> Result<(OwnedFd, OwnedFd), Fault> {
     let src_dir = open_source_dir(plan.follow, src_parent, src_name)?;
-    let dst_dir = dir::open_dir_at(dst_parent, temp)?;
+    let dst_dir = open_destination_dir(dst_parent, dst_name)?;
     let mut stream =
         dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
     let mut page = Vec::new();
@@ -200,17 +231,14 @@ fn stage_dir(
         for entry in &page {
             plan.controls.checkpoint()?;
             let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-            copy_entry(plan, stream.as_fd(), child, &dst_dir, child)?;
+            copy_entry(plan, stream.as_fd(), child, &dst_dir, child, depth.saturating_add(1))?;
         }
         if exhausted {
             break;
         }
     }
     drop(stream);
-    copy_xattrs(&src_dir, &dst_dir);
-    file::fchmod(&dst_dir, mode)?;
-    file::futimens(&dst_dir, metadata)?;
-    Ok(())
+    Ok((src_dir, dst_dir))
 }
 
 fn stage_file(
@@ -223,7 +251,7 @@ fn stage_file(
 ) -> Result<(), Fault> {
     let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
     plan.controls.checkpoint()?;
-    let src = open_source(plan, src_parent, src_name)?;
+    let src = open_source(plan.follow, src_parent, src_name)?;
     let dst = file::create_exclusive_at(dst_parent, temp)?;
     let total = u64::try_from(metadata.st_size).unwrap_or(0);
     begin_member(plan, total);
@@ -245,7 +273,9 @@ fn copy_entry(
     src_name: &Path,
     dst_parent: &OwnedFd,
     dst_name: &Path,
+    depth: usize,
 ) -> Result<(), Fault> {
+    super::check_depth(depth)?;
     plan.controls.checkpoint()?;
     let metadata =
         if plan.follow { stat::stat_at_following(src_parent, src_name)? } else { stat::stat_at(src_parent, src_name)? };
@@ -258,24 +288,7 @@ fn copy_entry(
     if file_type.is_dir() {
         let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
         dir::mkdir_exclusive_at(dst_parent, dst_name)?;
-        let src_dir = open_source_dir(plan.follow, src_parent, src_name)?;
-        let dst_dir = dir::open_dir_at(dst_parent, dst_name)?;
-        let mut stream =
-            dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
-        let mut page = Vec::new();
-        loop {
-            page.clear();
-            let exhausted = stream.next_page(PAGE, &mut page)?;
-            for entry in &page {
-                plan.controls.checkpoint()?;
-                let child = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
-                copy_entry(plan, stream.as_fd(), child, &dst_dir, child)?;
-            }
-            if exhausted {
-                break;
-            }
-        }
-        drop(stream);
+        let (src_dir, dst_dir) = walk_dir(plan, src_parent, src_name, dst_parent, dst_name, depth)?;
         copy_xattrs(&src_dir, &dst_dir);
         file::fchmod(&dst_dir, mode)?;
         file::futimens(&dst_dir, &metadata)?;
@@ -287,7 +300,7 @@ fn copy_entry(
         return Ok(());
     }
     let mode = Mode::from_raw_mode(metadata.st_mode & 0o7777);
-    let src = open_source(plan, src_parent, src_name)?;
+    let src = open_source(plan.follow, src_parent, src_name)?;
     let dst = file::create_exclusive_at(dst_parent, dst_name)?;
     let total = u64::try_from(metadata.st_size).unwrap_or(0);
     begin_member(plan, total);
@@ -305,12 +318,22 @@ fn copy_entry(
     Ok(())
 }
 
-fn open_source(plan: &Plan<'_>, parent: &OwnedFd, name: &Path) -> Result<OwnedFd, Fault> {
-    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC;
-    if !plan.follow {
-        flags |= OFlags::NOFOLLOW;
+/// Opens one regular source file, never blocking on a swapped-in special file.
+///
+/// A no-follow source reuses the syscall layer's regular-file open. A following
+/// source opens non-blocking itself and checks the opened kind, because the
+/// stat that said "regular file" may describe a different entry by now.
+fn open_source(follow: bool, parent: &OwnedFd, name: &Path) -> Result<OwnedFd, Fault> {
+    if !follow {
+        return file::open_regular_at_nofollow(parent, name).map_err(Fault::from);
     }
-    openat(parent, name, flags, Mode::empty()).map_err(Fault::from)
+    let fd = openat(parent, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty())
+        .map_err(Fault::from)?;
+    let metadata = rustix::fs::fstat(&fd).map_err(Fault::from)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
+        return Err(Fault::Failed(format!("{} is no longer a regular file.", name.display())));
+    }
+    Ok(fd)
 }
 
 /// Copies every extended attribute from `src` to `dst`, best effort.
@@ -436,6 +459,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the fixture root");
         root
+    }
+
+    #[test]
+    fn a_source_swapped_for_a_fifo_is_never_opened() {
+        use super::open_source;
+        use rustix::fs::{Mode, OFlags};
+
+        let root = temp_root("fifo");
+        let fifo = root.join("fifo");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, Mode::RWXU, 0).expect("the fifo");
+        // A writer that connects only keeps a regressed blocking open from
+        // hanging the suite forever.
+        let path = fifo.clone();
+        let writer = std::thread::spawn(move || {
+            for _ in 0..100 {
+                match rustix::fs::open(path.as_path(), OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+                    Ok(fd) => {
+                        let _ = rustix::io::write(&fd, b"x");
+                        return;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+        });
+        let root_fd = dir::open_dir(&root).expect("the root opens");
+
+        assert!(open_source(false, &root_fd, Path::new("fifo")).is_err(), "a fifo is refused");
+        assert!(open_source(true, &root_fd, Path::new("fifo")).is_err(), "even a following open refuses it");
+
+        let _ = writer.join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_destination_directory_swapped_after_its_mkdir_is_refused() {
+        use super::open_destination_dir;
+
+        let root = temp_root("dst-swap");
+        std::fs::create_dir(root.join("outside")).expect("the outside tree");
+        let root_fd = dir::open_dir(&root).expect("the root opens");
+        dir::mkdir_exclusive_at(&root_fd, Path::new("stage")).expect("the fresh stage");
+
+        std::fs::rename(root.join("stage"), root.join("moved")).expect("the swap");
+        std::os::unix::fs::symlink(root.join("outside"), root.join("stage")).expect("the link");
+
+        assert!(
+            open_destination_dir(&root_fd, Path::new("stage")).is_err(),
+            "a swapped link is never opened as the destination"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

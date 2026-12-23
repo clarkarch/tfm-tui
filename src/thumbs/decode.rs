@@ -62,6 +62,11 @@ impl DecodeError {
 /// Return [`DecodeError`] when the format is unsupported, a dimension limit is
 /// exceeded, or the buffer cannot be built.
 pub fn decode(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
+    // The box itself is an allocation bound: a ready raster and its RGBA copy
+    // can each fill it, so a box over the cap is refused before any decoder runs.
+    if u64::try_from(target.byte_len()).unwrap_or(u64::MAX) > MAX_ALLOC {
+        return Err(DecodeError::TooLarge);
+    }
     // JPEG is the common photo case. A scaled decode pays the DCT cost at
     // 1/2, 1/4, or 1/8 and skips most of the IDCT and chroma work: about 3x
     // faster than a full decode on a 12 MP source.
@@ -94,7 +99,9 @@ fn decode_svg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, Dec
     let tree = usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|_| DecodeError::Unsupported)?;
     let source = tree.size();
     let (width, height, scale) = svg_fit(source.width(), source.height(), target)?;
-    if u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4) > MAX_ALLOC {
+    // The pixmap holds RGBA, and `take_demultiplied` allocates a second copy of
+    // it before the result takes ownership.
+    if u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4).saturating_mul(2) > MAX_ALLOC {
         return Err(DecodeError::TooLarge);
     }
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(DecodeError::Allocation)?;
@@ -185,6 +192,17 @@ fn finish(image: &DynamicImage, target: ThumbnailBox) -> Result<ThumbnailPixels,
     ThumbnailPixels::from_rgba(width, height, rgba.into_raw()).map_err(|_| DecodeError::Allocation)
 }
 
+/// The estimated peak bytes one generic decode can hold at once.
+///
+/// The decoded raster stays alive while orientation may allocate a second copy,
+/// and while the fit allocates the fitted raster and then its RGBA form. Each
+/// RGBA form is bounded by both the source pixels and the box.
+fn decode_peak_bytes(decoded: u64, width: u32, height: u32, target: ThumbnailBox) -> u64 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let rgba = pixels.saturating_mul(4).min(u64::try_from(target.byte_len()).unwrap_or(u64::MAX));
+    decoded.saturating_mul(2).saturating_add(rgba.saturating_mul(2))
+}
+
 fn decode_generic(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
     let mut reader =
         ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| DecodeError::Unsupported)?;
@@ -195,6 +213,12 @@ fn decode_generic(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels,
     reader.limits(limits);
 
     let mut decoder = reader.into_decoder().map_err(|error| classify(&error))?;
+    // `max_alloc` bounds one decoder buffer, not the peak: the orientation copy
+    // and the fit's RGBA conversion add to it. Refuse the estimate up front.
+    let (width, height) = decoder.dimensions();
+    if decode_peak_bytes(decoder.total_bytes(), width, height, target) > MAX_ALLOC {
+        return Err(DecodeError::TooLarge);
+    }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| classify(&error))?;
     image.apply_orientation(orientation);
@@ -327,6 +351,22 @@ mod tests {
     fn an_ordinary_jpeg_stays_under_the_allocation_cap() {
         let peak = super::jpeg_peak_bytes(4000, 3000, 3, ThumbnailBox::clamped(160, 160));
         assert!(peak <= super::MAX_ALLOC, "{peak}");
+    }
+
+    #[test]
+    fn an_over_cap_box_is_refused_before_decoding() {
+        let bytes = png(2, 2, None);
+        let outcome = decode(&bytes, ThumbnailBox::clamped(super::MAX_SIDE, super::MAX_SIDE));
+        assert_eq!(outcome, Err(DecodeError::TooLarge), "the box alone is over the allocation cap");
+    }
+
+    #[test]
+    fn a_gray_source_with_orientation_counts_both_copies() {
+        let side = super::MAX_SIDE;
+        let decoded = u64::from(side) * u64::from(side);
+        let peak = super::decode_peak_bytes(decoded, side, side, ThumbnailBox::clamped(1, 1));
+        assert!(peak >= decoded.saturating_mul(2), "the orientation copy is counted");
+        assert!(peak > super::MAX_ALLOC, "one gray buffer under the cap still peaks over it");
     }
 
     #[test]

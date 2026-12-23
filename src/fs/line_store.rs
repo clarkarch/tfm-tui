@@ -8,7 +8,8 @@
 //!
 //! - A matching line is removed before an append, so a line never duplicates.
 //! - Lines that do not match keep their order and content.
-//! - The read is capped; a longer file keeps its first [`STORE_READ_MAX`] bytes.
+//! - The read is capped; a longer file is refused instead of being truncated,
+//!   so a write never drops the tail it did not see.
 //! - A missing file or parent directory is created, not an error.
 //! - The replacement is atomic: a failed write leaves the old file whole.
 //! - Writers to one store serialize on an exclusive advisory lock held across
@@ -37,10 +38,10 @@ pub const STORE_READ_MAX: usize = 1024 * 1024;
 ///
 /// The error of the failing read, create, lock, write, or rename.
 pub fn set_line(path: &Path, matches: impl Fn(&str) -> bool, line: Option<&str>) -> Result<(), Errno> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = store_parent(path);
     let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
     let anchor_fd = sys::dir::open_dir(anchor)?;
-    sys::dir::create_dir_all_at(&anchor_fd, parent)?;
+    sys::dir::create_dir_all_at_following(&anchor_fd, parent)?;
     let directory = sys::dir::open_dir(parent)?;
     // The lock file is never renamed, so every writer reaches the same inode
     // even while the store itself is replaced. The lock drops at the end of
@@ -63,6 +64,17 @@ pub fn set_line(path: &Path, matches: impl Fn(&str) -> bool, line: Option<&str>)
     write_lines(&directory, path, text.as_bytes())
 }
 
+/// The directory of a store path.
+///
+/// A bare relative file name has an empty parent, which no `open` accepts, so
+/// it is normalized to the current directory.
+fn store_parent(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 /// The lock sibling of a store: one stable name for every writer.
 fn lock_name(path: &Path) -> OsString {
     let mut name = OsString::from(".");
@@ -83,6 +95,11 @@ fn read_lines(path: &Path) -> Result<Vec<String>, Errno> {
         Err(error) => return Err(error),
     };
     let read = sys::file::read_capped(&fd, STORE_READ_MAX)?;
+    if read.truncated {
+        // Rewriting from a truncated read would silently drop the tail, so the
+        // store is left untouched and the caller sees the refusal.
+        return Err(Errno::OVERFLOW);
+    }
     let text = String::from_utf8_lossy(&read.bytes);
     Ok(text.lines().map(|line| line.trim_end_matches('\r').to_owned()).filter(|line| !line.is_empty()).collect())
 }
@@ -170,6 +187,40 @@ mod tests {
     #[test]
     fn the_read_cap_is_one_mib() {
         assert_eq!(STORE_READ_MAX, 1024 * 1024);
+    }
+
+    #[test]
+    fn an_over_cap_store_is_refused_instead_of_losing_its_tail() {
+        let tree = Tree::new("over-cap");
+        let path = tree.file("list");
+        let seed = "x".repeat(STORE_READ_MAX + 10);
+        fs::write(&path, &seed).expect("seed");
+
+        let error = set_line(&path, |_| false, Some("new")).expect_err("an over-cap store is not rewritten");
+
+        assert_eq!(error, rustix::io::Errno::OVERFLOW);
+        assert_eq!(fs::read_to_string(&path).expect("read"), seed, "the unseen tail survives");
+    }
+
+    #[test]
+    fn a_bare_file_name_has_a_current_directory_parent() {
+        use std::path::Path;
+
+        assert_eq!(super::store_parent(Path::new("list")), Path::new("."));
+        assert_eq!(super::store_parent(Path::new("/a/list")), Path::new("/a"));
+    }
+
+    #[test]
+    fn a_store_under_a_symlinked_parent_is_written() {
+        let tree = Tree::new("symlink");
+        let real = tree.0.join("real");
+        fs::create_dir_all(&real).expect("the real directory");
+        std::os::unix::fs::symlink(&real, tree.0.join("link")).expect("the symlink");
+        let path = tree.0.join("link/list");
+
+        set_line(&path, |_| false, Some("only")).expect("the store writes through the link");
+
+        assert_eq!(fs::read_to_string(real.join("list")).expect("read"), "only\n");
     }
 
     #[test]

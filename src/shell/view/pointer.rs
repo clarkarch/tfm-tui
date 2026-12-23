@@ -62,7 +62,7 @@ impl ShellView {
 /// the second pane also makes it the active one.
 pub(super) fn attach_click_handlers(
     sidebar: &View,
-    files: [&View; 2],
+    files: [&super::FileWidgets; 2],
     preview: &View,
     terminal: &View,
     proxy: &AppProxy,
@@ -71,17 +71,20 @@ pub(super) fn attach_click_handlers(
     sidebar.on_click(move |_, _| {
         let _ = sidebar_proxy.send(RuntimeEvent::State(ShellEvent::FocusRegion(WorkspaceRegion::Sidebar)));
     });
-    for (index, view) in files.into_iter().enumerate() {
-        let side = if index == 0 { PaneSide::First } else { PaneSide::Second };
+    for files in files {
+        // The widgets move between slots when a split closes, so the handler
+        // reads the shared cell at event time instead of a captured side.
+        let press_side = std::rc::Rc::clone(&files.side);
         let press_proxy = proxy.clone();
-        view.on_mouse(move |_, event| {
+        files.root.on_mouse(move |_, event| {
             if event.kind == MouseEventKind::Down(MouseButton::Left) {
-                let _ = press_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(side)));
+                let _ = press_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(press_side.get())));
             }
         });
+        let click_side = std::rc::Rc::clone(&files.side);
         let click_proxy = proxy.clone();
-        view.on_click(move |_, _| {
-            let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(side)));
+        files.root.on_click(move |_, _| {
+            let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::FocusPane(click_side.get())));
         });
     }
     let preview_proxy = proxy.clone();

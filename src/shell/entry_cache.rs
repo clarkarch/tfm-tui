@@ -29,6 +29,8 @@ struct Cached {
     hint: Option<FolderKind>,
     folder_icons: bool,
     style: IconStyle,
+    width: u16,
+    layout: BrowserLayout,
     recipe: IconRecipe,
     label: String,
 }
@@ -68,6 +70,8 @@ impl EntryCache {
             && cached.hint == hint
             && cached.folder_icons == folder_icons
             && cached.style == style
+            && cached.width == width
+            && cached.layout == layout
         {
             return (cached.recipe.clone(), cached.label.clone());
         }
@@ -83,6 +87,8 @@ impl EntryCache {
                 hint,
                 folder_icons,
                 style,
+                width,
+                layout,
                 recipe: recipe.clone(),
                 label: label.clone(),
             },
@@ -120,7 +126,7 @@ fn generic_recipe() -> IconRecipe {
 #[cfg(test)]
 mod tests {
     use super::EntryCache;
-    use crate::browser::geometry::BrowserLayout;
+    use crate::browser::geometry::{BrowserLayout, TruncatePosition, WrapMode};
     use crate::fs::listing::{Entry, EntryAccess, EntryKind, SymlinkKind};
     use crate::fs::location::Location;
     use crate::icons::catalog::Catalog;
@@ -295,6 +301,23 @@ mod tests {
         assert_eq!(role(&mut cache, &app, &tool, &hints), "procedural-file");
         tool.executable = true;
         assert_eq!(role(&mut cache, &app, &tool, &hints), "linux-binary", "the stat pass repaints the icon");
+    }
+
+    #[test]
+    fn a_truncate_position_change_rerenders_the_cached_label() {
+        let app = TestApp::new(80, 24);
+        let catalog = Catalog::embedded().expect("the embedded manifest should parse");
+        let hints = FolderHints::default();
+        let mut cache = EntryCache::default();
+        let target = entry("a_long_file_name.txt", EntryKind::File, EntryAccess::Writable);
+        let settings = IconSettings::default();
+        let right = BrowserLayout::new(20, 5, 0, 3, 1, WrapMode::None, TruncatePosition::Right);
+        let left = BrowserLayout::new(20, 5, 0, 3, 1, WrapMode::None, TruncatePosition::Left);
+
+        let (_, right_label) = cache.get(&app, &target, 8, right, &hints, Some(&catalog), true, settings);
+        let (_, left_label) = cache.get(&app, &target, 8, left, &hints, Some(&catalog), true, settings);
+
+        assert_ne!(right_label, left_label, "the truncate position is part of the label cache key");
     }
 
     #[test]

@@ -35,7 +35,9 @@ pub(crate) fn saved(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, generation: u64
             }
         };
         runtime.apply_state_event(cx, event);
-        if runtime.save.last_error().is_some() {
+        // A retry only helps while a writer exists and the failure streak has
+        // room left. Otherwise the error stays visible without a timer loop.
+        if runtime.save.last_error().is_some() && runtime.save.retryable() {
             super::super::effects::quit::schedule_config_retry(runtime, cx.app());
         } else {
             super::super::effects::quit::cancel_config_retry(runtime, cx.app());
@@ -78,6 +80,61 @@ fn reset_toast(pending: &mut Option<u64>, generation: u64, result: &Result<(), S
 #[cfg(test)]
 mod tests {
     use super::reset_toast;
+    use crate::fs::location::Location;
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::runtime::resolve::ResolveJob;
+    use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use crate::shell::state::ShellEvent;
+    use opentui::testing::TestApp;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn a_writerless_session_starts_no_save() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(runtime.borrow().writer.is_none(), "the test runtime has no config file");
+
+        runtime
+            .borrow_mut()
+            .save_config(&crate::config::writer::ConfigChange::ThemeMode(crate::theme::ThemeMode::Light));
+
+        assert!(!runtime.borrow().save.is_saving(), "no job is started without a writer");
+        assert_eq!(runtime.borrow().save.queued(), 0, "nothing reaches the save pool");
+    }
+
+    #[test]
+    fn changing_the_path_draft_invalidates_a_submitted_resolve() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            // A processor that never settles, so the resolve stays in flight.
+            runtime.resolve.replace_processor(Arc::new(|_job: ResolveJob| {}));
+            let _ = runtime.state.transition(ShellEvent::OpenPathEditor { draft: "child".to_owned() });
+        }
+        let generation = runtime.borrow_mut().resolve.submit(
+            "child".to_owned(),
+            Location::Directory(tree.root.clone()),
+            None,
+            app.proxy(),
+        );
+        assert!(runtime.borrow().resolve.is_resolving(), "the submitted resolve is in flight");
+
+        app.proxy()
+            .send(RuntimeEvent::State(ShellEvent::ChangePathDraft { draft: "other".to_owned() }))
+            .expect("the draft change sends");
+        app.advance(Duration::ZERO);
+
+        assert!(!runtime.borrow().resolve.is_resolving(), "a newer draft drops the older resolve");
+        assert_eq!(
+            runtime.borrow_mut().resolve.settle(generation, Ok(Location::Recent)),
+            None,
+            "the superseded result can neither navigate nor raise a notice"
+        );
+    }
 
     #[test]
     fn the_reset_toast_waits_for_its_own_successful_settle() {

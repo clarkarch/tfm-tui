@@ -10,8 +10,13 @@ use super::render;
 /// dropping emptied source sections. Unknown keys and sections survive
 /// untouched.
 pub(super) fn normalize_legacy_sections(table: &mut Table) {
-    for legacy in ["theme", "ui", "browser"] {
-        normalize_moved_section(table, legacy);
+    // Both this path and the loader rank legacy sections the same way, so a
+    // save never changes which duplicate spelling wins.
+    let mut legacy: Vec<String> =
+        table.keys().filter(|section| schema::legacy_section_rank(section).is_some()).cloned().collect();
+    legacy.sort_by_key(|section| schema::legacy_section_rank(section).unwrap_or(u8::MAX));
+    for legacy in legacy {
+        normalize_moved_section(table, &legacy);
     }
     // A key can also move out of a current section, such as
     // `[appearance] thumbnail-fit` now living in `[file-view]`.
@@ -48,13 +53,20 @@ fn normalize_moved_section(table: &mut Table, section: &str) {
         let Some(target) = render::section_table_mut(table, target_section) else {
             continue;
         };
-        // The surface section wins duplicates; never overwrite it.
-        if !target.contains_key(target_key) {
-            // Old spellings such as "on" or `true` land canonically.
-            let canonical = schema::validate(*config_key, value)
-                .map_or_else(|_| value.clone(), |setting| render::setting_value_to_toml(&setting));
-            target.insert(target_key.to_owned(), canonical);
+        if let Some(existing) = target.get(target_key) {
+            // The surface section wins duplicates, but only while it holds a
+            // valid value: an invalid current entry must not shadow the legacy
+            // one, or loading would disagree with what the save kept.
+            if schema::validate(*config_key, existing).is_ok() {
+                handled.push(old_key.clone());
+            }
+            continue;
         }
+        // Old spellings such as "on" or `true` land canonically.
+        let migrated = schema::legacy_value(*config_key, value);
+        let canonical = schema::validate(*config_key, &migrated)
+            .map_or_else(|_| migrated, |setting| render::setting_value_to_toml(&setting));
+        target.insert(target_key.to_owned(), canonical);
         handled.push(old_key.clone());
     }
     if handled.is_empty() {

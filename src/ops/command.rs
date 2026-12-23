@@ -14,27 +14,51 @@
 use super::{Fault, OpControls, OpEvent, OpId};
 use crate::sys::file::File;
 use crate::sys::{file, proc};
+use crate::work::{PhaseView, Priority, WorkPool};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The stderr text kept for one failure.
 const STDERR_MAX: usize = 8 * 1024;
 /// The stdout text kept for Capture.
 const STDOUT_MAX: usize = 256 * 1024;
-fn reaper() -> &'static Mutex<crate::work::WorkPool<Child>> {
-    static REAPER: OnceLock<Mutex<crate::work::WorkPool<Child>>> = OnceLock::new();
+
+/// Reaper workers: enough that one long-lived child cannot stall the next reap.
+const REAP_WORKERS: usize = 4;
+
+/// The process-wide pool that waits detached children out.
+///
+/// It is a static, so shutdown never joins a worker stuck on a child that
+/// outlives tfm.
+static REAPER: OnceLock<Arc<WorkPool<Child>>> = OnceLock::new();
+
+fn reaper() -> &'static Arc<WorkPool<Child>> {
     REAPER.get_or_init(|| {
-        Mutex::new(crate::work::WorkPool::new(
-            1,
-            Arc::new(|mut child: Child| {
-                let _ = proc::wait_child(&mut child);
-            }),
-        ))
+        let processor: Arc<dyn Fn(Child) + Send + Sync> = Arc::new(|mut child: Child| {
+            let _ = proc::wait_child(&mut child);
+        });
+        Arc::new(WorkPool::new(REAP_WORKERS, processor))
     })
+}
+
+/// Hands one detached child to the shared reaper pool.
+///
+/// The pool waits the child out, so the caller returns at once even for a
+/// long-lived child.
+fn reap_detached(child: Child) {
+    let pool = reaper();
+    // A pool that could not start takes no job; wait in place rather than
+    // dropping the child as a zombie.
+    if pool.phase() == PhaseView::Stopped {
+        let mut child = child;
+        let _ = proc::wait_child(&mut child);
+        return;
+    }
+    pool.enqueue(child, Priority::Backlog, Duration::ZERO);
 }
 
 /// How a command was launched.
@@ -83,31 +107,44 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
         return Err(Fault::Failed("The command is empty.".to_owned()));
     }
     let (program, rest) = spec.argv.split_first().ok_or_else(|| Fault::Failed("The command is empty.".to_owned()))?;
-    let out_fd = proc::memfd("tfm-stdout").map_err(|error| Fault::Failed(error.to_string()))?;
-    let err_fd = proc::memfd("tfm-stderr").map_err(|error| Fault::Failed(error.to_string()))?;
-    let out_child = proc::dup(&out_fd).map_err(|error| Fault::Failed(error.to_string()))?;
-    let err_child = proc::dup(&err_fd).map_err(|error| Fault::Failed(error.to_string()))?;
     let mut command = Command::new(program);
     command.args(rest.iter().map(OsString::as_os_str));
     command.current_dir(&spec.directory);
     command.stdin(Stdio::null());
-    command.stdout(Stdio::from(File::from(out_child)));
-    command.stderr(Stdio::from(File::from(err_child)));
     command.process_group(0);
+    // A detached child's output is nobody's: pipes nobody drains would block it
+    // on a full buffer, so it gets no output at all.
+    if spec.mode == CommandMode::Detached {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    } else {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
     let mut child = command.spawn().map_err(|error| Fault::Failed(error.to_string()))?;
 
     if spec.mode == CommandMode::Detached {
-        if let Ok(reaper) = reaper().lock() {
-            reaper.enqueue(child, crate::work::Priority::Visible(0), Duration::ZERO);
-        } else {
-            let _ = proc::kill_group(child.id());
-        }
+        reap_detached(child);
         (sink)(OpEvent::Progress { id, copied: 1, total: 1, unit: super::ProgressUnit::Members });
         return Ok(());
     }
 
+    // Pipes drained as the child runs: each stream is kept only up to its cap
+    // and the rest is read and dropped, so neither the child nor the memory
+    // grows without bound.
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    if let Some(pipe) = stdout.as_ref() {
+        proc::set_nonblock(pipe).map_err(|error| Fault::Failed(error.to_string()))?;
+    }
+    if let Some(pipe) = stderr.as_ref() {
+        proc::set_nonblock(pipe).map_err(|error| Fault::Failed(error.to_string()))?;
+    }
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+
     let started = std::time::Instant::now();
     let status: Option<ExitStatus> = loop {
+        drain(stdout.as_ref(), &mut out, STDOUT_MAX)?;
+        drain(stderr.as_ref(), &mut err, STDERR_MAX)?;
         if controls.cancelled() {
             let _ = proc::kill_group(child.id());
             let _ = proc::wait_child(&mut child);
@@ -132,16 +169,11 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
             }
         }
     };
-    let _ = rustix::fs::seek(&out_fd, rustix::fs::SeekFrom::Start(0));
-    let _ = rustix::fs::seek(&err_fd, rustix::fs::SeekFrom::Start(0));
-    let stdout = String::from_utf8_lossy(
-        &file::read_capped(&out_fd, STDOUT_MAX).map_err(|error| Fault::Failed(error.to_string()))?.bytes,
-    )
-    .into_owned();
-    let mut stderr_bytes =
-        file::read_capped(&err_fd, STDERR_MAX).map_err(|error| Fault::Failed(error.to_string()))?.bytes;
-    stderr_bytes.truncate(STDERR_MAX);
-    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    // Whatever the child wrote before it exited is still in the pipes.
+    drain(stdout.as_ref(), &mut out, STDOUT_MAX)?;
+    drain(stderr.as_ref(), &mut err, STDERR_MAX)?;
+    let stdout = String::from_utf8_lossy(&out).into_owned();
+    let stderr = String::from_utf8_lossy(&err).into_owned();
     if spec.mode == CommandMode::Capture {
         (sink)(OpEvent::CommandOutput { id, stdout, stderr: stderr.clone() });
     }
@@ -153,6 +185,37 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
             Err(Fault::Failed(format!("Stopped with {code}: {first}")))
         }
         None => Err(Fault::Failed("The command did not finish.".to_owned())),
+    }
+}
+
+/// Drain one child pipe into `out`, keeping at most `cap` bytes.
+///
+/// Past the cap the bytes are still read and dropped, so the child never
+/// blocks on a full pipe and the caller never grows past the cap. A closed or
+/// idle pipe ends the drain.
+fn drain<Fd: rustix::fd::AsFd>(fd: Option<&Fd>, out: &mut Vec<u8>, cap: usize) -> Result<(), Fault> {
+    use crate::sys::proc::ReadState;
+
+    let Some(fd) = fd else {
+        return Ok(());
+    };
+    loop {
+        if out.len() >= cap {
+            let mut scratch = [0_u8; 8192];
+            match rustix::io::read(fd, &mut scratch) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => {}
+                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
+                Err(error) => return Err(Fault::Failed(error.to_string())),
+            }
+        } else {
+            match proc::read_fd_capped(fd, out, cap) {
+                Ok(ReadState::WouldBlock | ReadState::Eof) => return Ok(()),
+                Ok(ReadState::Full) => {}
+                Err(error) => return Err(Fault::Failed(error.to_string())),
+            }
+        }
     }
 }
 
@@ -294,6 +357,76 @@ mod tests {
         );
         assert!(run(&sink, &controls, crate::ops::OpId::new(1), &spec).is_ok());
         assert!(events.lock().expect("lock").first().is_some_and(|len| *len > 100_000));
+    }
+
+    #[test]
+    fn a_huge_captured_output_is_truncated_at_the_cap() {
+        use super::{CommandMode, CommandSpec, STDOUT_MAX, run};
+        use std::sync::{Arc, Mutex};
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = Arc::clone(&events);
+        let sink: crate::ops::EventSink = Arc::new(move |event| {
+            if let crate::ops::OpEvent::CommandOutput { stdout, .. } = event {
+                sink_events.lock().expect("lock").push(stdout.len());
+            }
+        });
+        let controls = crate::ops::OpControls::default();
+        // Twice the cap: the child must still be able to finish.
+        let argv = vec![OsString::from("sh"), OsString::from("-c"), OsString::from("head -c 600000 /dev/zero")];
+        let spec = CommandSpec::new(
+            argv,
+            std::path::PathBuf::from("/"),
+            CommandMode::Capture,
+            std::time::Duration::from_secs(10),
+        );
+
+        assert!(run(&sink, &controls, crate::ops::OpId::new(8), &spec).is_ok());
+        assert_eq!(events.lock().expect("lock").first(), Some(&STDOUT_MAX), "the kept output stops at the cap");
+    }
+
+    #[test]
+    fn a_long_detached_child_does_not_delay_the_next_reap() {
+        use super::{CommandMode, CommandSpec, run};
+        use crate::ops::OpControls;
+        use std::sync::Arc;
+
+        let sink: crate::ops::EventSink = Arc::new(|_| {});
+        let controls = OpControls::default();
+        let stamp =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |value| value.as_nanos());
+        let pidfile = std::env::temp_dir().join(format!("tfm-reap-{}-{stamp}", std::process::id()));
+        let spec = |line: String| {
+            CommandSpec::new(
+                vec![OsString::from("sh"), OsString::from("-c"), OsString::from(line)],
+                std::path::PathBuf::from("/"),
+                CommandMode::Detached,
+                std::time::Duration::from_secs(30),
+            )
+        };
+        assert!(run(&sink, &controls, crate::ops::OpId::new(9), &spec("sleep 5".to_owned())).is_ok());
+        let short = format!("echo $$ > '{}'; exit 0", pidfile.display());
+        assert!(run(&sink, &controls, crate::ops::OpId::new(10), &spec(short)).is_ok());
+
+        let mut pid = None;
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(&pidfile) {
+                pid = Some(text.trim().to_owned());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid = pid.expect("the short child wrote its pid");
+        let mut zombie = false;
+        for _ in 0..300 {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                let _ = std::fs::remove_file(&pidfile);
+                return;
+            };
+            let state = stat.rsplit_once(')').and_then(|(_, tail)| tail.split_whitespace().next());
+            zombie |= matches!(state, Some("Z"));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the short child was never reaped (seen as a zombie: {zombie})");
     }
 
     #[test]

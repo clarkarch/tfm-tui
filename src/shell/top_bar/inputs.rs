@@ -15,12 +15,15 @@ use opentui::prelude::{SelectionColors, Theme as OpenTheme, Widget};
 impl TopBarView {
     /// Give native focus to the active toolbar control.
     pub(crate) fn focus_toolbar(&self, mode: Option<&ToolbarMode>) {
-        self.input_adapter.set(match mode {
-            Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
-            Some(ToolbarMode::Search) => ToolbarPhase::Search,
-            Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
-            None => ToolbarPhase::Off,
-        });
+        self.input_adapter.set(
+            self.side.get(),
+            match mode {
+                Some(ToolbarMode::PathEditor { .. }) => ToolbarPhase::PathEditor,
+                Some(ToolbarMode::Search) => ToolbarPhase::Search,
+                Some(ToolbarMode::SortMenu { .. }) => ToolbarPhase::SortMenu,
+                None => ToolbarPhase::Off,
+            },
+        );
         match mode {
             Some(ToolbarMode::PathEditor { draft }) => {
                 // Seed the field before it takes focus. While it is focused the

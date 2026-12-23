@@ -334,14 +334,51 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Option<Json> {
         let start = self.pos;
-        while matches!(self.peek(), Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) {
+        if self.peek() == Some(b'-') {
             self.pos = self.pos.saturating_add(1);
         }
-        if start == self.pos {
-            return None;
+        // The integer part is `0` or a nonzero digit followed by any digits.
+        match self.peek()? {
+            b'0' => self.pos = self.pos.saturating_add(1),
+            b'1'..=b'9' => {
+                self.digits();
+            }
+            _ => return None,
+        }
+        let mut integer = true;
+        if self.peek() == Some(b'.') {
+            integer = false;
+            self.pos = self.pos.saturating_add(1);
+            if !self.digits() {
+                return None;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            integer = false;
+            self.pos = self.pos.saturating_add(1);
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos = self.pos.saturating_add(1);
+            }
+            if !self.digits() {
+                return None;
+            }
         }
         let text = std::str::from_utf8(self.text.get(start..self.pos)?).ok()?;
+        if integer && let Ok(value) = text.parse::<usize>() {
+            // The writer emits counts as integers, and f64 would round a
+            // count above 2^53, losing its last digit on a round trip.
+            return Some(Json::Integer(value));
+        }
         text.parse::<f64>().ok().map(Json::Number)
+    }
+
+    /// Consume one or more decimal digits, reporting whether any were present.
+    fn digits(&mut self) -> bool {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos = self.pos.saturating_add(1);
+        }
+        self.pos > start
     }
 }
 
@@ -396,6 +433,28 @@ mod tests {
         assert!(Json::parse(&deep).is_none());
         let deep_objects = format!("{}{}", "{\"a\":".repeat(500), "1".to_owned() + &"}".repeat(500));
         assert!(Json::parse(&deep_objects).is_none());
+    }
+
+    #[test]
+    fn accepts_the_json_number_grammar() {
+        for text in ["0", "-0", "1", "-12", "0.5", "-0.5", "1e3", "1E+3", "1e-3", "10"] {
+            assert!(Json::parse(text).is_some(), "{text} is a JSON number");
+        }
+    }
+
+    #[test]
+    fn rejects_non_json_number_spellings() {
+        for text in ["+1", "01", "1.", ".5", "-.5", "1e", "1e+", "--1", "1..2", "-"] {
+            assert!(Json::parse(text).is_none(), "{text} is not a JSON number");
+        }
+    }
+
+    #[test]
+    fn a_large_integer_keeps_every_digit_through_render_and_parse() {
+        // 2^53 + 1 is not representable in f64, so only the integer path keeps it.
+        let count = usize::try_from(9_007_199_254_740_993u64).expect("a 64-bit target");
+        let value = Json::Integer(count);
+        assert_eq!(Json::parse(&value.render()), Some(Json::Integer(count)));
     }
 
     #[test]

@@ -270,8 +270,15 @@ pub fn release_remote_dir(handle: u32) -> Vec<u8> {
 
 /// Serves `bytes` under `meta`, base64 encoded and chunked, then ended with an
 /// empty `m=0` frame.
+///
+/// Empty content still gets one typed `m=1` frame before the terminator: a bare
+/// `m=0` frame carries no kind, and the receiver would abort the whole drop
+/// because it never learned what the entry was.
 #[must_use]
 pub fn serve_data(meta: &str, bytes: &[u8]) -> Vec<Vec<u8>> {
+    if bytes.is_empty() {
+        return vec![framed(format!("{meta}:m=1").as_bytes(), b""), frame(&format!("{meta}:m=0"))];
+    }
     chunked(meta, bytes)
 }
 
@@ -522,6 +529,15 @@ mod tests {
     }
 
     #[test]
+    fn empty_served_content_still_names_its_kind() {
+        assert_eq!(
+            serve_data("t=r:x=1:X=3", b""),
+            [b"\x1b]72;t=r:x=1:X=3:m=1;\x1b\\".to_vec(), b"\x1b]72;t=r:x=1:X=3:m=0\x1b\\".to_vec(),],
+            "a bare terminator would leave the receiver without a kind"
+        );
+    }
+
+    #[test]
     fn a_payload_at_the_chunk_limit_stays_one_chunk() {
         // 3072 bytes encode to exactly 4096 characters, the limit.
         let frames = present(&[b'a'; 3072]);
@@ -546,7 +562,11 @@ mod tests {
             serve_data("t=k:x=1", b"abc"),
             [b"\x1b]72;t=k:x=1:m=0;YWJj\x1b\\".to_vec(), b"\x1b]72;t=k:x=1:m=0\x1b\\".to_vec(),]
         );
-        assert_eq!(serve_data("t=e:y=0", b""), [b"\x1b]72;t=e:y=0:m=0\x1b\\".to_vec()]);
+        assert_eq!(
+            serve_data("t=e:y=0", b""),
+            [b"\x1b]72;t=e:y=0:m=1;\x1b\\".to_vec(), b"\x1b]72;t=e:y=0:m=0\x1b\\".to_vec()],
+            "empty content still names its kind before the terminator"
+        );
     }
 
     #[test]

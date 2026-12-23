@@ -8,6 +8,7 @@
 use super::{Conflict, Fault, Landing, MoveJob, OpControls, OpEvent, ProgressUnit, TrashJob, check_guard, split};
 use crate::fs::trash;
 use crate::sys::dir;
+use std::path::Path;
 
 pub(super) fn run(
     sink: &super::EventSink,
@@ -29,12 +30,40 @@ pub(super) fn run(
             (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
             Ok(())
         }
-        Err(Fault::Failed(message) | Fault::Partial(message)) if target.exists() => {
+        Err(Fault::Failed(message) | Fault::Partial(message)) if trashed_entry_present(&target) => {
             Err(Fault::Partial(format!("{} stays in Trash; couldn't remove the source: {message}", target.display())))
         }
         Err(error) => {
             let _ = trash::remove_info(&job.root, &claim.files_name);
             Err(error)
         }
+    }
+}
+
+/// Whether the Trash copy of an entry is there, never following a link.
+///
+/// A trashed dangling symlink is still a trashed entry: its info file must
+/// survive, so the presence test is a no-follow stat, not `exists`.
+fn trashed_entry_present(path: &Path) -> bool {
+    crate::sys::stat::lstat(path).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trashed_entry_present;
+
+    #[test]
+    fn a_dangling_trashed_link_still_counts_as_present() {
+        let root = std::env::temp_dir().join(format!("tfm-trash-present-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the tree");
+        let dangling = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("missing"), &dangling).expect("the link");
+
+        assert!(!dangling.exists(), "exists follows the link and misses it");
+        assert!(trashed_entry_present(&dangling), "the entry itself is there");
+        assert!(!trashed_entry_present(&root.join("absent")));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

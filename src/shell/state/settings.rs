@@ -477,7 +477,13 @@ impl ShellState {
         if let Some(first) = rows.first() {
             let selected =
                 focus.selected().filter(|selected| rows.iter().any(|row| row.id == *selected)).unwrap_or(first.id);
-            focus.set_selected(selected);
+            if matches!(focus, super::SettingsFocus::Open { cursor: super::SettingsCursor::NoResults, .. }) {
+                // A search that matched nothing keeps its query; the retarget
+                // path cannot leave `NoResults`, so name the cursor explicitly.
+                *focus = super::SettingsFocus::Open { query, cursor: super::SettingsCursor::Search { selected } };
+            } else {
+                focus.set_selected(selected);
+            }
         } else if focus.is_open() {
             *focus = super::SettingsFocus::Open { query, cursor: super::SettingsCursor::NoResults };
         }
@@ -489,6 +495,7 @@ impl ShellState {
 mod tests {
     use super::*;
     use crate::shell::layout::ShellViewport;
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, SettingsCursor, SettingsFocus};
 
     fn state() -> ShellState {
         ShellState::new_with_settings(
@@ -522,5 +529,24 @@ mod tests {
         let effects = state.save_succeeded();
         assert_eq!(effects, vec![ShellEffect::Notice(None)]);
         assert_eq!(state.notice(), None, "the successful retry clears the failure");
+    }
+
+    #[test]
+    fn a_theme_change_leaves_a_no_results_search_for_the_first_row() {
+        let mut state = state();
+        state.transition(ShellEvent::OpenMenu { source: MenuOpenSource::Escape, settings: ThemeSettings::default() });
+        state.transition(ShellEvent::ActivateRoot(RootMenuItem::Settings));
+        if let ShellMode::Menu { view: MenuView::Settings { focus, .. }, .. } = &mut state.mode {
+            *focus = SettingsFocus::Open { query: String::new(), cursor: SettingsCursor::NoResults };
+        }
+
+        let effects = state.theme_settings_changed(ThemeSettings::default());
+
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        let Some(MenuView::Settings { focus, .. }) = state.menu_view() else {
+            panic!("the Settings menu is open");
+        };
+        assert!(!matches!(focus.cursor(), SettingsCursor::NoResults), "a match moves the cursor off NoResults");
+        assert!(focus.selected().is_some());
     }
 }

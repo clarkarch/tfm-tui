@@ -143,46 +143,55 @@ pub fn plan(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Result<BulkP
     if stem.is_empty() {
         return Err(BulkError::EmptyStem);
     }
-    let width = entries.len().to_string().len();
+    let width = entries.len().to_string().len().max(2);
     let mut pairs = Vec::with_capacity(entries.len());
     let mut seen = BTreeSet::new();
     for (index, from) in entries.iter().enumerate() {
-        let is_dir = crate::sys::stat::lstat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata));
-        let extension = if is_dir {
-            None
-        } else {
-            from.extension().map(|extension| {
-                let mut with_dot = OsString::from(".");
-                with_dot.push(extension);
-                with_dot
-            })
-        };
-        let number = index + 1;
-        let width = width.max(2);
-        let mut name = match style {
-            NumberStyle::Plain => format!("{stem} {number}"),
-            NumberStyle::Padded => format!("{stem}-{number:0width$}"),
-            NumberStyle::Parenthesized => format!("{stem} ({number})"),
-        };
-        if let Some(extension) = extension {
-            name.push_str(&extension.to_string_lossy());
-        }
+        let name = generated_name(stem, style, index + 1, width, from);
         let bytes = name.clone().into_bytes();
         if bytes.len() > NAME_MAX {
             return Err(BulkError::InvalidName { name });
         }
         validate(&OsString::from_vec(bytes.clone())).map_err(|_| BulkError::InvalidName { name: name.clone() })?;
-        let lower = name.clone();
-        if !seen.insert(lower.clone()) {
+        let target = from.parent().unwrap_or_else(|| Path::new(".")).join(&name);
+        // Two entries collide only when they land on the same full path: the
+        // same name in different directories is two independent targets.
+        if !seen.insert(target.clone()) {
             return Err(BulkError::Duplicate { name });
         }
-        let target = from.parent().unwrap_or_else(|| Path::new(".")).join(&name);
         if target != *from && crate::sys::stat::lstat(&target).is_ok() {
             return Err(BulkError::Existing { path: target });
         }
         pairs.push(RenamePair { from: from.clone(), to: OsString::from_vec(bytes) });
     }
     Ok(BulkPlan { pairs })
+}
+
+/// The extension a generated name keeps: none for a directory, else the
+/// original extension with its dot.
+fn kept_extension(from: &Path) -> Option<OsString> {
+    if crate::sys::stat::lstat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata)) {
+        return None;
+    }
+    from.extension().map(|extension| {
+        let mut with_dot = OsString::from(".");
+        with_dot.push(extension);
+        with_dot
+    })
+}
+
+/// One generated name for `from`, shared by the plan and the preview so they
+/// can never disagree.
+fn generated_name(stem: &str, style: NumberStyle, number: usize, width: usize, from: &Path) -> String {
+    let mut name = match style {
+        NumberStyle::Plain => format!("{stem} {number}"),
+        NumberStyle::Padded => format!("{stem}-{number:0width$}"),
+        NumberStyle::Parenthesized => format!("{stem} ({number})"),
+    };
+    if let Some(extension) = kept_extension(from) {
+        name.push_str(&extension.to_string_lossy());
+    }
+    name
 }
 
 /// The names a plan would generate, without validating the filesystem.
@@ -195,33 +204,16 @@ pub fn preview_names(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Vec
     entries
         .iter()
         .enumerate()
-        .map(|(index, from)| {
-            let extension = if crate::sys::stat::lstat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata)) {
-                None
-            } else {
-                from.extension().map(|extension| {
-                    let mut with_dot = OsString::from(".");
-                    with_dot.push(extension);
-                    with_dot
-                })
-            };
-            let number = index + 1;
-            let mut name = match style {
-                NumberStyle::Plain => format!("{stem} {number}"),
-                NumberStyle::Padded => format!("{stem}-{number:0width$}"),
-                NumberStyle::Parenthesized => format!("{stem} ({number})"),
-            };
-            if let Some(extension) = extension {
-                name.push_str(&extension.to_string_lossy());
-            }
-            RenamePair { from: from.clone(), to: OsString::from(name) }
+        .map(|(index, from)| RenamePair {
+            from: from.clone(),
+            to: OsString::from(generated_name(stem, style, index + 1, width, from)),
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BulkError, BulkPlan, NumberStyle, PREVIEW_LIMIT, plan};
+    use super::{BulkError, BulkPlan, NumberStyle, PREVIEW_LIMIT, plan, preview_names};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -358,5 +350,32 @@ mod tests {
         let plan = plan("name", NumberStyle::Plain, &[dir]).expect("the plan should build");
         assert_eq!(plan.pairs[0].to, "name 1");
         assert!(Path::new(&plan.pairs[0].to).extension().is_none());
+    }
+
+    #[test]
+    fn the_preview_and_the_plan_generate_the_same_names() {
+        let tree = TempTree::new();
+        let entries = [tree.file("a.txt"), tree.file("b.md")];
+
+        let plan = plan("trip", NumberStyle::Padded, &entries).expect("the plan should build");
+        let preview = preview_names("trip", NumberStyle::Padded, &entries);
+
+        assert_eq!(plan.pairs, preview, "one generator feeds both");
+    }
+
+    #[test]
+    fn a_duplicate_is_keyed_on_the_full_target_path() {
+        let tree = TempTree::new();
+        let one = tree.root.join("one");
+        let two = tree.root.join("two");
+        std::fs::create_dir_all(&one).expect("the first directory");
+        std::fs::create_dir_all(&two).expect("the second directory");
+        let first = one.join("a.txt");
+        let second = two.join("b.txt");
+        std::fs::write(&first, b"x").expect("the first file");
+        std::fs::write(&second, b"x").expect("the second file");
+
+        let plan = plan("same", NumberStyle::Plain, &[first, second]).expect("different directories never collide");
+        assert_eq!(plan.pairs.len(), 2);
     }
 }

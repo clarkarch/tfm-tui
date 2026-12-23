@@ -36,8 +36,16 @@ impl RowGeometry {
     }
 
     /// The viewport height in rows.
+    ///
+    /// A grid's last row does not need its trailing gap to fit, so the gap is
+    /// added back before dividing. Without that, a viewport exactly one gap
+    /// short of a whole row reports one row too few.
     pub(super) fn viewport_rows(&self, content_height: u16) -> u32 {
-        (u32::from(content_height) / self.stride()).max(1)
+        let height = match self {
+            Self::Grid { gap, .. } => u32::from(content_height).saturating_add(u32::from(*gap)),
+            Self::List { .. } => u32::from(content_height),
+        };
+        (height / self.stride()).max(1)
     }
 
     /// The total row count for an entry count.
@@ -154,12 +162,12 @@ pub(super) fn grid_geometry(layout: BrowserLayout, area: (u16, u16), zoom: i8, e
     let (content_width, content_height) = area;
     let metrics = tile_metrics(layout, zoom);
     let stride = metrics.height().saturating_add(layout.gap()).max(1);
-    let viewport_rows = (content_height / stride).max(1);
+    let viewport_rows = (u32::from(content_height).saturating_add(u32::from(layout.gap())) / u32::from(stride)).max(1);
     let columns_full = usize::from(
         GridGeometry::new(content_width, content_height, metrics.width(), metrics.height(), layout.gap()).columns(),
     )
     .max(1);
-    let reserve = entry_count > columns_full.saturating_mul(usize::from(viewport_rows));
+    let reserve = entry_count > columns_full.saturating_mul(usize::try_from(viewport_rows).unwrap_or(usize::MAX));
     let usable_width = if reserve { content_width.saturating_sub(1) } else { content_width };
     let columns = usize::from(
         GridGeometry::new(usable_width, content_height, metrics.width(), metrics.height(), layout.gap()).columns(),

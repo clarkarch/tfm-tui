@@ -1,12 +1,15 @@
 //! The app shell's pure state and transitions.
 //!
 //! The shell has one state owner and one transition owner. [`ShellState::transition`]
-//! is the only event-driven mutator. Two documented seams write state outside
-//! it: `set_preferences`, the mirror sync for the live browser preferences, and
-//! `apply_config_change`, which applies one already-validated `ConfigChange`
-//! (from the loader or the Settings UI) and returns the same kind of effects a
-//! transition does. Both are narrow, total functions over a validated input,
-//! not a second event path.
+//! is the only event-driven mutator. A few narrow seams write state outside it:
+//! `set_preferences` mirrors the live browser preferences, `apply_config_change`
+//! applies one already-validated `ConfigChange` (from the loader or the Settings
+//! UI) and returns the same kind of effects a transition does,
+//! `set_binding_errors` replaces the keymap diagnostics, `context_settings_mut`
+//! and `set_context_document` hand the right-click document to its editor,
+//! `reset_context_settings` restores it, and `reset_to_defaults` restores every
+//! live setting from one default snapshot. Each is a narrow, total function over
+//! a validated input, not a second event path.
 //!
 //! ## States
 //!
@@ -39,7 +42,8 @@
 //! - The active tab's browsing preferences are mirrored into `preferences` so
 //!   view-gated and preference Settings rows follow them. Every browser
 //!   preference transition is followed by the runtime's file-area sync calling
-//!   `set_preferences`, which is the mirror's only writer; the browser domain
+//!   `set_preferences`, the mirror's only incremental writer; `reset_to_defaults`
+//!   restores it together with every other live setting. The browser domain
 //!   stays the source of truth.
 //! - The shell never owns filesystem entries, preview data, or terminal process state.
 //!
@@ -74,7 +78,7 @@ mod toolbar;
 mod workspace;
 
 pub(crate) use effect::ShellEffect;
-pub(crate) use focus::KeyboardOwner;
+pub(crate) use focus::{FocusTarget, KeyboardOwner};
 pub(crate) use lifecycle::OverlayPhase;
 pub(crate) use menu::{
     HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsColumn, SettingsCursor,
@@ -215,36 +219,6 @@ enum ShellMode {
         /// The row or tile to reveal while editing.
         path: std::path::PathBuf,
     },
-}
-
-/// The current focus target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusTarget {
-    /// A workspace region has focus.
-    Workspace(WorkspaceRegion),
-    /// The terminal drawer has focus.
-    Terminal,
-    /// The floating menu has focus.
-    Menu,
-    /// A top-bar toolbar control has focus.
-    Toolbar,
-    /// An anchored context menu has focus.
-    ContextMenu,
-    /// A modal dialog has focus.
-    Dialog,
-    /// An inline editor has focus.
-    InlineEdit,
-}
-
-impl FocusTarget {
-    /// Whether a bare printable key may start a search from here.
-    ///
-    /// Every workspace region qualifies: a place click leaves the keyboard on
-    /// the sidebar and the preview is read-only, so neither may swallow the
-    /// key that the file area would use to search.
-    pub(crate) const fn accepts_type_search(self) -> bool {
-        matches!(self, Self::Workspace(_))
-    }
 }
 
 /// An event that may change the shell state.
@@ -646,11 +620,22 @@ pub(crate) struct ShellState {
 
 impl ShellState {
     /// Apply one event and return the effects that the runtime must apply.
-    #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
     pub(crate) fn transition(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
+        let mut effects = Vec::new();
         if self.overlay_is_closing() && !event.runs_while_overlay_closes() {
-            return Vec::new();
+            if !event.reopens_overlay() {
+                return Vec::new();
+            }
+            // A chained open replaces the closing overlay. Finish its exit at
+            // once so one overlay is ever live and the open is not dropped.
+            effects = self.close_overlay_now();
         }
+        effects.extend(self.apply(event));
+        effects
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one exhaustive event table keeps every transition together")]
+    fn apply(&mut self, event: ShellEvent) -> Vec<ShellEffect> {
         match event {
             ShellEvent::FocusNext { stops } => self.focus_next(stops),
             ShellEvent::FocusPrevious { stops } => self.focus_previous(stops),

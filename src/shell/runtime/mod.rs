@@ -243,6 +243,9 @@ struct ShellRuntime {
     config_file_signature: Option<(i64, u64, i64)>,
     /// Whether the current parse failure was already reported.
     config_watch_error: bool,
+    /// The warnings reported for the last loaded config, so a reload only
+    /// surfaces newly introduced ones.
+    config_warnings: Vec<crate::config::ConfigWarning>,
     resolve: ResolveState,
     /// Both panes, indexed by side. The layout names the active one.
     panes: [PaneRuntime; 2],
@@ -286,8 +289,8 @@ struct ShellRuntime {
     /// The one place the keyboard owner is published for outside readers.
     focus: Arc<std::sync::atomic::AtomicU8>,
     device_pool: Option<Arc<WorkPool<DeviceJob>>>,
-    /// One worker waiting out opened children so they never become zombies.
-    reaper: Option<Arc<WorkPool<std::process::Child>>>,
+    /// A small pool waiting out opened children so they never become zombies.
+    reaper: Option<WorkPool<std::process::Child>>,
     memory_timer: Option<TimerId>,
     icons_pending: Arc<std::sync::atomic::AtomicUsize>,
     notify: NotificationApi,
@@ -431,10 +434,11 @@ impl ShellRuntime {
         {
             pool.shutdown();
         }
-        if let Some(mut reaper) = self.reaper.take()
-            && let Some(pool) = Arc::get_mut(&mut reaper)
-        {
-            pool.shutdown();
+        if let Some(mut reaper) = self.reaper.take() {
+            // A launched child can outlive tfm, and the reaper worker is
+            // blocked in `wait` for it. Detach instead of joining: the worker
+            // still reaps the child, and quit never waits for it.
+            reaper.detach();
         }
     }
 
@@ -1397,6 +1401,39 @@ mod tests {
         run.join().expect("the save runs").expect("the save succeeds");
         let contents = std::fs::read_to_string(&path).expect("the config was written");
         assert!(contents.contains("mode = \"light\""), "the queued toggle lands before quit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quit_does_not_wait_for_a_long_lived_child() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let child = std::process::Command::new("sleep")
+            .arg("5")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the sleeper starts");
+        let mut runtime = runtime.borrow_mut();
+        runtime.reap_child(child);
+        {
+            let reaper = runtime.child_reaper().expect("the reaper pool starts");
+            for _ in 0..1000 {
+                if reaper.queued() == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(reaper.queued(), 0, "the child reaches the worker before quit");
+        }
+        let started = Instant::now();
+        runtime.shutdown_work(&app);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "quit detaches the reaper instead of joining a child that outlives it"
+        );
     }
 
     #[test]
@@ -2989,6 +3026,50 @@ mod tests {
         assert_eq!(runtime.active_pane().tabs.browser().location(), &Location::Directory(child));
         assert!(runtime.active_pane().top_bar.nav_enabled(NavButton::Back));
         assert!(!runtime.active_pane().top_bar.nav_enabled(NavButton::Forward));
+    }
+
+    #[test]
+    fn a_failed_load_leaves_history_on_the_restored_location() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("the child directory should be created");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let root = Location::Directory(tree.root.clone());
+        let child = Location::Directory(child);
+
+        runtime.borrow_mut().navigate_fresh(&app, child.clone(), None);
+        wait_listing_ready(&app, &runtime);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().location(), &child);
+
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(tree.root.join("missing")), None);
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                let runtime = runtime.borrow();
+                runtime.active_pane().tabs.browser().location() == &child
+                    && matches!(runtime.active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. })
+            }),
+            "the failed load rolls back to the previous listing"
+        );
+        {
+            let runtime = runtime.borrow();
+            let history = runtime.active_pane().tabs.history();
+            assert_eq!(
+                history.current().map(|entry| &entry.location),
+                Some(&child),
+                "the cursor names the shown entry"
+            );
+            assert!(!history.can_forward(), "the failed visit left no forward branch");
+        }
+
+        runtime.borrow_mut().navigate_history(&app, false);
+        assert_eq!(runtime.borrow().active_pane().tabs.browser().location(), &root, "back reaches the launch entry");
+        runtime.borrow_mut().navigate_history(&app, true);
+        assert_eq!(
+            runtime.borrow().active_pane().tabs.browser().location(),
+            &child,
+            "forward replays the good entry, never the failed one"
+        );
     }
 
     #[test]
@@ -6497,10 +6578,11 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         let generation = walking_search(&runtime, &app);
+        let pane_generation = runtime.borrow().pane(PaneSide::First).pane_generation;
 
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
-                side: PaneSide::First,
+                pane_generation,
                 epoch: 0,
                 generation,
                 hits: vec![search_hit("one"), search_hit("two")],
@@ -6512,7 +6594,7 @@ mod tests {
 
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
-                side: PaneSide::First,
+                pane_generation,
                 epoch: 0,
                 generation,
                 hits: vec![search_hit("three")],
@@ -6524,7 +6606,7 @@ mod tests {
 
         app.proxy()
             .send(super::RuntimeEvent::SearchSettled {
-                side: PaneSide::First,
+                pane_generation,
                 epoch: 0,
                 generation,
                 outcome: crate::fs::search::SearchOutcome::Found(Vec::new()),
@@ -6536,7 +6618,7 @@ mod tests {
         let generation = walking_search(&runtime, &app);
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
-                side: PaneSide::First,
+                pane_generation,
                 epoch: 0,
                 generation,
                 hits: vec![search_hit("again")],
@@ -7356,9 +7438,8 @@ mod tests {
             "both panes share a search generation, the case the pane context must separate"
         );
 
-        let epoch = runtime.borrow().pane(PaneSide::Second).listing_epoch;
         runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
-            this.search_batch(&app, epoch, generation, vec![search_hit("hit")], 7);
+            this.search_batch(&app, generation, vec![search_hit("hit")], 7);
         });
 
         let walking = |side| match runtime.borrow().pane(side).tabs.browser().search() {
@@ -7416,9 +7497,10 @@ mod tests {
         }
         assert!(runtime.borrow().active_pane().listing_epoch > epoch, "the tab switch bumps the epoch");
 
+        let pane_generation = runtime.borrow().pane(PaneSide::First).pane_generation;
         app.proxy()
             .send(super::RuntimeEvent::SearchBatch {
-                side: PaneSide::First,
+                pane_generation,
                 epoch,
                 generation,
                 hits: vec![search_hit("stale")],

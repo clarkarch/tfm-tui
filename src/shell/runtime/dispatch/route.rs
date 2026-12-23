@@ -1,6 +1,7 @@
 //! The runtime event router.
 
 use super::super::{RuntimeEvent, ShellRuntime};
+use crate::shell::tab_strip_view::TabInput;
 use opentui::prelude::Cx;
 use std::sync::Arc;
 
@@ -13,7 +14,11 @@ impl ShellRuntime {
             RuntimeEvent::Action(action) => super::input::action(self, cx, *action),
             RuntimeEvent::Tab { side, input } => {
                 let (side, input) = (*side, *input);
-                self.in_pane(cx.app(), side, false, |this| super::tabs::input(this, cx, input));
+                // A hover only paints the chip under the pointer: it must not
+                // leave the hovered pane owning the keyboard. Every other tab
+                // input is a deliberate click, so that pane becomes active.
+                let restore = matches!(input, TabInput::Hover { .. });
+                self.in_pane(cx.app(), side, restore, |this| super::tabs::input(this, cx, input));
             }
             RuntimeEvent::KeyChange(change) => super::input::key_change(self, cx, change),
             RuntimeEvent::CapturePress(shortcut) => super::input::capture_press(self, cx, shortcut),
@@ -164,7 +169,10 @@ impl ShellRuntime {
                 let (side, click) = (*side, click.clone());
                 self.in_pane(cx.app(), side, false, |this| super::topbar::click(this, cx, click));
             }
-            RuntimeEvent::SortRightClick => super::topbar::sort_right_click(self, cx),
+            RuntimeEvent::SortRightClick { side } => {
+                let side = *side;
+                self.in_pane(cx.app(), side, false, |this| super::topbar::sort_right_click(this, cx));
+            }
             RuntimeEvent::TopBarHover { side, target, hovered } => {
                 let (side, target, hovered) = (*side, *target, *hovered);
                 self.in_pane(cx.app(), side, true, |this| super::topbar::hover(this, cx, target, hovered));
@@ -213,20 +221,29 @@ impl ShellRuntime {
                 let (side, epoch, generation) = (*side, *epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, epoch, generation));
             }
-            RuntimeEvent::FilterRanked { side, epoch, generation, listing_generation, paths } => {
-                let (side, epoch, generation, listing_generation) = (*side, *epoch, *generation, *listing_generation);
+            RuntimeEvent::FilterRanked { pane_generation, epoch, generation, listing_generation, paths } => {
+                let Some(side) = super::search::owning_side(self, *pane_generation) else {
+                    return;
+                };
+                let (epoch, generation, listing_generation) = (*epoch, *generation, *listing_generation);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::search::filter_ranked(this, cx, epoch, generation, listing_generation, paths);
                 });
             }
-            RuntimeEvent::SearchBatch { side, epoch, generation, hits, visited } => {
-                let (side, epoch, generation, hits, visited) = (*side, *epoch, *generation, hits.clone(), *visited);
+            RuntimeEvent::SearchBatch { pane_generation, epoch, generation, hits, visited } => {
+                let Some(side) = super::search::owning_side(self, *pane_generation) else {
+                    return;
+                };
+                let (epoch, generation, hits, visited) = (*epoch, *generation, hits.clone(), *visited);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::search::batch(this, cx, epoch, generation, hits, visited);
                 });
             }
-            RuntimeEvent::SearchSettled { side, epoch, generation, outcome } => {
-                let (side, epoch, generation) = (*side, *epoch, *generation);
+            RuntimeEvent::SearchSettled { pane_generation, epoch, generation, outcome } => {
+                let Some(side) = super::search::owning_side(self, *pane_generation) else {
+                    return;
+                };
+                let (epoch, generation) = (*epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::search::settled(this, cx, epoch, generation, outcome);
                 });
@@ -291,5 +308,41 @@ impl ShellRuntime {
             }
             RuntimeEvent::RestartFailed { error } => super::super::effects::restart::failed(self, cx.app(), error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::panes::layout::PaneSide;
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use crate::shell::state::ShellEvent;
+    use crate::shell::tab_strip_view::TabInput;
+    use opentui::testing::TestApp;
+    use std::time::Duration;
+
+    #[test]
+    fn hovering_a_chip_in_the_inactive_pane_keeps_the_active_pane() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let _ = runtime.state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
+            runtime.set_dual_pane(&app, true);
+        }
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "the first pane starts active");
+        let first_location = runtime.borrow().pane(PaneSide::First).tabs.browser().location().clone();
+        let second_location = runtime.borrow().pane(PaneSide::Second).tabs.browser().location().clone();
+
+        app.proxy()
+            .send(RuntimeEvent::Tab { side: PaneSide::Second, input: TabInput::Hover { index: 0, hovered: true } })
+            .expect("the hover sends");
+        app.advance(Duration::ZERO);
+
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "a hover never steals the keyboard");
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).tab_hovered, Some(0), "the hovered pane still paints it");
+        assert_eq!(runtime.borrow().pane(PaneSide::First).tabs.browser().location(), &first_location);
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).tabs.browser().location(), &second_location);
     }
 }

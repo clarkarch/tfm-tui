@@ -118,6 +118,24 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// Deliver one settle, retrying while the bounded proxy queue is full.
+///
+/// `RasterSettled` and `DiskSettled` are the only events that clear a pending
+/// slot, so dropping one wedges that slot forever. They are not droppable
+/// traffic like a progress update. The shared runtime helper is not reachable
+/// from this module, so the retry loop lives here.
+fn send_settle(proxy: &opentui::prelude::AppProxy, event: crate::shell::runtime::RuntimeEvent) {
+    for _ in 0..1000 {
+        match proxy.send(event.clone()) {
+            Ok(()) | Err(opentui::app::ProxyError::Closed) => return,
+            Err(opentui::app::ProxyError::Full) => {
+                let _ = crate::sys::time::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+    let _ = proxy.send(event);
+}
+
 /// The most disk jobs allowed to wait behind the single disk worker.
 ///
 /// Each queued persist holds one cloned coverage buffer, so an unbounded
@@ -217,12 +235,12 @@ impl IconRuntime {
     pub(crate) fn set_raster_workers(&mut self, cpu: Arc<CpuPool>, proxy: opentui::prelude::AppProxy) {
         let disk_proxy = proxy.clone();
         let sink: RasterSink = Arc::new(move |result| {
-            let _ = proxy.send(crate::shell::runtime::RuntimeEvent::RasterSettled(result));
+            send_settle(&proxy, crate::shell::runtime::RuntimeEvent::RasterSettled(result));
         });
         let gate = Arc::new(Gate::new(cpu.threads()));
         self.workers = Some(RasterWorkers { cpu, gate, sink });
         let disk_sink: DiskSink = Arc::new(move |result| {
-            let _ = disk_proxy.send(crate::shell::runtime::RuntimeEvent::DiskSettled(result));
+            send_settle(&disk_proxy, crate::shell::runtime::RuntimeEvent::DiskSettled(result));
         });
         let processor: Arc<dyn Fn(DiskJob) + Send + Sync> = Arc::new(move |job| run_disk_job(job, &disk_sink));
         self.disk = Some(WorkPool::new(1, processor));
@@ -499,12 +517,13 @@ impl IconRuntime {
     ///
     /// An open failure degrades to `Memory`, so a present never fails because
     /// the cache root is unavailable. The degrade is silent: the saved setting
-    /// and its row keep saying `Disk`, and the next boot retries the open. The
-    /// open runs on the caller's thread and prunes the tier; a Settings change
-    /// pays a short one-off hitch.
+    /// and its row keep saying `Disk`, and the next boot retries the open. Only
+    /// the directory is opened here; the budget prune runs on the first write,
+    /// on the disk worker, so a Settings change never scans the tier on the
+    /// event thread.
     pub fn set_cache_mode(&mut self, mut mode: CacheMode) {
         if mode == CacheMode::Disk && self.policy.tier.is_none() {
-            let opened = self.policy.root.clone().and_then(|root| IconDiskTier::open(root).ok());
+            let opened = self.policy.root.clone().and_then(|root| IconDiskTier::open_lazy(root).ok());
             match opened {
                 Some(tier) => self.policy.tier = Some(Arc::new(tier)),
                 None => mode = CacheMode::Memory,

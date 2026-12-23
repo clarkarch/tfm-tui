@@ -126,11 +126,13 @@ impl Color {
         Self::from_rgba(channel(self.red), channel(self.green), channel(self.blue), self.alpha)
     }
 
-    /// Nudge the color one step up, saturating at white.
+    /// Nudge the color one step away from the pure value it sits on.
     ///
     /// The whole `0xRRGGBB` value gains one, so a blue channel at `255`
-    /// carries into green. Kitty's `background_opacity` composites any cell
-    /// whose background byte-equals the terminal default, which turns an
+    /// carries into green. Pure white cannot gain, so it loses one instead: a
+    /// white surface must still differ from the raw white it composites
+    /// against. Kitty's `background_opacity` composites any cell whose
+    /// background byte-equals the terminal default, which turns an
     /// intended-opaque UI see-through. Publishing the canvas base one step
     /// above the raw theme background keeps it opaque. The nudge is
     /// runtime-only: config and the resolved theme keep raw colors. The alpha
@@ -138,7 +140,8 @@ impl Color {
     /// nudged.
     pub fn bumped(self) -> Self {
         let number = (u32::from(self.red) << 16) | (u32::from(self.green) << 8) | u32::from(self.blue);
-        let nudged = number.saturating_add(1).min(0xff_ffff);
+        let nudged =
+            if number == 0xff_ffff { number.saturating_sub(1) } else { number.saturating_add(1).min(0xff_ffff) };
         Self::from_rgba(
             u8::try_from((nudged >> 16) & 0xff).unwrap_or_default(),
             u8::try_from((nudged >> 8) & 0xff).unwrap_or_default(),
@@ -159,6 +162,9 @@ impl Color {
     }
 
     /// Calculate the WCAG contrast ratio with another color.
+    ///
+    /// The ratio uses the stored channels and ignores alpha. Composite a
+    /// translucent color over its backdrop first when the alpha matters.
     #[must_use]
     pub fn contrast_ratio(self, other: Self) -> f32 {
         let first = self.relative_luminance();
@@ -166,6 +172,24 @@ impl Color {
         let lighter = first.max(second);
         let darker = first.min(second);
         (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /// Composite this color over `background` by its alpha.
+    ///
+    /// The result is opaque: it is what a cell painted with this color shows
+    /// when the background sits behind it.
+    fn over(self, background: Self) -> Self {
+        let alpha = u16::from(self.alpha);
+        let remaining = 255 - alpha;
+        let mix = |front: u8, back: u8| {
+            let value = (u16::from(front) * alpha + u16::from(back) * remaining + 127) / 255;
+            u8::try_from(value).unwrap_or(255)
+        };
+        Self::from_rgb(
+            mix(self.red, background.red),
+            mix(self.green, background.green),
+            mix(self.blue, background.blue),
+        )
     }
 
     /// Blend this color toward another one.
@@ -194,29 +218,32 @@ impl Color {
 
     /// Repair this color until it has readable contrast on a background.
     ///
-    /// The color is moved toward black on light backgrounds and toward white
-    /// on dark backgrounds. The original color is kept when it already has a
-    /// contrast ratio of at least `4.5`. Alpha blends toward opaque with the
-    /// same amount as the channels, so a translucent color stays translucent
-    /// until the final 100 percent fallback, which makes it opaque.
+    /// The color is moved toward whichever of black or white contrasts more
+    /// with the background, so a mid-luminance background gets the closer
+    /// target instead of one picked from a luminance threshold. Contrast is
+    /// measured after this color is composited over the background by its
+    /// alpha, so a translucent color is judged by what the cell actually
+    /// shows. The original color is kept when that composited contrast is
+    /// already at least `4.5`. Alpha blends toward opaque with the same amount
+    /// as the channels, so a translucent color stays translucent until the
+    /// final 100 percent fallback, which makes it opaque.
     pub fn readable_on(self, background: Self) -> Self {
-        if self.contrast_ratio(background) >= 4.5 {
+        let contrast = |color: Self| color.over(background).contrast_ratio(background);
+        if contrast(self) >= 4.5 {
             return self;
         }
 
-        let target = if background.relative_luminance() >= 0.5 {
-            Self::from_rgb(0, 0, 0)
-        } else {
-            Self::from_rgb(255, 255, 255)
-        };
+        let black = Self::from_rgb(0, 0, 0);
+        let white = Self::from_rgb(255, 255, 255);
+        let target = if contrast(black) >= contrast(white) { black } else { white };
         for step in 1..=20_u8 {
             let amount = step.saturating_mul(5);
             let candidate = self.blend(target, amount);
-            if candidate.contrast_ratio(background) >= 4.5 {
+            if contrast(candidate) >= 4.5 {
                 return candidate;
             }
         }
-        self.blend(target, 100)
+        if contrast(black) >= contrast(white) { black } else { white }
     }
 
     /// Choose black or white text for a background.
@@ -376,6 +403,41 @@ mod tests {
     }
 
     #[test]
+    fn repair_picks_the_better_target_on_a_mid_luminance_background() {
+        let background = Color::parse("#808080").expect("the mid background should parse");
+        let text = Color::parse("#808080").expect("the mid text should parse");
+        let black = Color::from_rgb(0, 0, 0);
+        let white = Color::from_rgb(255, 255, 255);
+        assert!(
+            black.contrast_ratio(background) > white.contrast_ratio(background),
+            "black is the closer target here even though the background is below 0.5 luminance"
+        );
+
+        let repaired = text.readable_on(background);
+
+        assert!(repaired.contrast_ratio(background) >= 4.5, "got {}", repaired.contrast_ratio(background));
+        assert!(repaired.relative_luminance() < text.relative_luminance(), "it moves toward black");
+    }
+
+    #[test]
+    fn repair_measures_a_translucent_text_over_its_background() {
+        let background = Color::from_rgb(255, 255, 255);
+        let invisible = Color::from_rgba(0, 0, 0, 0);
+
+        let repaired = invisible.readable_on(background);
+
+        assert!(
+            repaired.alpha() > invisible.alpha(),
+            "the repair raises coverage instead of trusting the raw channels"
+        );
+        assert!(
+            repaired.over(background).contrast_ratio(background) >= 4.5,
+            "the composited text is readable, got {}",
+            repaired.over(background).contrast_ratio(background)
+        );
+    }
+
+    #[test]
     fn blending_clamps_its_amount() {
         let first = Color::from_rgb(0, 0, 0);
         let second = Color::from_rgb(100, 200, 255);
@@ -393,10 +455,14 @@ mod tests {
     }
 
     #[test]
-    fn bumping_nudges_the_blue_channel_and_saturates_at_white() {
+    fn bumping_nudges_the_blue_channel_and_steps_down_from_white() {
         let tokyo = Color::parse("#1a1b26").expect("the preset background should parse");
         assert_eq!(tokyo.bumped(), Color::parse("#1a1b27").expect("the nudged color should parse"));
-        assert_eq!(Color::from_rgb(255, 255, 255).bumped(), Color::from_rgb(255, 255, 255));
+        assert_eq!(
+            Color::from_rgb(255, 255, 255).bumped(),
+            Color::from_rgb(255, 255, 254),
+            "a white surface must still differ from the raw white it composites against"
+        );
         assert_eq!(
             Color::from_rgb(0x1a, 0x1b, 0xff).bumped(),
             Color::from_rgb(0x1a, 0x1c, 0x00),

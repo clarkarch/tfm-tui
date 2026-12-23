@@ -5,7 +5,7 @@ use crate::config::UiStyle;
 use crate::panes::layout::{LayoutEffect, LayoutEvent, PaneSide};
 use crate::shell::layout::PaneColumns;
 use crate::shell::menu_view::MenuPanelKind;
-use crate::shell::state::{FocusTarget, MenuView as MenuState, WorkspaceRegion};
+use crate::shell::state::MenuView as MenuState;
 use opentui::prelude::App;
 
 pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
@@ -20,9 +20,11 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     let active = runtime.layout.resolved_active();
     runtime.pane_stops_gate.sync(runtime.layout.stops());
     if effect == LayoutEffect::FocusRepaired {
-        // Focus repairs to the first pane while the stored active side stays.
-        runtime.publish_focus(FocusTarget::Workspace(WorkspaceRegion::Files));
-        runtime.view.set_focus(FocusTarget::Workspace(WorkspaceRegion::Files), PaneSide::First);
+        // Only the pane repairs to the first side; the focused region is kept,
+        // so state and the view agree instead of the view forcing Files.
+        let target = runtime.state.focus_target();
+        runtime.publish_focus(target);
+        runtime.view.set_focus(target, PaneSide::First);
     } else if was_active != active {
         // Widening brings the stored active pane back. The gate above already
         // moved to it, so the published and native focus must follow in the
@@ -33,8 +35,13 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
     }
     let split = runtime.layout.split_visible();
     if !split {
-        // The second pane is hidden: its watch must not keep firing.
+        // The second pane is hidden: its watch must not keep firing, and its
+        // thumbnail owners can never paint, so they only hold pixels or queued
+        // decodes. Prune them the same way a closed split does.
         runtime.pane_mut(PaneSide::Second).watch.shutdown(app);
+        if was_split {
+            runtime.thumbs.clear_pane(PaneSide::Second);
+        }
     } else if !was_split {
         // The pane is visible again, so its stood-down watch re-arms from the
         // browser's current location instead of waiting for the next event,
@@ -167,6 +174,74 @@ mod tests {
         assert_eq!(terminal_start(Some(Path::new("/tmp/x")), false, home.clone()), PathBuf::from("/tmp/x"));
         assert_eq!(terminal_start(Some(Path::new("/tmp/x")), true, home.clone()), home);
         assert_eq!(terminal_start(None, false, home.clone()), home, "a virtual location falls back home");
+    }
+
+    #[test]
+    fn a_focus_repair_keeps_the_focused_region() {
+        use crate::shell::state::{FocusTarget, MenuOpenSource};
+        use crate::theme::ThemeSettings;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let _ = runtime.state.transition(ShellEvent::ViewportResized { width: 120, height: 24 });
+            runtime.set_dual_pane(&app, true);
+            let _ = runtime.layout.transition(LayoutEvent::Activate(PaneSide::Second));
+            assert_eq!(runtime.layout.resolved_active(), PaneSide::Second, "the second pane is active while wide");
+            // The menu is a suspended overlay: narrowing repairs the pane and
+            // its restore target, but the menu itself keeps focus.
+            let _ = runtime.state.transition(ShellEvent::OpenMenu {
+                source: MenuOpenSource::Escape,
+                settings: ThemeSettings::default(),
+            });
+            let _ = runtime.state.transition(ShellEvent::ViewportResized { width: 40, height: 24 });
+        }
+        super::apply(&mut runtime.borrow_mut(), &app);
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.layout.resolved_active(), PaneSide::First, "the pane repaired to the visible one");
+        assert_eq!(runtime.state.focus_target(), FocusTarget::Menu, "the menu keeps focus in state");
+        assert_eq!(
+            runtime.view.focus_adapter().target(),
+            FocusTarget::Menu,
+            "the view agrees with the state instead of forcing Files"
+        );
+    }
+
+    #[test]
+    fn hiding_the_split_for_a_narrow_viewport_prunes_the_second_pane_thumbnails() {
+        use std::time::Duration;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.png"), super::super::super::tests::thumbnail_png())
+            .expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+
+        let mut owned = false;
+        for _ in 0..2000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            if runtime.borrow().thumbs.pane_owner_count(PaneSide::Second) > 0 {
+                owned = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(owned, "the second pane plans a thumbnail");
+
+        // A narrow viewport hides the split without closing it, so the hidden
+        // pane's owners must be pruned like the close path does.
+        let _ = runtime.borrow_mut().state.transition(ShellEvent::ViewportResized { width: 40, height: 24 });
+        super::apply(&mut runtime.borrow_mut(), &app);
+
+        assert!(!runtime.borrow().layout.split_visible(), "the split is only hidden");
+        assert_eq!(
+            runtime.borrow().thumbs.pane_owner_count(PaneSide::Second),
+            0,
+            "the hidden pane keeps no thumbnail owners"
+        );
     }
 
     #[test]

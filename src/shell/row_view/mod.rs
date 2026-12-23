@@ -61,7 +61,7 @@ use super::probe;
 use super::runtime::RuntimeEvent;
 use super::scroll_glide::{Glide, MAX_GLIDE_CELLS, MIN_GLIDE_CELLS};
 use super::surfaces::{self, Emphasis, Surfaces};
-use super::view_window::{OVERSCAN_ROWS, RowWindow, WindowEffect};
+use super::view_window::{RowWindow, WindowEffect};
 use crate::browser::ViewMode;
 use crate::browser::geometry::{BrowserLayout, TileMetrics, WrapMode};
 use crate::browser::{Browser, Focus};
@@ -130,6 +130,17 @@ impl RowStyle {
             Self::List => ViewMode::List,
         }
     }
+}
+
+/// The intersection of one slot rectangle with the scroll viewport, as
+/// `(left, top, right, bottom)` edges. A fully outside rectangle collapses to
+/// an empty span.
+fn clipped_rect(viewport: opentui::prelude::Rect, rect: opentui::prelude::Rect) -> (f64, f64, f64, f64) {
+    let left = rect.screen_x.max(viewport.screen_x);
+    let top = rect.screen_y.max(viewport.screen_y);
+    let right = (rect.screen_x + f64::from(rect.width)).min(viewport.screen_x + f64::from(viewport.width));
+    let bottom = (rect.screen_y + f64::from(rect.height)).min(viewport.screen_y + f64::from(viewport.height));
+    (left, top, right.max(left), bottom.max(top))
 }
 
 /// The whole disposition of one mounted-row adapter.
@@ -222,6 +233,7 @@ struct Mounted {
     cells: Vec<String>,
     ranges: Vec<(usize, usize)>,
     fgs: Vec<OpenColor>,
+    match_fg: OpenColor,
     background: OpenColor,
     flatten: Color,
     tint: Color,
@@ -289,6 +301,8 @@ struct Rows {
     stride: u32,
     entry_count: u32,
     viewport_rows: u32,
+    /// The viewport height in cells, for the visible row range.
+    viewport_height: u16,
     total_rows: u32,
     geometry: RowGeometry,
     wrap: WrapMode,
@@ -359,23 +373,32 @@ impl RowView {
         let (left, top, right, bottom) =
             (f64::from(rect.0), f64::from(rect.1), f64::from(rect.2) + 1.0, f64::from(rect.3) + 1.0);
         let rows = self.rows.borrow();
+        let viewport = self.scroll.rect();
         rows.pool
             .iter()
             .filter_map(|slot| {
                 let index = slot.mounted_index()?;
-                let row = slot.root.rect();
-                let overlaps = row.screen_x < right
-                    && row.screen_x + f64::from(row.width) > left
-                    && row.screen_y < bottom
-                    && row.screen_y + f64::from(row.height) > top;
+                // Clip the slot to the scroll viewport: an overscan row outside
+                // it is mounted but not selectable by a band.
+                let (row_left, row_top, row_right, row_bottom) = clipped_rect(viewport, slot.root.rect());
+                let overlaps = row_left < right && row_right > left && row_top < bottom && row_bottom > top;
                 overlaps.then(|| usize::try_from(index).ok()).flatten()
             })
             .collect()
     }
 
     pub(crate) fn contains_point(&self, column: u16, row: u16) -> bool {
-        super::layout::point_inside(self.scroll.rect(), column, row)
-            || self.rows.borrow().pool.iter().any(|slot| super::layout::point_inside(slot.root.rect(), column, row))
+        let viewport = self.scroll.rect();
+        if super::layout::point_inside(viewport, column, row) {
+            return true;
+        }
+        let x = f64::from(column);
+        let y = f64::from(row);
+        let rows = self.rows.borrow();
+        rows.pool.iter().any(|slot| {
+            let (left, top, right, bottom) = clipped_rect(viewport, slot.root.rect());
+            x >= left && x < right && y >= top && y < bottom
+        })
     }
 
     /// The auto-scroll a pointer cell on the window edge asks for: -1 up, 1 down.
@@ -472,6 +495,7 @@ impl RowView {
                 stride: 1,
                 entry_count: 0,
                 viewport_rows: 1,
+                viewport_height: 1,
                 total_rows: 0,
                 geometry: RowGeometry::initial(style),
                 wrap: WrapMode::None,
@@ -620,13 +644,18 @@ impl RowView {
     pub(crate) fn reveal(&mut self, index: u32) -> bool {
         let mut rows = self.rows.borrow_mut();
         let row = rows.geometry.row_of(index);
-        let top = rows.window.rows().map_or(0, |rows| rows.start.saturating_add(OVERSCAN_ROWS));
-        if row >= top && row < top.saturating_add(rows.viewport_rows) {
+        let row_top = row.saturating_mul(rows.stride);
+        let row_bottom = row_top.saturating_add(rows.stride);
+        let view_top = rows.current_cells();
+        let view_bottom = view_top.saturating_add(u32::from(rows.viewport_height));
+        // A row that only partly pokes into the viewport still counts as
+        // visible, so it is fully revealed rather than left clipped.
+        if rows.visible_rows.contains(&row) && row_top >= view_top && row_bottom <= view_bottom {
             return false;
         }
-        let target = row.saturating_mul(rows.stride);
-        rows.snap_scroll(target);
-        true
+        let before = view_top;
+        rows.snap_scroll(row_top);
+        rows.current_cells() != before
     }
 
     /// The mounted entry indices, visible or overscan.
@@ -953,6 +982,16 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_gap_still_counts_the_last_row_that_fits() {
+        let (_app, view) = grid_view();
+        // Height 5, gap 1: two rows take 11 cells (5 + 1 + 5).
+        let layout = BrowserLayout::new(20, 5, 1, 3, 1, WrapMode::None, TruncatePosition::Right);
+        let geometry = view.geometry(layout, (120, 11), 0, 100, false);
+        assert_eq!(geometry.stride(), 6);
+        assert_eq!(geometry.viewport_rows(11), 2, "the trailing gap is not required");
+    }
+
+    #[test]
     fn list_geometry_and_plan_name_two_cells() {
         let (app, view) = list_view();
         let theme = resolved();
@@ -1158,6 +1197,83 @@ mod tests {
         assert_eq!(rows.slot_for(index + 1), None, "a full pool reports no room instead of reusing slot 0");
         rows.unmount(0);
         assert_eq!(rows.slot_for(index + 1), Some(0), "an unmounted slot is free again");
+    }
+
+    #[test]
+    fn reveal_keeps_a_row_that_is_already_visible_still() {
+        let (_app, mut view) = harness();
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.visible_rows = 0..20;
+            rows.viewport_height = 20;
+        }
+        assert!(!view.reveal(0), "a visible row needs no scroll");
+        assert!(!view.reveal(19), "the last visible row needs no scroll");
+        assert!(view.reveal(30), "a row below the viewport scrolls");
+    }
+
+    #[test]
+    fn a_scroll_clears_a_hover_that_leaves_the_viewport() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.window = RowWindow::Sliding { first: 0, count: 40 };
+        rows.viewport_rows = 20;
+        rows.entry_count = 100;
+        rows.total_rows = 100;
+        rows.hovered = Some(5);
+        rows.scroll.scroll_to(0.0, 10.0);
+        rows.follow(crate::browser::ViewMode::Grid);
+        assert_eq!(rows.hovered, None, "row 5 left the viewport but stayed in the window");
+    }
+
+    #[test]
+    fn a_stride_change_keeps_the_top_row() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.stride = 1;
+        rows.scroll.scroll_to(0.0, 7.0);
+        rows.rescale_for_stride(3);
+        assert_eq!(rows.current_cells(), 21, "the top row is restored at the new stride");
+        assert_eq!(rows.current_cells() / rows.stride, 7, "the top row is unchanged");
+    }
+
+    #[test]
+    fn a_pending_replacement_defers_the_row_counts() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.entry_count = 4;
+        rows.total_rows = 4;
+        rows.apply_counts(9, 9, true);
+        assert_eq!((rows.entry_count, rows.total_rows), (4, 4), "a held window keeps the old counts");
+        rows.apply_counts(9, 9, false);
+        assert_eq!((rows.entry_count, rows.total_rows), (9, 9), "the release applies them");
+    }
+
+    #[test]
+    fn a_band_does_not_select_rows_outside_the_viewport() {
+        let (app, view) = harness();
+        {
+            let rows = view.rows.borrow();
+            rows.pool[0].root.position(opentui::prelude::Edge::Top, 100u32);
+        }
+        let _ = app.render();
+        assert!(view.indexes_in_rect((0, 100, 20, 100)).is_empty(), "the overscan row is clipped out");
+        assert!(!view.contains_point(0, 100), "the pointer cannot land on a clipped row");
+    }
+
+    #[test]
+    fn a_scroll_updates_the_visible_range() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.window = RowWindow::Sliding { first: 0, count: 40 };
+        rows.viewport_rows = 20;
+        rows.viewport_height = 20;
+        rows.entry_count = 100;
+        rows.total_rows = 100;
+        rows.visible_rows = 0..20;
+        rows.scroll.scroll_to(0.0, 10.0);
+        rows.follow(crate::browser::ViewMode::Grid);
+        assert_eq!(rows.visible_rows.start, 10, "the visible range follows the scroll, not the next sync");
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &DeleteJo
         return Ok(());
     };
     let done = AtomicU64::new(0);
-    delete_dir(&root, controls, sink, job.id, &done)?;
+    delete_dir(&root, controls, sink, job.id, &done, 0)?;
     drop(root);
     controls.checkpoint()?;
     dir::unlink_dir_at(&parent, &name)?;
@@ -69,7 +69,7 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
         progress(sink, job.id, 1);
     } else if let Some(root) = descend_or_unlink(&parent, &name)? {
         let done = AtomicU64::new(0);
-        delete_dir(&root, controls, sink, job.id, &done)?;
+        delete_dir(&root, controls, sink, job.id, &done, 0)?;
         drop(root);
         controls.checkpoint()?;
         dir::unlink_dir_at(&parent, &name)?;
@@ -101,6 +101,12 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
 
 /// Removes one tree below `dirfd` for a caller without a job.
 pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> {
+    remove_tree_at_depth(dirfd, name, 0)
+}
+
+/// The depth-carrying body of [`remove_tree_at`].
+fn remove_tree_at_depth(dirfd: &OwnedFd, name: &Path, depth: usize) -> Result<(), Fault> {
+    super::check_depth(depth)?;
     let metadata = stat::stat_at(dirfd, name)?;
     if FileType::from_raw_mode(metadata.st_mode).is_symlink() || !stat::is_dir(&metadata) {
         return dir::remove_file_at(dirfd, name).map_err(Fault::from);
@@ -124,7 +130,7 @@ pub(crate) fn remove_tree_at(dirfd: &OwnedFd, name: &Path) -> Result<(), Fault> 
                 _ => false,
             };
             if is_dir {
-                remove_tree_at(stream.as_fd(), entry_name)?;
+                remove_tree_at_depth(stream.as_fd(), entry_name, depth.saturating_add(1))?;
             } else {
                 dir::remove_file_at(stream.as_fd(), entry_name)?;
             }
@@ -162,7 +168,9 @@ fn delete_dir(
     sink: &super::EventSink,
     id: super::OpId,
     done: &AtomicU64,
+    depth: usize,
 ) -> Result<(), Fault> {
+    super::check_depth(depth)?;
     let mut stream =
         dir::DirectoryStream::from_fd(dirfd.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
     let mut page = Vec::new();
@@ -179,7 +187,7 @@ fn delete_dir(
             };
             if is_dir {
                 if let Some(child) = descend_or_unlink(stream.as_fd(), name)? {
-                    delete_dir(&child, controls, sink, id, done)?;
+                    delete_dir(&child, controls, sink, id, done, depth.saturating_add(1))?;
                     drop(child);
                     dir::unlink_dir_at(stream.as_fd(), name)?;
                 }

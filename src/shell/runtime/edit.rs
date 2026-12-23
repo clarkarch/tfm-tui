@@ -154,6 +154,12 @@ impl ShellRuntime {
             let destination =
                 target.parent().map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf);
             if crate::sys::stat::lstat(&target).is_ok() {
+                if self.pending_entries.is_some() {
+                    // One conflict owns the pending slot; overwriting it would
+                    // orphan the first prep and its dialog.
+                    self.push_info(app, "Finish the open conflict first.");
+                    return;
+                }
                 let name = target.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 self.pending_entries =
                     Some(PendingConflict::Rename(RenamePrep { from: from.clone(), to: target, destination }));

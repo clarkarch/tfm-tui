@@ -16,22 +16,6 @@
 //! - Ids are session-local; config stores stable slugs.
 //! - Every entry id a builder creates is unique.
 
-#![allow(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    clippy::struct_excessive_bools,
-    clippy::indexing_slicing,
-    clippy::result_unit_err,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::needless_pass_by_value,
-    clippy::match_same_arms,
-    clippy::len_zero,
-    clippy::assert_is_empty,
-    reason = "data model has many small flags and local indexing"
-)]
-
 pub mod catalog;
 
 pub use catalog::BuiltinCommand;
@@ -181,10 +165,11 @@ impl PartialEq for MenuEntry {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Action(left), Self::Action(right)) => left == right,
-            (Self::Divider { .. }, Self::Divider { .. }) | (Self::Blank { .. }, Self::Blank { .. }) => true,
             // Session ids differ between two equal documents, so a submenu
             // reference compares by kind; the submenus themselves carry the shape.
-            (Self::Submenu(_), Self::Submenu(_)) => true,
+            (Self::Divider { .. }, Self::Divider { .. })
+            | (Self::Blank { .. }, Self::Blank { .. })
+            | (Self::Submenu(_), Self::Submenu(_)) => true,
             _ => false,
         }
     }
@@ -344,6 +329,7 @@ impl CommandMode {
 
 /// One user command.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "three independent run flags, not a state machine")]
 pub struct CustomCommand {
     /// The stable slug.
     pub id: String,
@@ -586,7 +572,8 @@ pub struct ContextWarning {
 }
 
 /// The complete context-menu document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per independent menu behavior, not a state machine")]
 pub struct ContextMenuSettings {
     enabled: bool,
     show_icons: bool,
@@ -602,6 +589,21 @@ pub struct ContextMenuSettings {
     commands: Vec<CustomCommand>,
     warnings: Vec<ContextWarning>,
 }
+
+impl PartialEq for ContextMenuSettings {
+    /// Two documents are equal when they would serialize to the same config.
+    ///
+    /// Session ids and parse warnings are not part of a document's identity:
+    /// a reparse mints new ids and may collect warnings, yet the same settings
+    /// must compare equal so a reload is not applied again. Comparing the
+    /// serialized form also compares submenu references by their slug, so a
+    /// reorder inside a submenu is a real difference.
+    fn eq(&self, other: &Self) -> bool {
+        self.to_toml() == other.to_toml()
+    }
+}
+
+impl Eq for ContextMenuSettings {}
 
 impl Default for ContextMenuSettings {
     fn default() -> Self {
@@ -769,7 +771,7 @@ pub fn catalog_role(role: &str) -> &str {
 mod tests {
     use super::{
         BuiltinCommand, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, ExpandTarget,
-        MAX_SURFACE_ENTRIES, MenuCommand, MenuEntry, MenuSurface, expand_argv, expand_shell, tokenize,
+        MAX_SURFACE_ENTRIES, MenuCommand, MenuEntry, MenuSurface, Submenu, expand_argv, expand_shell, tokenize,
     };
     use std::ffi::OsString;
     use toml::Value;
@@ -794,7 +796,7 @@ mod tests {
     fn defaults_cover_every_surface() {
         let document = ContextMenuSettings::default();
         for surface in MenuSurface::ALL {
-            assert!(!document.layout().surface(surface).is_empty());
+            assert_ne!(document.layout().surface(surface), []);
         }
     }
 
@@ -827,6 +829,49 @@ mod tests {
         );
         let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
         assert_eq!(parsed.commands().len(), 1);
+    }
+
+    #[test]
+    fn a_reparsed_document_equals_its_source() {
+        let mut document = ContextMenuSettings::default();
+        let mut command = CustomCommand::new("webp".to_owned(), "WebP".to_owned(), "magick {path}".to_owned());
+        command.shell = true;
+        document.upsert_command(command);
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(document.to_toml()));
+
+        assert_eq!(parsed, document, "new session ids and empty warnings are not identity");
+    }
+
+    #[test]
+    fn parse_warnings_are_not_part_of_identity() {
+        let mut row = toml::Table::new();
+        row.insert("id".to_owned(), Value::String("bad id".to_owned()));
+        row.insert("run".to_owned(), Value::String("true".to_owned()));
+        let mut table = toml::Table::new();
+        table.insert("command".to_owned(), Value::Array(vec![Value::Table(row)]));
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        assert_ne!(parsed.warnings(), []);
+        assert_eq!(parsed, ContextMenuSettings::default());
+    }
+
+    #[test]
+    fn reordering_submenu_entries_is_a_real_difference() {
+        let mut document = ContextMenuSettings::default();
+        let first = Submenu::new("first".to_owned(), "First".to_owned());
+        let second = Submenu::new("second".to_owned(), "Second".to_owned());
+        let (first_id, second_id) = (first.session, second.session);
+        document.add_submenu(first);
+        document.add_submenu(second);
+        document.layout_mut().files.push(MenuEntry::Submenu(first_id));
+        document.layout_mut().files.push(MenuEntry::Submenu(second_id));
+
+        let mut reordered = document.clone();
+        let entries = &mut reordered.layout_mut().files;
+        let last = entries.len().saturating_sub(1);
+        entries.swap(last, last.saturating_sub(1));
+
+        assert_ne!(reordered, document, "a swapped submenu reference must be saved");
     }
 
     #[test]
@@ -871,7 +916,7 @@ mod tests {
         layout.insert("files".to_owned(), Value::Array(vec![Value::String("nope".to_owned())]));
         table.insert("layout".to_owned(), Value::Table(layout));
         let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
-        assert!(parsed.layout().surface(MenuSurface::Files).is_empty());
+        assert_eq!(parsed.layout().surface(MenuSurface::Files), []);
     }
 
     #[test]
@@ -882,8 +927,67 @@ mod tests {
         row.insert("run".to_owned(), Value::String("true".to_owned()));
         table.insert("command".to_owned(), Value::Array(vec![Value::Table(row)]));
         let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
-        assert!(parsed.commands().is_empty());
-        assert!(!parsed.warnings().is_empty());
+        assert_eq!(parsed.commands(), []);
+        assert_ne!(parsed.warnings(), []);
+    }
+
+    #[test]
+    fn a_truncated_layout_warns() {
+        let tokens: Vec<Value> = (0..=MAX_SURFACE_ENTRIES).map(|_| Value::String("sep".to_owned())).collect();
+        let mut layout = toml::Table::new();
+        layout.insert("files".to_owned(), Value::Array(tokens));
+        let mut table = toml::Table::new();
+        table.insert("layout".to_owned(), Value::Table(layout));
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+
+        assert_eq!(parsed.layout().surface(MenuSurface::Files).len(), MAX_SURFACE_ENTRIES);
+        assert!(
+            parsed.warnings().iter().any(
+                |warning| warning.setting == "context-menu.layout.files" && warning.fallback == "the extra entries"
+            ),
+            "{:?}",
+            parsed.warnings()
+        );
+    }
+
+    #[test]
+    fn nested_typos_and_wrong_types_warn() {
+        let mut row = toml::Table::new();
+        row.insert("id".to_owned(), Value::String("x".to_owned()));
+        row.insert("run".to_owned(), Value::String("true".to_owned()));
+        row.insert("label".to_owned(), Value::Integer(3));
+        row.insert("typo".to_owned(), Value::Boolean(true));
+        let mut layout = toml::Table::new();
+        layout.insert("filse".to_owned(), Value::Array(vec![Value::String("open".to_owned())]));
+        let mut table = toml::Table::new();
+        table.insert("command".to_owned(), Value::Array(vec![Value::Table(row)]));
+        table.insert("layout".to_owned(), Value::Table(layout));
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+
+        let settings: Vec<&str> = parsed.warnings().iter().map(|warning| warning.setting.as_str()).collect();
+        assert!(settings.iter().any(|setting| setting.rsplit('.').next() == Some("label")), "{settings:?}");
+        assert!(settings.iter().any(|setting| setting.rsplit('.').next() == Some("typo")), "{settings:?}");
+        assert!(settings.contains(&"context-menu.layout.filse"), "{settings:?}");
+    }
+
+    #[test]
+    fn an_empty_surfaces_list_warns() {
+        let mut row = toml::Table::new();
+        row.insert("id".to_owned(), Value::String("x".to_owned()));
+        row.insert("run".to_owned(), Value::String("true".to_owned()));
+        row.insert("surfaces".to_owned(), Value::Array(Vec::new()));
+        let mut table = toml::Table::new();
+        table.insert("command".to_owned(), Value::Array(vec![Value::Table(row)]));
+
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+
+        assert!(
+            parsed.warnings().iter().any(|warning| warning.setting.ends_with(".surfaces")),
+            "{:?}",
+            parsed.warnings()
+        );
     }
 
     #[test]
@@ -944,6 +1048,19 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn argv_expansion_keeps_a_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = OsString::from_vec(b"/home/me/\xff.txt".to_vec());
+        let mut target = target();
+        target.path = std::path::PathBuf::from(&path);
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "cp {path}".to_owned());
+        let expanded = expand_argv(&command, &target).expect("expand");
+        assert_eq!(expanded.argv, vec![OsString::from("cp"), path]);
+    }
+
     #[test]
     fn all_targets_join_every_path() {
         let mut command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo {paths}".to_owned());
@@ -979,6 +1096,27 @@ mod tests {
     }
 
     #[test]
+    fn doubled_braces_stay_literal() {
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "awk '{{print $1}}'".to_owned());
+        assert!(command.validate().is_none(), "escaped braces are not placeholders");
+
+        let expanded = expand_argv(&command, &target()).expect("the escaped braces expand");
+        assert_eq!(expanded.argv, vec![OsString::from("awk"), OsString::from("{print $1}")]);
+
+        let mut shell = command;
+        shell.shell = true;
+        let expanded = expand_shell(&shell, &target()).expect("the escaped braces expand in shell mode");
+        assert_eq!(expanded.line.as_deref(), Some(std::ffi::OsStr::new("awk '{print $1}'")));
+    }
+
+    #[test]
+    fn an_unknown_single_brace_placeholder_still_fails() {
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "awk '{print $1}'".to_owned());
+        assert!(command.validate().is_some(), "one bare brace pair is still a placeholder");
+        assert!(matches!(expand_argv(&command, &target()), Err(super::ExpandError::UnknownPlaceholder(_))));
+    }
+
+    #[test]
     fn an_unclosed_placeholder_brace_fails() {
         let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo {path".to_owned());
         assert!(matches!(expand_argv(&command, &target()), Err(super::ExpandError::UnclosedPlaceholder)));
@@ -998,8 +1136,8 @@ mod tests {
         let mut document = ContextMenuSettings::default();
         document.layout_mut().files.clear();
         document.reset_surface(MenuSurface::Files);
-        assert!(!document.layout().surface(MenuSurface::Files).is_empty());
-        assert_eq!(document.commands().len(), 0);
+        assert_ne!(document.layout().surface(MenuSurface::Files), []);
+        assert_eq!(document.commands(), []);
     }
 
     #[test]

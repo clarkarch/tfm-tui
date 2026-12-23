@@ -258,7 +258,9 @@ impl ShellRuntime {
                 }
             }
             super::MenuKey::Insert => {
-                let slot = page.focused_entry().unwrap_or_else(|| page.rows(&document).len());
+                // A slot is an entry index, never a painted row index, so the
+                // Add panel projects it among the entries.
+                let slot = page.focused_entry().unwrap_or_else(|| page.entry_count(&document));
                 events.push(ShellEvent::OpenContextInsert(slot));
             }
             // The page carries no search, so Tab cycles between the category
@@ -285,6 +287,9 @@ impl ShellRuntime {
                     events.push(ShellEvent::BackspaceContextLabel);
                 } else if !page.filter().is_empty() {
                     events.push(ShellEvent::BackspaceContextFilter);
+                    if let Some(next) = page.focus_after_filter_pop(&document) {
+                        events.push(ShellEvent::FocusContextRow(Some(next)));
+                    }
                 }
             }
             super::MenuKey::Enter => match page.focus() {

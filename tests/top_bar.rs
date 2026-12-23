@@ -752,12 +752,11 @@ fn the_sort_popup_puts_the_direction_arrow_at_the_right_edge() -> TestResult {
         .ok_or_else(|| io::Error::other("the active row should show the direction arrow"))?;
     assert!(arrow > u32::from(name_x), "the arrow follows the label: {arrow} > {name_x}");
 
-    // The inactive rows keep the same blank column, so the labels stay put.
-    let blank = (0..frame.width)
-        .rev()
-        .find(|x| frame.cell(*x, name_row + 1).is_some_and(|cell| cell.symbol == " "))
-        .ok_or_else(|| io::Error::other("the inactive row should keep a blank indicator column"))?;
-    assert_eq!(blank, arrow, "the blank keeps the indicator column");
+    // The inactive rows keep the same blank indicator column, so the labels
+    // stay put. The popup is clamped inside the pane, so the indicator is not
+    // the rightmost cell on screen: read the active arrow's own column.
+    let blank = frame.cell(arrow, name_row + 1).ok_or_else(|| io::Error::other("indicator cell"))?;
+    assert_eq!(blank.symbol, " ", "the blank keeps the indicator column");
     Ok(())
 }
 

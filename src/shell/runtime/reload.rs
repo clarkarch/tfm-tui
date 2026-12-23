@@ -13,20 +13,34 @@ impl ShellRuntime {
     pub(super) fn reload_config(&mut self, cx: &mut Cx<'_>, config: &crate::config::Config) {
         let session = self.theme.request().settings().clone();
         if session != config.theme {
+            // `handle_theme` resolves the new settings and applies the shell's
+            // `ThemeSettingsChanged` effects itself, so the reload must not
+            // transition the same event a second time.
             self.handle_theme(cx, &ThemeEvent::SettingsChanged(config.theme.clone()));
-            for effect in self.state.transition(ShellEvent::ThemeSettingsChanged(config.theme.clone())) {
-                self.apply_effect(cx.app(), effect);
-            }
         }
 
         // Diff the file against the config it had last time, not against the
         // live browser: a hidden-file toggle or a sort the user just changed
         // must survive an unrelated external edit.
-        let live = *self.active_pane_mut().tabs.browser().preferences();
         let previous = self.config_signature.as_ref().map(|config| config.browser.preferences());
-        let target = merged_preferences(live, previous, config.browser.preferences());
-        if target != live {
-            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(target, true));
+        let wanted = config.browser.preferences();
+        let active = (self.active_side().index(), self.active_pane().tabs.active_index());
+        let active_live = *self.active_pane().tabs.browser().preferences();
+        let active_target = merged_preferences(active_live, previous, wanted);
+        for (side, pane) in self.panes.iter_mut().enumerate() {
+            for (index, tab) in pane.tabs.iter_mut().enumerate() {
+                if (side, index) == active {
+                    continue;
+                }
+                let live = *tab.browser().preferences();
+                let target = merged_preferences(live, previous, wanted);
+                if target != live {
+                    super::settings::reset_hidden_tab(tab, target);
+                }
+            }
+        }
+        if active_target != active_live {
+            self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(active_target, true));
         }
         let layout = self.state.browser_layout();
         let target = config.browser.layout();
@@ -108,8 +122,11 @@ impl ShellRuntime {
         }
 
         let sidebar = self.state.sidebar();
-        if sidebar.enabled() != config.sidebar.enabled() {
-            changes.push(ConfigChange::SidebarEnabled(config.sidebar.enabled()));
+        let previous_sidebar = self.config_signature.as_ref().map(|config| config.sidebar.enabled());
+        if let Some(enabled) =
+            merged_toggle(Toggle { live: sidebar.enabled(), wanted: config.sidebar.enabled() }, previous_sidebar)
+        {
+            changes.push(ConfigChange::SidebarEnabled(enabled));
         }
         if sidebar.width() != config.sidebar.width() {
             changes.push(ConfigChange::SidebarWidth(config.sidebar.width()));
@@ -165,6 +182,9 @@ impl ShellRuntime {
         if self.state.smooth_scroll_ms() != config.behavior.smooth_scroll_ms() {
             changes.push(ConfigChange::SmoothScrollMs(config.behavior.smooth_scroll_ms()));
         }
+        if self.state.resize_edges() != config.behavior.resize_edges() {
+            changes.push(ConfigChange::ResizeEdges(config.behavior.resize_edges()));
+        }
         if self.state.restore_session() != config.behavior.restore_session() {
             changes.push(ConfigChange::RestoreSession(config.behavior.restore_session()));
         }
@@ -198,7 +218,7 @@ impl ShellRuntime {
             changes.push(ConfigChange::TerminalShell(config.terminal.shell().to_owned()));
         }
 
-        changes.extend(super::preview::config_changes(&self.state, config));
+        changes.extend(super::preview::config_changes(&self.state, self.config_signature.as_ref(), config));
 
         let status = self.state.status_bar();
         if status.enabled() != config.status_bar.enabled() {
@@ -312,16 +332,8 @@ impl ShellRuntime {
             changes.push(ConfigChange::ContextMenuDocument(config.context_menu.clone()));
         }
 
-        if self.state.key_config().preset() != config.keys.preset() {
-            changes.push(ConfigChange::KeymapPreset(config.keys.preset()));
-        }
-        let current_bindings = self.state.key_config().binding_table();
-        let target_bindings = config.keys.binding_table();
-        for action in crate::keys::action::Action::all() {
-            if current_bindings.get(action) != target_bindings.get(action) {
-                changes.push(ConfigChange::Binding { action, shortcuts: target_bindings.get(action).to_vec() });
-            }
-        }
+        let previous_keys = self.config_signature.as_ref().map(|config| &config.keys);
+        changes.extend(keymap_changes(self.state.key_config(), previous_keys, &config.keys));
 
         if !changes.is_empty() {
             self.push_info(cx.app(), &format!("Updated {}.", crate::text::plural(changes.len(), "setting")));
@@ -367,6 +379,59 @@ impl ShellRuntime {
     }
 }
 
+/// Keymap changes the file actually made, keeping runtime-only edits.
+///
+/// The live keymap can differ from the file because the user rebound a key in
+/// this session. Comparing live against the new file would revert that edit on
+/// any unrelated external change, so compare the new file with the one loaded
+/// last and re-apply only what the file changed.
+fn keymap_changes(
+    live: &crate::keys::config::KeyConfig,
+    previous: Option<&crate::keys::config::KeyConfig>,
+    wanted: &crate::keys::config::KeyConfig,
+) -> Vec<ConfigChange> {
+    let mut changes = Vec::new();
+    let target = wanted.binding_table();
+    let live_table = live.binding_table();
+    let previous_table = previous.map(crate::keys::config::KeyConfig::binding_table);
+    let preset_changed = previous.is_none_or(|previous| previous.preset() != wanted.preset());
+    if preset_changed && live.preset() != wanted.preset() {
+        changes.push(ConfigChange::KeymapPreset(wanted.preset()));
+    }
+    for action in crate::keys::action::Action::all() {
+        let target = target.get(action);
+        let file_changed = previous_table.as_ref().is_none_or(|table| table.get(action) != target);
+        if file_changed && live_table.get(action) != target {
+            changes.push(ConfigChange::Binding { action, shortcuts: target.to_vec() });
+        }
+    }
+    changes
+}
+
+/// A live toggle the file owns only when the file itself changed it.
+///
+/// Runtime toggles (the sidebar and preview keys) change the live value
+/// without writing the file. Comparing live against the new file would revert
+/// them on any unrelated edit, so compare the new file against the one loaded
+/// last and return the file value only when it really changed.
+pub(super) fn merged_toggle(toggle: Toggle, previous: Option<bool>) -> Option<bool> {
+    let file_changed = previous.is_none_or(|previous| previous != toggle.wanted);
+    (file_changed && toggle.live != toggle.wanted).then_some(toggle.wanted)
+}
+
+/// The live and file values of one boolean setting.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a toggle is exactly two independent booleans: the live value and the file value"
+)]
+#[derive(Clone, Copy)]
+pub(super) struct Toggle {
+    /// The value currently in effect.
+    pub live: bool,
+    /// The value the config file now asks for.
+    pub wanted: bool,
+}
+
 /// Overlay only the preferences the config file changed onto the live values.
 ///
 /// The live browser owns interactive changes (a hidden-file toggle, a sort the
@@ -405,13 +470,39 @@ fn merged_preferences(
 
 #[cfg(test)]
 mod tests {
-    use super::merged_preferences;
+    use super::{keymap_changes, merged_preferences};
     use crate::browser::{Preferences, SortDirection, SortMode, ViewMode};
+    use crate::config::writer::ConfigChange;
     use crate::config::writer::ConfigWriter;
     use crate::config::{ConfigLocation, ConfigOrigin};
+    use crate::keys::action::Action;
+    use crate::keys::config::KeyConfig;
+    use crate::keys::presets::KeymapPreset;
     use opentui::testing::TestApp;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn a_runtime_keymap_edit_survives_an_unrelated_reload() {
+        let previous = KeyConfig::new(KeymapPreset::Tfm, Vec::new());
+        let mut live = previous.clone();
+        live.set_binding(Action::Quit, vec!["ctrl+q".to_owned()]);
+
+        let unchanged = keymap_changes(&live, Some(&previous), &previous);
+        assert!(unchanged.is_empty(), "the file changed nothing, so the live edit stays");
+
+        let mut wanted = previous.clone();
+        wanted.set_binding(Action::Quit, vec!["x".to_owned()]);
+        let changes = keymap_changes(&live, Some(&previous), &wanted);
+        assert_eq!(changes.len(), 1, "only the action the file changed is applied");
+        match &changes[0] {
+            ConfigChange::Binding { action, shortcuts } => {
+                assert_eq!(*action, Action::Quit);
+                assert_eq!(shortcuts, &vec!["x".to_owned()]);
+            }
+            other => panic!("expected one binding change, got {other:?}"),
+        }
+    }
 
     fn preferences(show_hidden: bool, sort: SortMode, zoom: i8, view: ViewMode) -> Preferences {
         Preferences { show_hidden, sort, direction: SortDirection::Ascending, zoom, view }
@@ -440,6 +531,30 @@ mod tests {
     }
 
     #[test]
+    fn an_external_resize_edges_change_reloads_live() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[behavior]\nresize-edges = true\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        std::fs::write(&path, "[behavior]\nresize-edges = false\n").expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                !runtime.borrow().state.resize_edges()
+            }),
+            "the resize-edges change applies without a restart"
+        );
+    }
+
+    #[test]
     fn an_external_panel_change_reloads_live() {
         let app = TestApp::new(120, 24);
         let tree = super::super::tests::TempTree::new();
@@ -464,6 +579,117 @@ mod tests {
                     && !runtime.state.sidebar().enabled()
             }),
             "the external panel changes apply without a restart"
+        );
+    }
+
+    #[test]
+    fn a_runtime_layout_toggle_survives_an_unrelated_reload() {
+        use crate::shell::state::ShellEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        let write = |body: &str| std::fs::write(&path, body).expect("the config writes");
+        write("[sidebar]\nenabled = true\n[preview]\npreview-enabled = false\n[terminal]\nheight = 12\n");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+            let _ = runtime.state.transition(ShellEvent::ToggleSidebar);
+            let _ = runtime.state.transition(ShellEvent::TogglePreview);
+        }
+        assert!(!runtime.borrow().state.sidebar().enabled(), "the sidebar toggled off");
+        assert!(runtime.borrow().state.preview_open(), "the preview toggled on");
+
+        // An unrelated key changes, so the reload runs.
+        write("[sidebar]\nenabled = true\n[preview]\npreview-enabled = false\n[terminal]\nheight = 8\n");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().state.terminal().height() == 8
+            }),
+            "the unrelated terminal change applies"
+        );
+        assert!(!runtime.borrow().state.sidebar().enabled(), "the runtime sidebar toggle survives");
+        assert!(runtime.borrow().state.preview_open(), "the runtime preview toggle survives");
+
+        // Toggle back, then change the layout keys themselves.
+        {
+            let mut runtime = runtime.borrow_mut();
+            let _ = runtime.state.transition(ShellEvent::ToggleSidebar);
+            let _ = runtime.state.transition(ShellEvent::TogglePreview);
+        }
+        write("[sidebar]\nenabled = false\n[preview]\npreview-enabled = true\n[terminal]\nheight = 8\n");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                let runtime = runtime.borrow();
+                !runtime.state.sidebar().enabled() && runtime.state.preview_open()
+            }),
+            "the file's own layout changes apply"
+        );
+    }
+
+    #[test]
+    fn a_reload_applies_a_preference_to_a_hidden_tab() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[file-view]\nsort = \"name\"\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+            runtime.open_tab(&app);
+        }
+        std::fs::write(&path, "[file-view]\nsort = \"size\"\n").expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().panes[0].tabs.iter().all(|tab| tab.browser().preferences().sort == SortMode::Size)
+            }),
+            "the file's sort change reaches every tab, not just the visible one"
+        );
+    }
+
+    #[test]
+    fn a_hidden_tab_keeps_its_search_resumable_after_a_preference_change() {
+        use crate::browser::{BrowserPreferenceChange, FilterPhase, Search, SearchScope};
+
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().open_tab(&app);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let tab = runtime.panes[0].tabs.iter_mut().next().expect("the first tab stays");
+            let _ = tab
+                .browser_mut()
+                .transition(crate::browser::Event::OpenSearch { query: "x".to_owned(), recursive: false });
+            let generation = tab.browser().search_generation();
+            let _ = tab.browser_mut().transition(crate::browser::Event::SearchDue { generation });
+            assert!(
+                matches!(
+                    tab.browser().search(),
+                    Search::Open { scope: SearchScope::Filter(FilterPhase::Ranking { .. }), .. }
+                ),
+                "the hidden tab starts with a ranking job"
+            );
+        }
+
+        runtime.borrow_mut().apply_browser_preference(&app, BrowserPreferenceChange::ShowHidden(true));
+
+        let runtime = runtime.borrow();
+        let tab = runtime.panes[0].tabs.iter().next().expect("the first tab stays");
+        assert!(tab.browser().preferences().show_hidden, "the preference reaches the hidden tab");
+        assert!(
+            matches!(tab.browser().search(), Search::Open { scope: SearchScope::Filter(FilterPhase::Pending), .. }),
+            "the dropped ranking job becomes a resumable pending search"
         );
     }
 }

@@ -36,7 +36,7 @@ use behavior::{
     SMOOTH_SCROLL_MS_SPEC, SMOOTH_SCROLLING_SPEC, WHEEL_STEP_SPEC,
 };
 pub use error::ValidationError;
-pub(crate) use legacy::legacy_key;
+pub(crate) use legacy::{legacy_key, legacy_section_rank, legacy_value};
 pub use performance::PerformanceKey;
 use performance::{
     ARCHIVE_INDEX_CACHE_SPEC, ICON_CACHE_SPEC, STREAMED_LOADING_SPEC, THUMBNAIL_CACHE_SPEC, THUMBNAIL_FILE_CAP_SPEC,

@@ -33,6 +33,7 @@
 //! - A kept stage is renamed to the kept shape the sweep never removes.
 
 use super::index::{MAX_MEMBERS, MAX_NAME_BYTES, sanitize};
+use super::link_policy::resolves_inside;
 use super::member::{MemberEntry, MemberLink};
 use super::reader::ArchiveError;
 use crate::fs::name;
@@ -112,6 +113,10 @@ pub struct Stage {
     strip: PathBuf,
     created_dirs: BTreeMap<PathBuf, DirMeta>,
     files: BTreeSet<PathBuf>,
+    /// Staged symlinks, each path mapped to the target it stores. A later
+    /// target is resolved through these, so its `..` counts from where a link
+    /// really points.
+    links: BTreeMap<PathBuf, PathBuf>,
     parent: Option<(PathBuf, OwnedFd)>,
     current: Current,
     report: ExtractReport,
@@ -147,6 +152,10 @@ impl Stage {
     /// taken, or the stage cannot be reopened.
     pub fn create_named(destination: &Path, name: &OsStr) -> Result<Self, ArchiveError> {
         let parent = dir::open_dir(destination).map_err(ArchiveError::Io)?;
+        // The declared sizes an extraction is checked against are metadata, so
+        // the real bound is what the filesystem can actually hold: the cap is
+        // the free space left after the reserve, enforced as bytes arrive.
+        let max_bytes = space_cap(&parent)?;
         dir::mkdir_exclusive_at(&parent, Path::new(name)).map_err(ArchiveError::Io)?;
         let fd = open_stage_nofollow(&parent, Path::new(name))?;
         let dir = destination.join(name);
@@ -158,10 +167,11 @@ impl Stage {
             strip: PathBuf::new(),
             created_dirs: BTreeMap::new(),
             files: BTreeSet::new(),
+            links: BTreeMap::new(),
             parent: None,
             current: Current::Idle,
             report: ExtractReport::default(),
-            max_bytes: MAX_EXTRACT_BYTES,
+            max_bytes,
             cap_hit: false,
         })
     }
@@ -457,12 +467,15 @@ impl Stage {
         };
         match link {
             MemberLink::Symlink => {
-                if !resolves_inside(&parent, &target, &self.canonical) {
+                if !resolves_inside(&parent, &target, &self.canonical, &self.links) {
                     self.report.skipped_links = self.report.skipped_links.saturating_add(1);
                     return Ok(());
                 }
                 if dir::symlinkat(&target, &parent_fd, &name).is_err() {
                     self.report.failed = self.report.failed.saturating_add(1);
+                } else {
+                    // Remember it: a later target may walk through it.
+                    self.links.insert(path.to_path_buf(), target);
                 }
                 Ok(())
             }
@@ -570,7 +583,10 @@ fn open_stage_nofollow(parent: &OwnedFd, name: &Path) -> Result<OwnedFd, Archive
     Ok(fd)
 }
 
-/// Check that `name` below `parent` still names the directory `fd` opened.
+/// Check that `name` below `parent` still names the object `fd` opened.
+///
+/// The `fstat` of the descriptor is compared with the `statat` of the name, so
+/// a swapped name is caught even when the replacement is a real entry.
 fn verify_stage_name(fd: &OwnedFd, parent: &OwnedFd, name: &Path) -> Result<(), ArchiveError> {
     let opened = rustix::fs::fstat(fd).map_err(ArchiveError::Io)?;
     let named = stat::stat_at(parent, name).map_err(ArchiveError::Io)?;
@@ -618,53 +634,6 @@ pub fn keep_stage(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether one link target resolves inside the stage.
-///
-/// A relative target resolves against the link's parent with a component
-/// stack, so a `..` that would climb above the stage root rejects it. An
-/// absolute target must name a path under the canonical stage. The check is
-/// lexical on purpose: a dangling link to a later member is still inside.
-fn resolves_inside(link_parent: &Path, target: &Path, canonical_stage: &Path) -> bool {
-    if target.is_absolute() {
-        // A lexical prefix is not enough: `/stage/../etc` starts with the
-        // stage but resolves outside it. Strip the root, then walk the rest
-        // with a depth that a `..` may never take below zero.
-        let Ok(rest) = target.strip_prefix(canonical_stage) else {
-            return false;
-        };
-        let mut depth = 0_usize;
-        for component in rest.components() {
-            match component {
-                Component::Normal(_) => depth += 1,
-                Component::ParentDir => {
-                    if depth == 0 {
-                        return false;
-                    }
-                    depth -= 1;
-                }
-                Component::CurDir => {}
-                Component::RootDir | Component::Prefix(_) => return false,
-            }
-        }
-        return true;
-    }
-    let mut depth = link_parent.components().filter(|component| matches!(component, Component::Normal(_))).count();
-    for component in target.components() {
-        match component {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => {
-                if depth == 0 {
-                    return false;
-                }
-                depth -= 1;
-            }
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) => return false,
-        }
-    }
-    true
-}
-
 /// One member streamed into an exclusive temp sibling before a landing.
 #[derive(Debug)]
 pub struct TempFile {
@@ -688,6 +657,7 @@ impl TempFile {
     pub fn create(path: &Path) -> Result<Self, ArchiveError> {
         let (parent_path, name) = split_member(path);
         let parent = dir::open_dir(&parent_path).map_err(ArchiveError::Io)?;
+        let max_bytes = space_cap(&parent)?;
         let fd = file::create_exclusive_at(&parent, &name).map_err(ArchiveError::Io)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -697,7 +667,7 @@ impl TempFile {
             mode: None,
             modified: None,
             bytes: 0,
-            max_bytes: MAX_EXTRACT_BYTES,
+            max_bytes,
         })
     }
 
@@ -743,11 +713,13 @@ impl TempFile {
         Ok(())
     }
 
-    /// Apply metadata and sync the temp.
+    /// Apply metadata, prove the name still holds this file, and sync the temp.
     ///
     /// # Errors
     ///
-    /// [`ArchiveError::Io`] for a failing metadata write or sync.
+    /// [`ArchiveError::Io`] for a failing metadata write or sync, or
+    /// [`ArchiveError::Io`] carrying `Errno::EXIST` when the temp name was
+    /// swapped after its exclusive claim.
     pub fn end(&mut self) -> Result<(), ArchiveError> {
         let Some(fd) = self.fd.take() else {
             return Ok(());
@@ -758,6 +730,9 @@ impl TempFile {
         if let Some(modified) = self.modified {
             file::set_modified(&fd, modified).map_err(ArchiveError::Io)?;
         }
+        // The claim and this write are separate steps: a name swapped for a
+        // link or another file must be caught before the caller lands it.
+        verify_stage_name(&fd, &self.parent, &self.name)?;
         file::fsync(&fd).map_err(ArchiveError::Io)
     }
 
@@ -766,6 +741,20 @@ impl TempFile {
         self.fd = None;
         let _ = dir::remove_file_at(&self.parent, &self.name);
     }
+}
+
+/// The byte cap one stage may use on `dirfd`'s filesystem.
+///
+/// The hard cap stops an absurd bomb on a huge filesystem; the free space
+/// minus the reserve stops a stream whose declared sizes lie.
+fn space_cap<Fd: rustix::fd::AsFd>(dirfd: &Fd) -> Result<u64, ArchiveError> {
+    let status = rustix::fs::fstatvfs(dirfd).map_err(ArchiveError::Io)?;
+    Ok(cap_from(status.f_bavail.saturating_mul(status.f_frsize)))
+}
+
+/// The byte cap for one filesystem with `available` bytes free.
+fn cap_from(available: u64) -> u64 {
+    available.saturating_sub(FREE_SPACE_RESERVE).min(MAX_EXTRACT_BYTES)
 }
 
 /// Free space in `destination` must cover `expected` plus a reserve.
@@ -782,7 +771,7 @@ pub fn check_free_space(destination: &Path, expected: u64) -> Result<(), Archive
 
 #[cfg(test)]
 mod tests {
-    use super::{ExtractReport, Stage, check_free_space, resolves_inside};
+    use super::{ExtractReport, Stage, check_free_space};
     use crate::fs::archive::member::{MemberChunk, Selection};
     use crate::fs::archive::reader::open_archive;
     use std::os::unix::ffi::OsStringExt;
@@ -1045,6 +1034,25 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_climbs_through_a_staged_link_never_lands() {
+        let tree = TempTree::new();
+        let archive = tree.root.join("a.tar");
+        tar(&archive, |builder| {
+            file_member(builder, "y", b"y", 0o644, 0);
+            file_member(builder, "d/y", b"dy", 0o644, 0);
+            link_member(builder, "d/x", "../y", tar::EntryType::Symlink);
+            link_member(builder, "z", "d/x/../../w", tar::EntryType::Symlink);
+        });
+
+        let (report, stage) = extract(&archive, &tree);
+
+        assert!(stage.join("d/x").symlink_metadata().is_ok(), "the inside link itself lands");
+        assert!(stage.join("z").symlink_metadata().is_err(), "the escaping link never lands");
+        assert_eq!(report.skipped_links, 1);
+        std::fs::remove_dir_all(&stage).expect("the stage");
+    }
+
+    #[test]
     fn a_stage_name_swapped_after_creation_is_rejected() {
         let tree = TempTree::new();
         let out = tree.root.join("out");
@@ -1072,15 +1080,16 @@ mod tests {
     }
 
     #[test]
-    fn a_link_target_is_judged_by_its_component_stack() {
-        let stage = Path::new("/tmp/tree/.stage");
-        assert!(resolves_inside(Path::new("a/b"), Path::new("../c"), stage));
-        assert!(!resolves_inside(Path::new("a"), Path::new("../../c"), stage));
-        assert!(resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/x"), stage));
-        assert!(resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/x/../y"), stage));
-        assert!(!resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage/../etc/passwd"), stage));
-        assert!(!resolves_inside(Path::new("a"), Path::new("/tmp/tree/.stage2/x"), stage));
-        assert!(!resolves_inside(Path::new("a"), Path::new("/etc/passwd"), stage));
+    fn a_temp_file_name_swapped_after_its_claim_is_refused() {
+        let tree = TempTree::new();
+        let path = tree.root.join("out").join("member.txt");
+        let mut temp = super::TempFile::create(&path).expect("the temp");
+        temp.data(b"payload").expect("the write");
+
+        std::fs::rename(&path, tree.root.join("out").join("moved")).expect("the swap");
+        std::os::unix::fs::symlink(tree.root.join("outside"), &path).expect("the link");
+
+        assert!(temp.end().is_err(), "the swapped name never lands as the member");
     }
 
     #[test]
@@ -1088,5 +1097,25 @@ mod tests {
         let tree = TempTree::new();
         assert!(check_free_space(&tree.root.join("out"), 0).is_ok());
         assert!(check_free_space(&tree.root.join("out"), u64::MAX).is_err());
+    }
+
+    #[test]
+    fn a_stage_and_a_temp_are_capped_by_the_real_free_space() {
+        use super::{MAX_EXTRACT_BYTES, cap_from};
+
+        assert_eq!(cap_from(0), 0, "a full disk has no room past the reserve");
+        assert_eq!(cap_from(super::FREE_SPACE_RESERVE), 0);
+        assert_eq!(cap_from(super::FREE_SPACE_RESERVE + 5), 5, "the reserve stays untouched");
+        assert_eq!(cap_from(u64::MAX), MAX_EXTRACT_BYTES, "the hard cap still bounds a huge filesystem");
+
+        let tree = TempTree::new();
+        let out = tree.root.join("out");
+        let stage = Stage::create(&tree.root.join("a.tar"), &out).expect("the stage");
+        assert!(stage.max_bytes <= MAX_EXTRACT_BYTES);
+        stage.remove();
+
+        let temp = super::TempFile::create(&out.join("member")).expect("the temp");
+        assert!(temp.max_bytes <= MAX_EXTRACT_BYTES);
+        temp.remove();
     }
 }

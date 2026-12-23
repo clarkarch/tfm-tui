@@ -75,6 +75,10 @@ impl Dnd {
         effects
     }
     /// Finish a self-drop on the current hover, or reject it.
+    ///
+    /// The stored hover is the fallback even when the drop frame carried a
+    /// cell: the cell may resolve to nothing (a rebuilt sidebar, a stale
+    /// coordinate) while the hover still names the identity the user chose.
     pub(super) fn landed(&mut self, target: Option<Target>, _at: Option<Point>) -> Vec<DndEffect> {
         self.dragging();
         let Live::Dragging { payload, hover, self_drop, .. } = &mut self.live else {

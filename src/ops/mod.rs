@@ -69,11 +69,14 @@ mod create;
 mod delete;
 mod empty_trash;
 mod engine;
+mod landing;
 mod r#move;
 mod restore;
 mod sweep;
 mod trash;
 mod undo;
+
+pub(super) use landing::{land, stash_victim};
 
 pub use archive::{ArchiveJob, CompressJob, ExtractJob, ExtractMembers};
 pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
@@ -749,17 +752,19 @@ impl Drop for Engine {
 
 fn process(shared: &Arc<Shared>, job: Job) {
     let id = job.id();
-    let controls = shared.controls.lock().ok().and_then(|current| current.get(&id).map(Arc::clone));
+    // A poisoned map still holds its data: recovering it is what lets the job
+    // settle instead of vanishing with no event.
+    let controls = shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).map(Arc::clone);
     let Some(controls) = controls else {
         return;
     };
-    let started = shared.phases.lock().is_ok_and(|mut phases| match phases.get_mut(&id) {
+    let started = match shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(&id) {
         Some(phase) if *phase == Phase::Pending => {
             *phase = Phase::Running;
             true
         }
         _ => false,
-    });
+    };
     if !started {
         return;
     }
@@ -842,6 +847,21 @@ pub(super) fn refuse_descendant(from: &std::path::Path, to: &std::path::Path) ->
     Ok(())
 }
 
+/// The deepest tree the recursive walks descend.
+///
+/// One descriptor and one stack frame are held per level, so an unbounded
+/// crafted tree would abort the worker on its stack before any fd limit. A
+/// real tree this deep is already past every practical fd and path limit.
+pub(super) const MAX_TREE_DEPTH: usize = 512;
+
+/// Refuses a tree nested deeper than the recursive walks may descend.
+pub(super) fn check_depth(depth: usize) -> Result<(), Fault> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(Fault::Failed(format!("This folder is nested more than {MAX_TREE_DEPTH} levels deep.")));
+    }
+    Ok(())
+}
+
 /// The identity of `name` below `dirfd`, without following a link.
 pub(super) fn identity_at(dirfd: &rustix::fd::OwnedFd, name: &std::path::Path) -> Result<FileId, Fault> {
     #[cfg(target_os = "linux")]
@@ -880,136 +900,6 @@ pub(super) fn unique_name(dirfd: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -
         }
     }
     Err(Fault::Failed(format!("No free name for {}.", name.to_string_lossy())))
-}
-
-/// Stashes an existing destination in the Trash before a replace landing.
-///
-/// A failed stash aborts the caller.
-pub(super) fn stash_victim(
-    dirfd: &rustix::fd::OwnedFd,
-    name: &std::ffi::OsStr,
-    original: &std::path::Path,
-    root: &TrashRoot,
-    sink: &EventSink,
-    id: OpId,
-    controls: &OpControls,
-) -> Result<(), Fault> {
-    controls.checkpoint()?;
-    root.ensure()?;
-    let files = crate::sys::dir::open_dir(&root.files)?;
-    let claim = crate::fs::trash::claim(root, original, name)?;
-    let claimed = std::path::Path::new(&claim.files_name);
-    match r#move::rename_noreplace(dirfd, std::path::Path::new(name), &files, claimed) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::XDEV) => {
-            let mut copy = CopyJob::new(
-                original.to_path_buf(),
-                root.files.join(&claim.files_name),
-                false,
-                Landing::Exact,
-                Conflict::Fail,
-            );
-            copy.id = id;
-            let devices = Mutex::new(HashMap::new());
-            // The stash is one detail of the caller's job, so its internal
-            // copy and delete report no landing or progress of their own.
-            let quiet: EventSink = Arc::new(|_| {});
-            if let Err(error) = copy::run(&quiet, &devices, controls, &copy) {
-                // Nothing landed in the trash, so its info is an orphan.
-                let _ = crate::fs::trash::remove_info(root, &claim.files_name);
-                return Err(error);
-            }
-            // A failed source delete keeps the complete trash copy and its
-            // info: the source may be partial, and the copy is restorable.
-            if let Err(error) = delete::run(&quiet, controls, &DeleteJob::new(original.to_path_buf())) {
-                (sink)(OpEvent::VictimStashed {
-                    id,
-                    original: original.to_path_buf(),
-                    trashed: root.files.join(&claim.files_name),
-                });
-                return Err(error);
-            }
-        }
-        Err(error) => {
-            let _ = crate::fs::trash::remove_info(root, &claim.files_name);
-            return Err(Fault::from(error));
-        }
-    }
-    (sink)(OpEvent::VictimStashed {
-        id,
-        original: original.to_path_buf(),
-        trashed: root.files.join(&claim.files_name),
-    });
-    crate::sys::file::fsync_dir(&files)?;
-    Ok(())
-}
-
-/// Lands a temporary name at its destination.
-///
-/// `replace_root` is required for a `Conflict::Replace` landing.
-pub(super) fn land(
-    dirfd: &rustix::fd::OwnedFd,
-    temp: &std::path::Path,
-    name: &std::path::Path,
-    original: &std::path::Path,
-    landing: Landing,
-    conflict: Conflict,
-    replace_root: Option<&TrashRoot>,
-    sink: &EventSink,
-    id: OpId,
-    controls: &OpControls,
-) -> Result<PathBuf, Fault> {
-    let landed_name: PathBuf = match landing {
-        Landing::Unique => {
-            controls.checkpoint()?;
-            match r#move::rename_noreplace(dirfd, temp, dirfd, name) {
-                Ok(()) => name.to_owned(),
-                Err(rustix::io::Errno::EXIST) => {
-                    // Another writer took the name after the unique scan.
-                    let base = name.file_name().unwrap_or_else(|| std::ffi::OsStr::new("copy"));
-                    let bumped = unique_name(dirfd, base)?;
-                    let bumped = PathBuf::from(bumped);
-                    r#move::rename_noreplace(dirfd, temp, dirfd, &bumped)?;
-                    bumped
-                }
-                Err(error) => return Err(Fault::from(error)),
-            }
-        }
-        Landing::Exact => {
-            if crate::sys::stat::stat_at(dirfd, name).is_ok() {
-                match conflict {
-                    Conflict::Fail => return Err(Fault::Failed(format!("That name is taken: {}", name.display()))),
-                    Conflict::Replace => {
-                        let Some(root) = replace_root else {
-                            return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
-                        };
-                        let Some(base) = name.file_name() else {
-                            return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
-                        };
-                        stash_victim(dirfd, base, original, root, sink, id, controls)?;
-                    }
-                }
-            }
-            controls.checkpoint()?;
-            match r#move::rename_noreplace(dirfd, temp, dirfd, name) {
-                Ok(()) => {}
-                Err(rustix::io::Errno::EXIST) if conflict == Conflict::Replace => {
-                    let Some(root) = replace_root else {
-                        return Err(Fault::Failed(format!("That name is taken: {}", name.display())));
-                    };
-                    let Some(base) = name.file_name() else {
-                        return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
-                    };
-                    stash_victim(dirfd, base, original, root, sink, id, controls)?;
-                    r#move::rename_noreplace(dirfd, temp, dirfd, name)?;
-                }
-                Err(error) => return Err(Fault::from(error)),
-            }
-            name.to_owned()
-        }
-    };
-    crate::sys::file::fsync_dir(dirfd)?;
-    Ok(landed_name)
 }
 
 /// Removes a temp file, link, or tree below `dirfd`, best effort.

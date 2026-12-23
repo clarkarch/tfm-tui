@@ -38,6 +38,8 @@ pub enum SchemeError {
     MalformedEscape,
     /// An inner segment is `..`.
     ParentComponent,
+    /// A percent escape decoded to a `/` inside one segment.
+    SeparatorInSegment,
 }
 
 impl fmt::Display for SchemeError {
@@ -47,6 +49,7 @@ impl fmt::Display for SchemeError {
             Self::EmptyFile => "an archive address needs an archive file",
             Self::MalformedEscape => "an archive address has a malformed % escape",
             Self::ParentComponent => "an archive address cannot contain ..",
+            Self::SeparatorInSegment => "an archive address cannot hide a / in one segment",
         })
     }
 }
@@ -103,6 +106,12 @@ pub fn parse(text: &str) -> Result<(PathBuf, PathBuf), SchemeError> {
             return Err(SchemeError::ParentComponent);
         }
         let bytes = percent_decode(segment).map_err(|()| SchemeError::MalformedEscape)?;
+        // Decoding happens after the text was split on '/', so a decoded
+        // separator would reintroduce structure (a nested path, or an
+        // absolute one like `%2Fetc`) that was never checked.
+        if bytes.contains(&b'/') {
+            return Err(SchemeError::SeparatorInSegment);
+        }
         if bytes.is_empty() || bytes == b"." {
             continue;
         }
@@ -156,6 +165,18 @@ mod tests {
         assert_eq!(parse("archive://!/x"), Err(SchemeError::EmptyFile));
         assert_eq!(parse("archive:///tmp/a.zip!/100%"), Err(SchemeError::MalformedEscape));
         assert_eq!(parse("archive:///tmp/a.zip!/a/../b"), Err(SchemeError::ParentComponent));
+    }
+
+    #[test]
+    fn a_decoded_separator_is_rejected() {
+        assert_eq!(
+            parse("archive:///tmp/a.zip!/%2Fetc"),
+            Err(SchemeError::SeparatorInSegment),
+            "no absolute inner path"
+        );
+        assert_eq!(parse("archive:///tmp/a.zip!/a%2F..%2Fb"), Err(SchemeError::SeparatorInSegment), "no hidden ..");
+        assert_eq!(parse("archive:///tmp/a.zip!/a%2Fb"), Err(SchemeError::SeparatorInSegment), "no hidden nesting");
+        assert_eq!(parse("archive:///tmp/a.zip!/a%20b"), Ok((PathBuf::from("/tmp/a.zip"), PathBuf::from("a b"))));
     }
 
     #[test]

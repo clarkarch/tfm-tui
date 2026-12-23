@@ -152,9 +152,37 @@ fn read_target(
     }
 }
 
+/// Whether a cached key still names the entry's current bytes.
+///
+/// A names-only listing carries no size or mtime, so nothing can prove the
+/// cache is current: the caller schedules a read instead of mounting stale
+/// content.
+fn cached_key_is_current(entry: Option<&Entry>, key: &ContentKey) -> bool {
+    let Some(entry) = entry else {
+        return true;
+    };
+    if entry.size.is_none() && entry.modified.is_none() {
+        return false;
+    }
+    if entry.size.is_some_and(|size| size != key.size()) {
+        return false;
+    }
+    if let Some(modified) = entry.modified {
+        let stamp = modified.duration_since(std::time::UNIX_EPOCH).ok();
+        if stamp != key.modified() {
+            return false;
+        }
+    }
+    true
+}
+
 /// The preview settings that differ between the running state and one loaded config.
+///
+/// `previous` is the config loaded last, so a runtime toggle the file never
+/// changed survives an unrelated edit.
 pub(super) fn config_changes(
     state: &super::ShellState,
+    previous: Option<&crate::config::Config>,
     config: &crate::config::Config,
 ) -> Vec<crate::config::writer::ConfigChange> {
     use crate::config::writer::ConfigChange;
@@ -162,8 +190,12 @@ pub(super) fn config_changes(
     if state.preview_width() != config.preview.width() {
         changes.push(ConfigChange::PreviewWidth(config.preview.width()));
     }
-    if state.preview_open() != config.preview.enabled() {
-        changes.push(ConfigChange::PreviewEnabled(config.preview.enabled()));
+    let previous_enabled = previous.map(|previous| previous.preview.enabled());
+    if let Some(enabled) = super::reload::merged_toggle(
+        super::reload::Toggle { live: state.preview_open(), wanted: config.preview.enabled() },
+        previous_enabled,
+    ) {
+        changes.push(ConfigChange::PreviewEnabled(enabled));
     }
     if state.preview_wrap() != config.preview.wrap() {
         changes.push(ConfigChange::PreviewWrap(config.preview.wrap()));
@@ -303,16 +335,8 @@ impl ShellRuntime {
         if key.path() != path {
             return false;
         }
-        if let Some(entry) = self.entry_at(&path) {
-            if entry.size.is_some_and(|size| size != key.size()) {
-                return false;
-            }
-            if let Some(modified) = entry.modified {
-                let stamp = modified.duration_since(std::time::UNIX_EPOCH).ok();
-                if stamp != key.modified() {
-                    return false;
-                }
-            }
+        if !cached_key_is_current(self.entry_at(&path), &key) {
+            return false;
         }
         self.mount_preview_content(app, &key, &content);
         true
@@ -678,12 +702,34 @@ impl ShellRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_target, scroll_action};
+    use super::{cached_key_is_current, resolve_target, scroll_action};
+    use crate::fs::listing::{Entry, EntryAccess, EntryKind};
     use crate::fs::location::Location;
     use crate::keys::action::Action;
-    use crate::preview::PreviewTarget;
+    use crate::preview::{ContentKey, PreviewTarget};
     use opentui::prelude::ScrollAction;
     use std::path::{Path, PathBuf};
+
+    fn entry(size: Option<u64>, modified: Option<std::time::SystemTime>) -> Entry {
+        Entry {
+            path: PathBuf::from("/a"),
+            name: "a".into(),
+            kind: EntryKind::File,
+            access: EntryAccess::Unknown,
+            size,
+            modified,
+            executable: false,
+        }
+    }
+
+    #[test]
+    fn a_names_only_entry_cannot_revalidate_a_cached_preview() {
+        let key = ContentKey::unstat(Path::new("/a"), 1024);
+        assert!(!cached_key_is_current(Some(&entry(None, None)), &key), "nothing proves the cache is current");
+        assert!(cached_key_is_current(Some(&entry(Some(0), None)), &key), "a matching size revalidates");
+        assert!(!cached_key_is_current(Some(&entry(Some(5), None)), &key), "a different size does not");
+        assert!(cached_key_is_current(None, &key), "an entry the listing does not own keeps the cache");
+    }
 
     #[test]
     fn fence_languages_are_distinct_filetypes() {

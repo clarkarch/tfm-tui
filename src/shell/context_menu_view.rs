@@ -29,8 +29,8 @@
 
 mod layout;
 
-use layout::panel_chrome;
 pub(crate) use layout::{clamp_anchor, menu_contains, panel_bounds, submenu_anchor};
+use layout::{content_window, flyout_window, painted_row, panel_chrome};
 
 use super::context_menu::{ContextMenu, MenuArea, MenuRow};
 use super::runtime::RuntimeEvent;
@@ -269,7 +269,7 @@ impl ContextMenuView {
             self.mount_rows(app, menu, settings, resolved, icons, icon_settings, proxy, (start, visible, width));
         }
         self.paint_rows(menu, settings, resolved, icons, icon_settings);
-        self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, width, row);
+        self.sync_submenu(app, menu, settings, resolved, icons, icon_settings, proxy, viewport, column, height, row);
         let document = format!("{:?}:{}", row_signature(menu.rows()).collect::<Vec<_>>(), self.submenu_rows.len());
         drive(
             &mut self.animation,
@@ -465,7 +465,7 @@ impl ContextMenuView {
         proxy: &AppProxy,
         viewport: (u16, u16),
         column: u16,
-        _width: u16,
+        panel_height: u16,
         row: u16,
     ) {
         let Some(submenu) = menu.submenu() else {
@@ -474,9 +474,13 @@ impl ContextMenuView {
             self.submenu_icons.clear();
             return;
         };
-        let height = super::nested_menu::height(submenu.rows().len(), self.ui_style);
+        // A flyout taller than the viewport is clamped and windowed like the
+        // main panel, so its selection stays painted.
+        let height = super::nested_menu::height(submenu.rows().len(), self.ui_style).min(viewport.1);
         let width = ContextMenu::submenu_width().min(viewport.0);
-        let (left, top) = submenu_anchor(column, row, submenu.parent(), width, height, viewport);
+        let (offset, start, visible) = content_window(menu, settings, self.ui_style, panel_height);
+        let parent = painted_row(submenu.parent(), start, visible);
+        let (left, top) = submenu_anchor(column, row.saturating_add(offset), parent, width, height, viewport);
         self.submenu_root
             .visible(true)
             .position(Edge::Left, u32::from(left))
@@ -484,14 +488,16 @@ impl ContextMenuView {
             .width(width)
             .height(height);
         super::nested_menu::paint(&self.submenu_root, resolved, self.ui_style);
-        let signature = submenu_signature(submenu.rows(), settings, width);
+        let (flyout_start, flyout_visible) =
+            flyout_window(submenu.selected(), submenu.rows().len(), height, self.ui_style);
+        let mut signature = submenu_signature(submenu.rows(), settings, width);
+        signature.push(format!("window:{flyout_start}:{flyout_visible}"));
         if signature != self.submenu_signature {
             self.submenu_signature = signature;
             self.submenu_root.clear();
             self.submenu_rows.clear();
             self.submenu_icons.clear();
-            let mut index = 0_usize;
-            for row in submenu.rows() {
+            for (index, row) in submenu.rows().iter().enumerate().skip(flyout_start).take(flyout_visible) {
                 let mut slot = None;
                 let root = self.mount_row(
                     app,
@@ -509,14 +515,14 @@ impl ContextMenuView {
                 self.submenu_root.add(&root);
                 self.submenu_rows.push(root);
                 self.submenu_icons.push(slot);
-                index = index.saturating_add(1);
             }
         }
         let selected = submenu.selected();
-        for (index, root) in self.submenu_rows.iter().enumerate() {
+        for (offset, root) in self.submenu_rows.iter().enumerate() {
+            let index = flyout_start.saturating_add(offset);
             let emphasis = if selected == Some(index) { resolved.surface_selected } else { resolved.surface_raised };
             root.bg(open(emphasis));
-            let Some(Some(icon)) = self.submenu_icons.get_mut(index) else {
+            let Some(Some(icon)) = self.submenu_icons.get_mut(offset) else {
                 continue;
             };
             let Some(row) = submenu.rows().get(index) else {
@@ -672,6 +678,7 @@ mod tests {
     use crate::shell::runtime::RuntimeEvent;
     use opentui::prelude::Theme;
     use opentui::testing::TestApp;
+    use opentui::widget::Widget;
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -759,13 +766,143 @@ mod tests {
         menu.open_submenu(id);
         let submenu_height =
             super::super::nested_menu::height(menu.submenu().map_or(1, |open| open.rows().len()), UiStyle::Solid);
-        let (left, top, _, _) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
-        let (painted_left, painted_top) =
-            submenu_anchor(left, top, 0, ContextMenu::submenu_width(), submenu_height, viewport);
+        let (left, top, _, panel_height) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
+        let (offset, start, visible) = super::layout::content_window(&menu, &document, UiStyle::Solid, panel_height);
+        let parent = super::layout::painted_row(menu.submenu().expect("the submenu is open").parent(), start, visible);
+        let (painted_left, painted_top) = submenu_anchor(
+            left,
+            top.saturating_add(offset),
+            parent,
+            ContextMenu::submenu_width(),
+            submenu_height,
+            viewport,
+        );
         assert!(
             menu_contains(&menu, &document, UiStyle::Solid, viewport, painted_left, painted_top),
             "the painted submenu cell is inside the menu"
         );
+    }
+
+    fn sync_menu(
+        app: &TestApp,
+        view: &mut ContextMenuView,
+        menu: &ContextMenu,
+        document: &ContextMenuSettings,
+        viewport: (u16, u16),
+    ) {
+        let proxy = app.proxy();
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let mut icons = IconRuntime::new();
+        view.sync(
+            app.app(),
+            menu,
+            document,
+            &resolved,
+            &mut icons,
+            crate::icons::IconSettings::default(),
+            &proxy,
+            viewport,
+        );
+    }
+
+    #[test]
+    fn a_flyout_aligns_with_its_painted_parent_row() {
+        let app = TestApp::new(100, 30);
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        document.set_show_header(true);
+        let mut submenu = Submenu::new("align".to_owned(), "UniqueFlyout".to_owned());
+        let command = crate::config::context_menu::CustomCommand::new(
+            "flyout-row".to_owned(),
+            "FlyoutRow".to_owned(),
+            "true".to_owned(),
+        );
+        let command_id = command.session;
+        document.upsert_command(command);
+        submenu.entries = vec![MenuEntry::custom(command_id)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.insert(2, MenuEntry::Submenu(id));
+        let viewport = (100, 30);
+        let mut menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport,
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        menu.open_submenu(id);
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        let frame = app.render();
+        let text = frame.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let parent_y = lines.iter().position(|line| line.contains("UniqueFlyout")).expect("the parent row paints");
+        let child_y = lines.iter().position(|line| line.contains("FlyoutRow")).expect("the flyout row paints");
+        // The submenu's label adds one blank row above its first entry.
+        assert_eq!(child_y, parent_y + 1, "the flyout starts on its parent row, not on the panel top");
+        let (_, panel_top, _, _) = panel_bounds(&menu, &document, UiStyle::Solid, viewport);
+        assert!(parent_y > usize::from(panel_top), "the header sits above the first row");
+    }
+
+    #[test]
+    fn a_flyout_taller_than_the_viewport_windows_to_its_selection() {
+        let app = TestApp::new(40, 10);
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        let mut submenu = Submenu::new("many".to_owned(), "Many".to_owned());
+        for index in 0..20 {
+            let command = crate::config::context_menu::CustomCommand::new(
+                format!("row-{index}"),
+                format!("Row {index}"),
+                "true".to_owned(),
+            );
+            let id = command.session;
+            document.upsert_command(command);
+            submenu.entries.push(MenuEntry::custom(id));
+        }
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.insert(0, MenuEntry::Submenu(id));
+        let viewport = (40, 10);
+        let mut menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (0, 0),
+            viewport,
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        menu.open_submenu(id);
+        menu.move_selection(Move::Last);
+        let selected =
+            menu.submenu().and_then(super::super::context_menu::MenuSubmenu::selected).expect("a flyout selection");
+        assert!(selected >= 9, "the selection is past the first window");
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        let frame = app.render();
+        assert!(view.submenu_root.rect().height <= f32::from(viewport.1), "the flyout is clamped");
+        assert!(view.submenu_rows.len() <= 9, "only the window is mounted");
+        let label = menu.submenu().expect("the flyout stays open").rows()[selected].label();
+        assert!(frame.text().contains(label), "the selected flyout row {label:?} is painted");
     }
 
     #[test]

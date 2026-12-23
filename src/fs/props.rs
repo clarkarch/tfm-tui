@@ -18,19 +18,11 @@
 //! - Every name and path goes through `path_display` before display.
 //! - `/etc/passwd` and `/etc/group` load once.
 
-#![allow(
-    clippy::indexing_slicing,
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "small formatter tables and stat casts"
-)]
-
 use crate::fs::path_display;
 use rustix::fs::FileType;
 use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -207,29 +199,32 @@ pub fn mime_label(path: &Path, is_dir: bool) -> String {
 
 /// Counts one tree, capped at [`WALK_ENTRY_CAP`].
 ///
-/// Returns `None` when the cap is reached or `cancel` is set.
+/// Returns `None` when the cap is reached, `cancel` is set, or a directory
+/// cannot be opened or read. A failure is reported rather than folded into a
+/// smaller size, so a partial count is never presented as the whole.
 #[must_use]
 pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
     let mut stats = DirStats::default();
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut visited = 0_u64;
     let mut buffer = walk_buffer();
-    let Ok(root_fd) = crate::sys::dir::open_dir(root) else {
-        return Some(stats);
-    };
     let mut visited_dirs: HashSet<(u64, u64)> = HashSet::new();
-    if let Ok(root_stat) = crate::sys::stat::stat_at(&root_fd, Path::new(".")) {
+    if let Ok(root_stat) = crate::sys::stat::stat(root) {
         visited_dirs.insert(inode_key(root_stat.st_dev, root_stat.st_ino));
     }
-    let mut stack: Vec<rustix::fd::OwnedFd> = vec![root_fd];
-    while let Some(fd) = stack.pop() {
+    // A queued directory costs one path, not one descriptor: each job opens at
+    // most one handle and closes it before the next.
+    let mut stack: Vec<PendingDir> = vec![PendingDir::Root(root.to_owned())];
+    while let Some(pending) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        let path = pending.path();
+        let fd = pending.open().ok()?;
         let mut names = Vec::new();
-        if crate::sys::dir::read_names(&fd, &mut buffer, &mut names).is_err() {
-            continue;
-        }
+        // On error `names` still holds every entry read before the failure, so
+        // the walk counts them before reporting the failure.
+        let read_failed = crate::sys::dir::read_names(&fd, &mut buffer, &mut names).is_err();
         for name in names {
             visited = visited.saturating_add(1);
             if visited > WALK_ENTRY_CAP {
@@ -250,9 +245,7 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
                     continue;
                 }
                 stats.folders = stats.folders.saturating_add(1);
-                if let Some(child) = open_child(&fd, name) {
-                    stack.push(child);
-                }
+                stack.push(PendingDir::Child(path.join(name)));
                 continue;
             }
             let linked = stat.st_nlink > 1;
@@ -262,8 +255,34 @@ pub fn walk_stats(root: &Path, cancel: &AtomicBool) -> Option<DirStats> {
             stats.files = stats.files.saturating_add(1);
             stats.bytes = stats.bytes.saturating_add(stat_size(&stat));
         }
+        if read_failed {
+            return None;
+        }
     }
     Some(stats)
+}
+
+/// One directory the walk still has to open.
+enum PendingDir {
+    /// The caller's root: its final component may legitimately be a symlink.
+    Root(PathBuf),
+    /// A child whose `lstat` already proved a real directory.
+    Child(PathBuf),
+}
+
+impl PendingDir {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Root(path) | Self::Child(path) => path,
+        }
+    }
+
+    fn open(&self) -> Result<rustix::fd::OwnedFd, rustix::io::Errno> {
+        match self {
+            Self::Root(path) => crate::sys::dir::open_dir(path),
+            Self::Child(path) => crate::sys::dir::open_dir_nofollow(path),
+        }
+    }
 }
 
 /// One stat size as a byte count.
@@ -277,11 +296,6 @@ fn stat_size(stat: &rustix::fs::Stat) -> u64 {
 /// identity stops the walk instead of looping until the entry cap.
 fn first_visit(visited: &mut HashSet<(u64, u64)>, stat: &rustix::fs::Stat) -> bool {
     visited.insert(inode_key(stat.st_dev, stat.st_ino))
-}
-
-/// Opens one child directory for the walk without following a final link.
-fn open_child(dirfd: &rustix::fd::OwnedFd, name: &Path) -> Option<rustix::fd::OwnedFd> {
-    crate::sys::dir::open_dir_at_nofollow(dirfd, name).ok()
 }
 
 /// The walk's one reusable directory buffer.
@@ -298,8 +312,8 @@ pub fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirStats, WALK_ENTRY_CAP, display_path, first_visit, format_time, group_name, inode_key, open_child,
-        perm_words, user_name, walk_stats,
+        DirStats, WALK_ENTRY_CAP, display_path, first_visit, format_time, group_name, inode_key, perm_words, user_name,
+        walk_stats,
     };
     use std::collections::HashSet;
     use std::fs;
@@ -384,12 +398,33 @@ mod tests {
         let outside = Tree::new("nofollow-outside");
         fs::write(outside.0.join("inside"), vec![0_u8; 90]).expect("write");
         std::os::unix::fs::symlink(&outside.0, tree.0.join("link")).expect("link");
-        let fd = crate::sys::dir::open_dir(&tree.0).expect("the tree opens");
+        let link = tree.0.join("link");
 
         assert!(
-            open_child(&fd, std::path::Path::new("link")).is_none(),
+            crate::sys::dir::open_dir_nofollow(&link).is_err(),
             "a link swapped in for a directory is never entered"
         );
+        assert!(crate::sys::dir::open_dir(&link).is_ok(), "the target stays enterable explicitly");
+    }
+
+    #[test]
+    fn a_symlinked_root_is_followed() {
+        let tree = Tree::new("root-link");
+        fs::write(tree.0.join("a"), vec![0_u8; 5]).expect("write");
+        std::os::unix::fs::symlink(&tree.0, tree.0.join("link")).expect("link");
+
+        let stats = walk(&tree.0.join("link")).expect("the root link is entered");
+
+        assert_eq!(stats.files, 2, "the file and the link itself");
+    }
+
+    #[test]
+    fn an_unopenable_root_is_reported_not_counted_as_empty() {
+        let tree = Tree::new("unopenable");
+        let file = tree.0.join("plain");
+        fs::write(&file, b"x").expect("write");
+
+        assert_eq!(walk(&file), None, "a failure is surfaced instead of a zero size");
     }
 
     #[test]

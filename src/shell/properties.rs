@@ -465,16 +465,6 @@ impl Properties {
         self.clamp_cursor();
         true
     }
-
-    /// Reverts a failed toggle.
-    pub fn revert_bookmark(&mut self) {
-        self.bookmarked = !self.bookmarked;
-    }
-
-    /// Reverts a failed star.
-    pub fn revert_star(&mut self) {
-        self.starred = !self.starred;
-    }
 }
 
 #[cfg(test)]
@@ -586,15 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_toggle_reverts() {
+    fn a_failed_toggle_keeps_the_icon_off() {
         let mut properties = ready(true, 0o755);
-        properties.settle(1, PropsOutcome::Bookmark(true));
-        assert!(properties.bookmarked());
-        properties.revert_bookmark();
         assert!(!properties.bookmarked());
-        properties.settle(1, PropsOutcome::Star(true));
-        assert!(properties.starred());
-        properties.revert_star();
         assert!(!properties.starred());
+        properties.settle(1, PropsOutcome::Bookmark(false));
+        assert!(!properties.bookmarked(), "a failed bookmark write never turns the icon on");
+        properties.settle(1, PropsOutcome::Star(false));
+        assert!(!properties.starred(), "a failed star write never turns the icon on");
     }
 }
