@@ -5,7 +5,6 @@ use opentui::widget::Widget;
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -532,9 +531,8 @@ fn a_partial_copy_failure_names_the_surviving_path() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("partial")?;
     fs::write(tree.root.join("good.txt"), b"good")?;
-    let locked = tree.root.join("locked.txt");
-    fs::write(&locked, b"locked")?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let locked = tree.root.join("locked.sock");
+    let _socket = std::os::unix::net::UnixListener::bind(&locked)?;
     let _handle = build(&app, &tree, quiet())?;
     wait_listing(&app);
     app.render();
@@ -544,8 +542,7 @@ fn a_partial_copy_failure_names_the_surviving_path() -> TestResult {
     assert!(wait_text(&app, "Couldn't duplicate"), "the failure toast appears");
     let frame = app.render();
     assert!(frame.text().contains("good.txt"), "the body names the surviving path:\n{}", frame.text());
-    assert!(frame.text().contains("locked.txt"), "the body names the failed path");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644))?;
+    assert!(frame.text().contains("locked.sock"), "the body names the failed path");
     Ok(())
 }
 
@@ -601,9 +598,8 @@ fn a_progress_card_shows_bar_counts_and_plain_controls() -> TestResult {
 fn a_single_item_failure_uses_singular_grammar() -> TestResult {
     let app = TestApp::new(120, 30);
     let tree = TempTree::new("single-failure")?;
-    let locked = tree.root.join("locked.txt");
-    fs::write(&locked, b"locked")?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let locked = tree.root.join("locked.sock");
+    let _socket = std::os::unix::net::UnixListener::bind(&locked)?;
     let _handle = build(&app, &tree, quiet())?;
     wait_listing(&app);
     app.render();
@@ -614,7 +610,6 @@ fn a_single_item_failure_uses_singular_grammar() -> TestResult {
     let frame = app.render();
     assert!(frame.text().contains("1 item"), "{}", frame.text());
     assert!(!frame.text().contains("1 items"), "{}", frame.text());
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644))?;
     Ok(())
 }
 

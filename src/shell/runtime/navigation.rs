@@ -12,6 +12,7 @@
 //! hand-off, also used by the `Open With Default App` menu row.
 
 mod open;
+mod privileged;
 
 pub(super) use open::{OpenOutcome, launch_detached};
 
@@ -26,6 +27,7 @@ use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::App;
+use privileged::privileged_listing_failure;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -317,10 +319,37 @@ impl ShellRuntime {
 
     /// Apply one failed read, dropping anything but the live generation.
     ///
-    /// The browser keeps a partial listing that already received entries and
-    /// restores the rollback only when none arrived; this method never clears
-    /// either itself.
+    /// A permission denial on a real directory first asks the shared gate for
+    /// root listing; the error pane is shown only when authorization is denied
+    /// or the retry itself fails.
     pub(super) fn apply_listing_failed(&mut self, app: &App, epoch: u64, generation: u64, error: ListingError) {
+        if epoch != self.active_pane_mut().listing_epoch
+            || generation != self.active_pane_mut().tabs.browser().listing_generation()
+        {
+            return;
+        }
+        if matches!(self.active_pane().tabs.browser().phase(), crate::browser::Phase::Loading { .. })
+            && let Some((path, source)) = privileged_listing_failure(&error)
+            && matches!(
+                crate::sys::stat::readable(&path),
+                Ok(false) | Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM)
+            )
+            && let Location::Directory(current) = self.active_pane().tabs.browser().location()
+            && current == &path
+        {
+            let location = Location::Directory(path);
+            let side = self.active_side();
+            self.credential_need(
+                app,
+                crate::shell::credential::Waiter::Relist { side, epoch, generation, location, source },
+            );
+            return;
+        }
+        self.finish_listing_failed(app, epoch, generation, error);
+    }
+
+    /// Finish a failed read after any privilege retry was denied or skipped.
+    pub(super) fn finish_listing_failed(&mut self, app: &App, epoch: u64, generation: u64, error: ListingError) {
         if epoch != self.active_pane_mut().listing_epoch
             || generation != self.active_pane_mut().tabs.browser().listing_generation()
         {

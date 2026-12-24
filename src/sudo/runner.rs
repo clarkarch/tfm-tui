@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Captured stdout cap.
-pub const STDOUT_MAX: usize = 256 * 1024;
+pub const STDOUT_MAX: usize = 2 * 1024 * 1024;
 /// Captured stderr cap.
 pub const STDERR_MAX: usize = 8 * 1024;
 /// Cached probe deadline.
@@ -41,6 +41,8 @@ pub const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 pub const VALIDATE_DEADLINE: Duration = Duration::from_secs(15);
 /// Privileged open deadline.
 pub const OPEN_DEADLINE: Duration = Duration::from_secs(30);
+/// Privileged listing deadline.
+pub const LIST_DEADLINE: Duration = Duration::from_secs(30);
 /// Privileged job deadline.
 pub const JOB_DEADLINE: Duration = Duration::from_secs(300);
 

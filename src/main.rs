@@ -7,8 +7,10 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut raw_arguments = env::args_os().skip(1);
-    if raw_arguments.next().is_some_and(|argument| argument == "--internal-sudo-stat") {
-        return internal_sudo_stat(raw_arguments);
+    match raw_arguments.next() {
+        Some(argument) if argument == "--internal-sudo-stat" => return internal_sudo_stat(raw_arguments),
+        Some(argument) if argument == "--internal-sudo-list" => return internal_sudo_list(raw_arguments),
+        _ => {}
     }
     let arguments = env::args_os().skip(1);
     let options = match tfm::cli::parse_args(arguments) {
@@ -116,6 +118,31 @@ fn internal_sudo_stat(mut arguments: impl Iterator<Item = std::ffi::OsString>) -
     match tfm::sudo::helper::read_stat(&std::path::PathBuf::from(path)) {
         Ok(stat) => {
             print!("{}", tfm::sudo::helper::format_stat(stat.identity, stat.mode));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("tfm: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Hidden helper for `sudo -n EXE --internal-sudo-list -- PATH`.
+fn internal_sudo_list(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    if arguments.next().is_some_and(|argument| argument == "--") {
+        // The optional separator is accepted for paths beginning with '-'.
+    }
+    let Some(path) = arguments.next() else {
+        eprintln!("tfm: --internal-sudo-list needs a path");
+        return ExitCode::from(2);
+    };
+    match tfm::sudo::helper::encode_listing(&std::path::PathBuf::from(path)) {
+        Ok(bytes) => {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            if stdout.write_all(&bytes).is_err() || stdout.flush().is_err() {
+                return ExitCode::FAILURE;
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {

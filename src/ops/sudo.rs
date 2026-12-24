@@ -162,6 +162,27 @@ fn stash_victim(
     Ok(())
 }
 
+/// Copies one source through a sibling stage and lands it at the final name.
+fn stage_copy(source: &Path, dst_parent: &Path, final_name: &OsStr, controls: &OpControls) -> Result<PathBuf, Fault> {
+    let final_path = dst_parent.join(final_name);
+    let temp = dst_parent.join(crate::fs::name::temp_name(final_name, proc::pid()));
+    if let Err(error) = run_sudo(&mkdir_argv(&temp), controls, JOB_DEADLINE) {
+        cleanup(&temp, controls);
+        return Err(error);
+    }
+    let staged = temp.join(final_name);
+    if let Err(error) = run_sudo(&copy_argv(source, &staged), controls, JOB_DEADLINE) {
+        cleanup(&temp, controls);
+        return Err(error);
+    }
+    if let Err(error) = run_sudo(&move_noreplace_argv(&staged, &final_path), controls, JOB_DEADLINE) {
+        cleanup(&temp, controls);
+        return Err(error);
+    }
+    cleanup(&temp, controls);
+    Ok(final_path)
+}
+
 /// Prepares one chosen destination against an existing name or replacement.
 fn prepare_destination(
     sink: &super::EventSink,
@@ -200,21 +221,7 @@ pub(super) fn run_copy(sink: &super::EventSink, controls: &OpControls, job: &Cop
     };
     let final_path = dst_parent.join(&final_name);
     prepare_destination(sink, job.id, controls, &final_path, &job.to, base, job.conflict, job.trash_root.as_ref())?;
-    let temp = dst_parent.join(crate::fs::name::temp_name(&final_name, proc::pid()));
-    if let Err(error) = run_sudo(&mkdir_argv(&temp), controls, JOB_DEADLINE) {
-        cleanup(&temp, controls);
-        return Err(error);
-    }
-    let staged = temp.join(&final_name);
-    if let Err(error) = run_sudo(&copy_argv(&job.from, &staged), controls, JOB_DEADLINE) {
-        cleanup(&temp, controls);
-        return Err(error);
-    }
-    if let Err(error) = run_sudo(&move_noreplace_argv(&staged, &final_path), controls, JOB_DEADLINE) {
-        cleanup(&temp, controls);
-        return Err(error);
-    }
-    cleanup(&temp, controls);
+    let final_path = stage_copy(&job.from, &dst_parent, &final_name, controls)?;
     emit_landed(sink, job.id, final_path, controls);
     emit_members(sink, job.id, 1, 1);
     Ok(())
@@ -242,14 +249,15 @@ pub(super) fn run_move(sink: &super::EventSink, controls: &OpControls, job: &Mov
     };
     let final_path = dst_parent.join(&final_name);
     prepare_destination(sink, job.id, controls, &final_path, &job.to, base, job.conflict, job.trash_root.as_ref())?;
-    let across_devices = cross_device(&job.from, &dst_parent);
+    let across_devices = cross_device(&job.from, &dst_parent, controls);
     if !across_devices {
         run_sudo(&move_argv(&job.from, &final_path), controls, JOB_DEADLINE)?;
         emit_landed(sink, job.id, final_path, controls);
         emit_members(sink, job.id, 1, 1);
         return Ok(());
     }
-    run_sudo(&copy_argv(&job.from, &final_path), controls, JOB_DEADLINE)?;
+    let final_path = stage_copy(&job.from, &dst_parent, &final_name, controls)?;
+    emit_landed(sink, job.id, final_path.clone(), controls);
     if let Err(error) = run_sudo(&remove_argv(&job.from), controls, JOB_DEADLINE) {
         let cause = match error {
             Fault::Failed(failure) if failure.is_privilege() => failure,
@@ -263,20 +271,15 @@ pub(super) fn run_move(sink: &super::EventSink, controls: &OpControls, job: &Mov
         let remaining = if cause.is_privilege() { Remaining::SourceRemoval } else { Remaining::None };
         return Err(Fault::Partial(Box::new(PartialFailure::from_failure(summary, cause, remaining))));
     }
-    emit_landed(sink, job.id, final_path, controls);
     emit_members(sink, job.id, 1, 1);
     Ok(())
 }
 
-/// Whether native stats prove source and destination parent share a device.
-fn cross_device(source: &Path, destination_parent: &Path) -> bool {
-    let Ok(source_stat) = crate::sys::stat::lstat(source) else {
-        return false;
-    };
-    let Ok(dest_stat) = crate::sys::stat::lstat(destination_parent) else {
-        return false;
-    };
-    source_stat.st_dev != dest_stat.st_dev
+/// Whether root-visible device ids prove source and destination parent differ.
+fn cross_device(source: &Path, destination_parent: &Path, controls: &OpControls) -> bool {
+    let source_dev = root_stat(source, controls).map(|stat| stat.identity.device);
+    let dest_dev = root_stat(destination_parent, controls).map(|stat| stat.identity.device);
+    matches!((source_dev, dest_dev), (Some(left), Some(right)) if left != right)
 }
 
 /// Runs one Trash move with sudo.

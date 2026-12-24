@@ -21,6 +21,7 @@
 //! - A batch or Properties waiter uses its captured generation.
 
 use super::{RuntimeEvent, ShellRuntime};
+use crate::fs::location::Location;
 use crate::notify::text::path_name;
 use crate::ops::OpFailure;
 use crate::shell::credential::{CredentialEffect, Grant, ProbeOutcome, Resolution, ValidateOutcome, Waiter};
@@ -291,7 +292,7 @@ impl ShellRuntime {
             Waiter::OpenDefault { path } => format!("Open {}", path_name(path)),
             Waiter::OpenWith { path, app_name, .. } => format!("Open {} with {app_name}", path_name(path)),
             Waiter::Relist { location, .. } => match location {
-                crate::fs::location::Location::Directory(path) => format!("List {}", path_name(path)),
+                Location::Directory(path) => format!("List {}", path_name(path)),
                 _ => "List the folder".to_owned(),
             },
         }
@@ -355,7 +356,20 @@ impl ShellRuntime {
                     );
                 }
             }
-            Waiter::Relist { .. } => {}
+            Waiter::Relist { side, epoch, generation, location, source } => {
+                if result == Grant::Granted {
+                    self.start_privileged_listing(app, side, epoch, generation, &location);
+                } else if let Location::Directory(path) = location {
+                    self.in_pane(app, side, true, |this| {
+                        this.finish_listing_failed(
+                            app,
+                            epoch,
+                            generation,
+                            crate::fs::listing::ListingError::Open { path, source },
+                        );
+                    });
+                }
+            }
         }
     }
 

@@ -97,6 +97,8 @@ pub enum Waiter {
         generation: u64,
         /// The directory location.
         location: Location,
+        /// The errno that denied the native read.
+        source: rustix::io::Errno,
     },
 }
 

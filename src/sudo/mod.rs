@@ -9,8 +9,8 @@
 //! ## Events
 //!
 //! [`probe_argv`], [`validate_argv`], [`copy_argv`], and the other builders are
-//! the only argv constructors. [`parse_stat`] and [`first_stderr_line`] are the
-//! only child-output parsers.
+//! the only argv constructors. [`helper::parse_stat`] and [`first_stderr_line`]
+//! are the only child-output parsers.
 //!
 //! ## Invariants
 //!

@@ -79,25 +79,13 @@ mod sweep;
 mod trash;
 mod undo;
 
+pub use landing::is_within_or_equal;
 pub(super) use landing::{land, stash_victim};
 
 pub use archive::{ArchiveJob, CompressJob, ExtractJob, ExtractMembers};
 pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
-pub use privilege::{OpFailure, PartialFailure, PrivilegeError, Remaining};
-
-/// Whether `inner` is `outer` or sits below it, by path components.
-///
-/// A component prefix, not a byte prefix: `/a/b` is inside `/a` while `/a/bc`
-/// is not.
-#[must_use]
-pub fn is_within_or_equal(outer: &std::path::Path, inner: &std::path::Path) -> bool {
-    inner == outer || inner.starts_with(outer)
-}
 pub(crate) use delete::remove_tree_at;
-pub use journal::{
-    JOURNAL_MAX_AGE_MS, JOURNAL_MAX_BATCHES, JOURNAL_MAX_BYTES, JOURNAL_VERSION, clear_journal, journal_path,
-    read_journal, render_journal, write_journal,
-};
+pub use privilege::{OpFailure, PartialFailure, PrivilegeError, Remaining};
 pub use undo::{HISTORY_CAP, History, HistorySnapshot, UndoBatch, UndoStep};
 
 use crate::fs::identity::FileId;

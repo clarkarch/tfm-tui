@@ -210,6 +210,23 @@ pub(crate) enum ListingJob {
         /// Whether pages are sent as they arrive; off collects one page.
         streamed: bool,
     },
+    /// Read one root-only directory through the sudo listing helper.
+    PrivilegedScan {
+        /// The shared sink.
+        context: Arc<ListingContext>,
+        /// The directory to list.
+        location: PathBuf,
+        /// The stamped listing generation.
+        generation: u64,
+        /// The pane that owns the load.
+        side: PaneSide,
+        /// The pane epoch that owns the load.
+        epoch: u64,
+        /// The per-generation cancel flag.
+        cancel: Arc<AtomicBool>,
+        /// Whether pages are sent as they are decoded; off sends one page.
+        streamed: bool,
+    },
     /// Stat one window of names over one directory.
     Stats {
         /// The shared sink and backend.
@@ -285,6 +302,38 @@ pub(super) fn process_job(job: ListingJob) {
                     }
                     send_must_deliver(proxy, RuntimeEvent::ListingFailed { side, epoch, generation, error });
                 }
+            }
+        }
+        ListingJob::PrivilegedScan { context, location, generation, side, epoch, cancel, streamed } => {
+            let entries = match crate::sudo::helper::list_elevated(&location, Some(&cancel)) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    send_must_deliver(&context.proxy, RuntimeEvent::ListingFailed { side, epoch, generation, error });
+                    return;
+                }
+            };
+            if !streamed {
+                send_must_deliver(
+                    &context.proxy,
+                    RuntimeEvent::ListingBatch { side, epoch, generation, entries, done: true },
+                );
+                return;
+            }
+            let mut entries = entries.into_iter().peekable();
+            if entries.peek().is_none() {
+                send_must_deliver(
+                    &context.proxy,
+                    RuntimeEvent::ListingBatch { side, epoch, generation, entries: Vec::new(), done: true },
+                );
+                return;
+            }
+            while entries.peek().is_some() {
+                let page: Vec<Entry> = entries.by_ref().take(256).collect();
+                let done = entries.peek().is_none();
+                send_must_deliver(
+                    &context.proxy,
+                    RuntimeEvent::ListingBatch { side, epoch, generation, entries: page, done },
+                );
             }
         }
         ListingJob::Stats { context, dir, generation, side, epoch, names, full } => {

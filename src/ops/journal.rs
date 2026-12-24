@@ -4,11 +4,11 @@
 //!
 //! The journal is a document with one version, an undo stack, and a redo stack.
 //! [`render_journal`] encodes a snapshot deterministically, trimming the oldest
-//! batches until the document fits [`JOURNAL_MAX_BYTES`]. [`parse_journal`]
-//! validates one document against `now` and drops invalid or expired batches
-//! one at a time. [`read_journal_at`] reads the whole file or nothing;
-//! [`write_journal_at`] replaces it atomically through a sibling temporary
-//! file; [`clear_journal_at`] removes it.
+//! batches until the document fits [`JOURNAL_MAX_BYTES`]. Parsing validates one
+//! document against `now` and drops invalid or expired batches one at a time.
+//! [`read_journal_at`] reads the whole file or nothing; [`write_journal_at`]
+//! replaces it atomically through a sibling temporary file;
+//! [`clear_journal_at`] removes it.
 //!
 //! ## Invariants
 //!

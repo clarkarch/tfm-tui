@@ -25,6 +25,15 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Whether `inner` is `outer` or sits below it, by path components.
+///
+/// A component prefix, not a byte prefix: `/a/b` is inside `/a` while `/a/bc`
+/// is not.
+#[must_use]
+pub fn is_within_or_equal(outer: &Path, inner: &Path) -> bool {
+    inner == outer || inner.starts_with(outer)
+}
+
 /// One destination entry that was stashed in the Trash and can be put back.
 #[derive(Debug)]
 pub(crate) struct StashedVictim {
