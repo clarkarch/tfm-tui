@@ -104,9 +104,9 @@ pub struct CommandOutcome {
 
 pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec: &CommandSpec) -> Result<(), Fault> {
     if spec.argv.is_empty() {
-        return Err(Fault::Failed("The command is empty.".to_owned()));
+        return Err(Fault::message("The command is empty."));
     }
-    let (program, rest) = spec.argv.split_first().ok_or_else(|| Fault::Failed("The command is empty.".to_owned()))?;
+    let (program, rest) = spec.argv.split_first().ok_or_else(|| Fault::message("The command is empty."))?;
     let mut command = Command::new(program);
     command.args(rest.iter().map(OsString::as_os_str));
     command.current_dir(&spec.directory);
@@ -119,7 +119,7 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
     } else {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
-    let mut child = command.spawn().map_err(|error| Fault::Failed(error.to_string()))?;
+    let mut child = command.spawn().map_err(|error| Fault::message(error.to_string()))?;
 
     if spec.mode == CommandMode::Detached {
         reap_detached(child);
@@ -133,10 +133,10 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     if let Some(pipe) = stdout.as_ref() {
-        proc::set_nonblock(pipe).map_err(|error| Fault::Failed(error.to_string()))?;
+        proc::set_nonblock(pipe).map_err(|error| Fault::message(error.to_string()))?;
     }
     if let Some(pipe) = stderr.as_ref() {
-        proc::set_nonblock(pipe).map_err(|error| Fault::Failed(error.to_string()))?;
+        proc::set_nonblock(pipe).map_err(|error| Fault::message(error.to_string()))?;
     }
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -165,7 +165,7 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
                 // reap it, exactly like the cancel and timeout arms.
                 let _ = proc::kill_group(child.id());
                 let _ = proc::wait_child(&mut child);
-                return Err(Fault::Failed(error.to_string()));
+                return Err(Fault::message(error.to_string()));
             }
         }
     };
@@ -182,9 +182,9 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
         Some(status) => {
             let code = status.code().map_or_else(|| "a signal".to_owned(), |code| format!("exit {code}"));
             let first = stderr.lines().find(|line| !line.trim().is_empty()).unwrap_or("no error text");
-            Err(Fault::Failed(format!("Stopped with {code}: {first}")))
+            Err(Fault::message(format!("Stopped with {code}: {first}")))
         }
-        None => Err(Fault::Failed("The command did not finish.".to_owned())),
+        None => Err(Fault::message("The command did not finish.")),
     }
 }
 
@@ -207,13 +207,13 @@ fn drain<Fd: rustix::fd::AsFd>(fd: Option<&Fd>, out: &mut Vec<u8>, cap: usize) -
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => {}
                 Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
-                Err(error) => return Err(Fault::Failed(error.to_string())),
+                Err(error) => return Err(Fault::message(error.to_string())),
             }
         } else {
             match proc::read_fd_capped(fd, out, cap) {
                 Ok(ReadState::WouldBlock | ReadState::Eof) => return Ok(()),
                 Ok(ReadState::Full) => {}
-                Err(error) => return Err(Fault::Failed(error.to_string())),
+                Err(error) => return Err(Fault::message(error.to_string())),
             }
         }
     }

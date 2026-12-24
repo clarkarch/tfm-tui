@@ -5,8 +5,9 @@
     "src/config/schema/mod.rs": 1554,
     "src/config/settings.rs": 640,
     "src/notify/model.rs": 631,
-    "src/ops/mod.rs": 609,
+    "src/ops/mod.rs": 694,
     "src/shell/context_settings_view.rs": 744,
+    "src/shell/dialog.rs": 638,
     "src/theme/assets.rs": 3595
   }
 }

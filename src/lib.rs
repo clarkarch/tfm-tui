@@ -22,6 +22,7 @@ pub mod places;
 pub mod preview;
 pub mod restart;
 pub mod shell;
+pub mod sudo;
 pub mod sys;
 pub mod terminal;
 pub mod text;

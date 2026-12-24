@@ -31,6 +31,7 @@
 mod batch;
 mod commands;
 mod landing;
+mod retry;
 mod settlement;
 mod submission;
 mod transfer;

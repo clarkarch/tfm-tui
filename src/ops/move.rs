@@ -19,8 +19,8 @@
 //! - A directory move into its own subtree fails before any byte moves.
 
 use super::{
-    Conflict, CopyJob, Fault, Landing, MoveJob, OpControls, OpEvent, ProgressUnit, check_guard, delete, fail,
-    identity_at, refuse_descendant, split, stash_victim, unique_name,
+    Conflict, CopyJob, Fault, Landing, MoveJob, OpControls, OpEvent, PartialFailure, ProgressUnit, Remaining,
+    check_guard, delete, fail, identity_at, refuse_descendant, split, stash_victim, unique_name,
 };
 use crate::sys::{dir, stat};
 use rustix::io::Errno;
@@ -106,7 +106,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     // Prove the source exists before a replaced victim is ever stashed.
     stat::stat_at(&from_parent, &from_name)?;
     let Some(base) = to_name.file_name() else {
-        return Err(Fault::Failed(format!("The destination has no name: {}", to_name.display())));
+        return Err(Fault::message(format!("The destination has no name: {}", to_name.display())));
     };
     let mut final_name = match job.landing {
         Landing::Unique => unique_name(&to_parent, base)?,
@@ -116,7 +116,7 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
     let landing_path = loop {
         attempts = attempts.saturating_add(1);
         if attempts > UNIQUE_ATTEMPTS {
-            return Err(Fault::Failed(format!("Couldn't find a free name for {}.", base.to_string_lossy())));
+            return Err(Fault::message(format!("Couldn't find a free name for {}.", base.to_string_lossy())));
         }
         controls.checkpoint()?;
         match rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name)) {
@@ -133,11 +133,11 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
                     // before the rename. Pick a fresh sibling and check again.
                     (Landing::Unique, _) => final_name = unique_name(&to_parent, base)?,
                     (_, Conflict::Fail) => {
-                        return Err(Fault::Failed(format!("That name is taken: {}.", final_name.to_string_lossy())));
+                        return Err(Fault::message(format!("That name is taken: {}.", final_name.to_string_lossy())));
                     }
                     (_, Conflict::Replace) => {
                         let Some(root) = job.trash_root.as_ref() else {
-                            return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
+                            return Err(Fault::message("No Trash is available to replace it."));
                         };
                         let victim = stash_victim(
                             &to_parent,
@@ -218,6 +218,7 @@ fn copy_then_delete(
     copy_job.id = job.id;
     copy_job.guard = job.guard;
     copy_job.trash_root.clone_from(&job.trash_root);
+    copy_job.elevation = job.elevation;
     super::copy::run(sink, devices, controls, &copy_job)?;
     if controls.cancelled() {
         return Ok(());
@@ -226,14 +227,23 @@ fn copy_then_delete(
     let (parent_path, name) = split(&job.from)?;
     let parent = dir::open_dir(&parent_path)?;
     check_guard(&parent, &name, job.guard)?;
-    match delete::run(sink, controls, &super::DeleteJob::new(job.from.clone())) {
+    let mut remove = super::DeleteJob::new(job.from.clone());
+    remove.guard = job.guard;
+    remove.elevation = job.elevation;
+    match delete::run(sink, controls, &remove) {
         Ok(()) | Err(Fault::Cancelled) => Ok(()),
         Err(Fault::Skipped) => {
-            Err(Fault::Partial(format!("{} landed; the source changed and was kept.", job.to.display())))
+            Err(Fault::partial(format!("{} landed; the source changed and was kept.", job.to.display())))
         }
-        Err(Fault::Failed(message) | Fault::Partial(message)) => {
-            Err(Fault::Partial(format!("{} stays; couldn't remove the source: {message}", job.to.display())))
+        Err(Fault::Failed(failure)) => {
+            let summary = format!("{} stays; couldn't remove the source: {failure}", job.to.display());
+            let remaining = if failure.is_privilege() { Remaining::SourceRemoval } else { Remaining::None };
+            Err(Fault::Partial(Box::new(PartialFailure::from_failure(summary, failure, remaining))))
         }
+        Err(Fault::Partial(partial)) => Err(Fault::Partial(Box::new(PartialFailure {
+            message: format!("{} stays; couldn't remove the source: {}", job.to.display(), partial.message),
+            ..*partial
+        }))),
         Err(Fault::TimedOut) => Err(Fault::TimedOut),
     }
 }

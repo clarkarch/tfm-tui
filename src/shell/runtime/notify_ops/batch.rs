@@ -1,7 +1,7 @@
 //! Batch and conflict types: the state one user operation owns.
 
 use crate::notify::{ProgressControl, ProgressUnit, ToastId};
-use crate::ops::{OpControls, OpHandle, OpId, UndoStep};
+use crate::ops::{Job, OpControls, OpHandle, OpId, UndoStep};
 use opentui::app::TimerId;
 use opentui::prelude::App;
 use std::collections::{HashMap, HashSet};
@@ -216,6 +216,44 @@ pub(in crate::shell::runtime) enum PendingConflict {
     /// A rename.
     Rename(RenamePrep),
 }
+/// The explicit privilege-retry state of one batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::shell::runtime) enum RetryState {
+    /// No privilege failure has been seen.
+    Native,
+    /// At least one entry needs privilege; the gate owns this batch as waiter.
+    AwaitingAuth {
+        /// The label shown while waiting.
+        label: String,
+    },
+    /// Authorized entries are resubmitted with sudo elevation.
+    Retrying,
+    /// Authorization was denied; remaining native failures report normally.
+    Denied,
+}
+
+/// One prepared job specification kept for one retryable entry.
+#[derive(Debug, Clone)]
+pub(in crate::shell::runtime) struct PreparedJob {
+    /// The original job specification.
+    pub(in crate::shell::runtime) job: Job,
+    /// The source path for messages and selection.
+    pub(in crate::shell::runtime) from: PathBuf,
+    /// The planned destination path.
+    pub(in crate::shell::runtime) to: PathBuf,
+    /// The replay-plan index, for undo and redo batches.
+    pub(in crate::shell::runtime) replay_index: Option<usize>,
+    /// Whether the landing already counted as a success (a partial retry).
+    pub(in crate::shell::runtime) partial_success: bool,
+}
+
+/// One entry waiting for the batch retry.
+#[derive(Debug, Clone)]
+pub(in crate::shell::runtime) struct RetryEntry {
+    /// The preserved job specification.
+    pub(in crate::shell::runtime) template: PreparedJob,
+}
+
 /// One running user operation.
 #[allow(clippy::struct_excessive_bools, reason = "moving and cancelled are independent batch facts")]
 pub(in crate::shell::runtime) struct Batch {
@@ -269,6 +307,12 @@ pub(in crate::shell::runtime) struct Batch {
     pub(in crate::shell::runtime) quiet: bool,
     /// The staged inputs of an extraction prelude.
     pub(in crate::shell::runtime) extract: Option<ExtractBatch>,
+    /// The privilege retry state.
+    pub(in crate::shell::runtime) retry: RetryState,
+    /// Each live job's preserved prepared specification.
+    pub(in crate::shell::runtime) templates: HashMap<OpId, PreparedJob>,
+    /// Entries waiting for authorization or resubmission.
+    pub(in crate::shell::runtime) retry_pending: Vec<RetryEntry>,
 }
 
 impl Batch {

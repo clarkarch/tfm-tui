@@ -72,7 +72,9 @@ mod engine;
 pub mod journal;
 mod landing;
 mod r#move;
+mod privilege;
 mod restore;
+mod sudo;
 mod sweep;
 mod trash;
 mod undo;
@@ -81,6 +83,7 @@ pub(super) use landing::{land, stash_victim};
 
 pub use archive::{ArchiveJob, CompressJob, ExtractJob, ExtractMembers};
 pub use command::{CommandMode, CommandOutcome, CommandSpec, run_once, run_once_with_timeout, shell_quote};
+pub use privilege::{OpFailure, PartialFailure, PrivilegeError, Remaining};
 
 /// Whether `inner` is `outer` or sits below it, by path components.
 ///
@@ -147,6 +150,16 @@ pub enum Conflict {
     Replace,
 }
 
+/// Whether a job runs with the effective user's rights or through sudo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Elevation {
+    /// Run the fused in-process syscalls.
+    #[default]
+    Native,
+    /// Run through the sudo helper commands.
+    Sudo,
+}
+
 /// Proof that a path still names the object an operation touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guard {
@@ -178,13 +191,25 @@ pub struct CopyJob {
     pub guard: Guard,
     /// Where a replaced victim is stashed.
     pub trash_root: Option<TrashRoot>,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl CopyJob {
     /// Builds a copy job. [`Engine::submit`] replaces the placeholder id.
     #[must_use]
     pub fn new(from: PathBuf, to: PathBuf, follow: bool, landing: Landing, conflict: Conflict) -> Self {
-        Self { id: OpId::new(0), from, to, follow, landing, conflict, guard: Guard::None, trash_root: None }
+        Self {
+            id: OpId::new(0),
+            from,
+            to,
+            follow,
+            landing,
+            conflict,
+            guard: Guard::None,
+            trash_root: None,
+            elevation: Elevation::Native,
+        }
     }
 }
 
@@ -197,13 +222,15 @@ pub struct DeleteJob {
     pub path: PathBuf,
     /// The identity guard.
     pub guard: Guard,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl DeleteJob {
     /// Builds a delete job. [`Engine::submit`] replaces the placeholder id.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { id: OpId::new(0), path, guard: Guard::None }
+        Self { id: OpId::new(0), path, guard: Guard::None, elevation: Elevation::Native }
     }
 }
 
@@ -228,6 +255,8 @@ pub struct MoveJob {
     pub trash_root: Option<TrashRoot>,
     /// The trash info a restored entry carried, rewritten after a move.
     pub source_info: Option<TrashInfo>,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl MoveJob {
@@ -244,6 +273,7 @@ impl MoveJob {
             guard: Guard::None,
             trash_root: None,
             source_info: None,
+            elevation: Elevation::Native,
         }
     }
 }
@@ -259,13 +289,15 @@ pub struct TrashJob {
     pub root: TrashRoot,
     /// The identity guard.
     pub guard: Guard,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl TrashJob {
     /// Builds a trash job.
     #[must_use]
     pub fn new(path: PathBuf, root: TrashRoot) -> Self {
-        Self { id: OpId::new(0), path, root, guard: Guard::None }
+        Self { id: OpId::new(0), path, root, guard: Guard::None, elevation: Elevation::Native }
     }
 }
 
@@ -280,13 +312,15 @@ pub struct RestoreJob {
     pub files_name: PathBuf,
     /// The identity guard.
     pub guard: Guard,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl RestoreJob {
     /// Builds a restore job.
     #[must_use]
     pub fn new(root: TrashRoot, files_name: PathBuf) -> Self {
-        Self { id: OpId::new(0), root, files_name, guard: Guard::None }
+        Self { id: OpId::new(0), root, files_name, guard: Guard::None, elevation: Elevation::Native }
     }
 }
 
@@ -308,13 +342,15 @@ pub struct CreateJob {
     pub path: PathBuf,
     /// Whether the path is a file or a folder.
     pub kind: CreateKind,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl CreateJob {
     /// Builds a create job.
     #[must_use]
     pub fn new(path: PathBuf, kind: CreateKind) -> Self {
-        Self { id: OpId::new(0), path, kind }
+        Self { id: OpId::new(0), path, kind, elevation: Elevation::Native }
     }
 }
 
@@ -329,13 +365,15 @@ pub struct DeleteForeverJob {
     pub info: Option<PathBuf>,
     /// The identity guard.
     pub guard: Guard,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl DeleteForeverJob {
     /// Builds a permanent delete job.
     #[must_use]
     pub fn new(path: PathBuf, info: Option<PathBuf>) -> Self {
-        Self { id: OpId::new(0), path, info, guard: Guard::None }
+        Self { id: OpId::new(0), path, info, guard: Guard::None, elevation: Elevation::Native }
     }
 }
 
@@ -346,13 +384,15 @@ pub struct EmptyTrashJob {
     pub id: OpId,
     /// The roots to empty.
     pub roots: Vec<TrashRoot>,
+    /// The execution elevation.
+    pub elevation: Elevation,
 }
 
 impl EmptyTrashJob {
     /// Builds an empty-trash job.
     #[must_use]
     pub fn new(roots: Vec<TrashRoot>) -> Self {
-        Self { id: OpId::new(0), roots }
+        Self { id: OpId::new(0), roots, elevation: Elevation::Native }
     }
 }
 
@@ -449,6 +489,53 @@ impl Job {
             Self::Archive(job) => job.set_id(id),
         }
     }
+
+    /// Sets the execution elevation on the job kinds that can be rerun.
+    pub fn set_elevation(&mut self, elevation: Elevation) {
+        match self {
+            Self::Copy(job) => job.elevation = elevation,
+            Self::Delete(job) => job.elevation = elevation,
+            Self::Move(job) => job.elevation = elevation,
+            Self::Trash(job) => job.elevation = elevation,
+            Self::Restore(job) => job.elevation = elevation,
+            Self::Create(job) => job.elevation = elevation,
+            Self::DeleteForever(job) => job.elevation = elevation,
+            Self::EmptyTrash(job) => job.elevation = elevation,
+            Self::SweepTemps(_) | Self::Command(_) | Self::Archive(_) => {}
+        }
+    }
+
+    /// The execution elevation of one job kind, when it has one.
+    #[must_use]
+    pub const fn elevation(&self) -> Option<Elevation> {
+        match self {
+            Self::Copy(job) => Some(job.elevation),
+            Self::Delete(job) => Some(job.elevation),
+            Self::Move(job) => Some(job.elevation),
+            Self::Trash(job) => Some(job.elevation),
+            Self::Restore(job) => Some(job.elevation),
+            Self::Create(job) => Some(job.elevation),
+            Self::DeleteForever(job) => Some(job.elevation),
+            Self::EmptyTrash(job) => Some(job.elevation),
+            Self::SweepTemps(_) | Self::Command(_) | Self::Archive(_) => None,
+        }
+    }
+
+    /// The identity guard of a job kind that carries one.
+    #[must_use]
+    pub(crate) const fn guard(&self) -> Guard {
+        match self {
+            Self::Copy(job) => job.guard,
+            Self::Delete(job) => job.guard,
+            Self::Move(job) => job.guard,
+            Self::Trash(job) => job.guard,
+            Self::Restore(job) => job.guard,
+            Self::DeleteForever(job) => job.guard,
+            Self::Create(_) | Self::EmptyTrash(_) | Self::SweepTemps(_) | Self::Command(_) | Self::Archive(_) => {
+                Guard::None
+            }
+        }
+    }
 }
 
 /// How a job ended.
@@ -457,7 +544,7 @@ pub enum Outcome {
     /// The work finished.
     Done,
     /// Some work landed and some did not; the report names it.
-    Partial(String),
+    Partial(PartialFailure),
     /// The identity guard no longer matched, so nothing changed.
     Skipped,
     /// A deadline expired.
@@ -465,7 +552,9 @@ pub enum Outcome {
     /// Cancellation stopped the work; a partial result may remain.
     Cancelled,
     /// The work stopped on an error; a partial result may remain.
-    Failed(String),
+    Failed(OpFailure),
+    /// The work changed nothing and can be rerun after authorization.
+    NeedsPrivilege(PrivilegeError),
 }
 
 /// What a progress count measures.
@@ -728,14 +817,26 @@ pub enum Fault {
     /// A deadline expired.
     TimedOut,
     /// Some work landed and some did not.
-    Partial(String),
-    /// The job failed with a message.
-    Failed(String),
+    Partial(Box<PartialFailure>),
+    /// The job failed with a typed failure.
+    Failed(OpFailure),
 }
 
 impl Fault {
-    fn from_errno(error: rustix::io::Errno) -> Self {
-        Self::Failed(error.to_string())
+    /// Builds an ordinary message failure.
+    pub(crate) fn message(message: impl Into<String>) -> Self {
+        Self::Failed(OpFailure::Message(message.into()))
+    }
+
+    /// Builds a report-only partial failure.
+    pub(crate) fn partial(message: impl Into<String>) -> Self {
+        Self::Partial(Box::new(PartialFailure::new(message)))
+    }
+
+    /// Maps an errno to a privilege failure for `EACCES`/`EPERM`, else a message.
+    #[must_use]
+    pub fn from_errno(error: rustix::io::Errno) -> Self {
+        Self::Failed(OpFailure::from_errno(error, error.to_string()))
     }
 }
 
@@ -780,13 +881,25 @@ fn process(shared: &Arc<Shared>, job: Job) {
     (shared.sink)(OpEvent::Started { id });
 
     let result = match job {
+        Job::Copy(job) if job.elevation == Elevation::Sudo => sudo::run_copy(&shared.sink, &controls, &job),
         Job::Copy(job) => copy::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Delete(job) if job.elevation == Elevation::Sudo => sudo::run_delete(&shared.sink, &controls, &job),
         Job::Delete(job) => delete::run(&shared.sink, &controls, &job),
+        Job::Move(job) if job.elevation == Elevation::Sudo => sudo::run_move(&shared.sink, &controls, &job),
         Job::Move(job) => r#move::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Trash(job) if job.elevation == Elevation::Sudo => sudo::run_trash(&shared.sink, &controls, &job),
         Job::Trash(job) => trash::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Restore(job) if job.elevation == Elevation::Sudo => sudo::run_restore(&shared.sink, &controls, &job),
         Job::Restore(job) => restore::run(&shared.sink, &shared.devices, &controls, &job),
+        Job::Create(job) if job.elevation == Elevation::Sudo => sudo::run_create(&shared.sink, &controls, &job),
         Job::Create(job) => create::run(&shared.sink, &controls, &job),
+        Job::DeleteForever(job) if job.elevation == Elevation::Sudo => {
+            sudo::run_delete_forever(&shared.sink, &controls, &job)
+        }
         Job::DeleteForever(job) => delete::run_forever(&shared.sink, &controls, &job),
+        Job::EmptyTrash(job) if job.elevation == Elevation::Sudo => {
+            sudo::run_empty_trash(&shared.sink, &controls, &job)
+        }
         Job::EmptyTrash(job) => empty_trash::run(&shared.sink, &controls, &job),
         Job::SweepTemps(job) => sweep::run(&shared.sink, &controls, &job),
         Job::Command(job) => command::run(&shared.sink, &controls, job.id, &job.spec),
@@ -798,8 +911,9 @@ fn process(shared: &Arc<Shared>, job: Job) {
         Err(Fault::Cancelled) => Outcome::Cancelled,
         Err(Fault::Skipped) => Outcome::Skipped,
         Err(Fault::TimedOut) => Outcome::TimedOut,
-        Err(Fault::Partial(message)) => Outcome::Partial(message),
-        Err(Fault::Failed(message)) => Outcome::Failed(message),
+        Err(Fault::Partial(partial)) => Outcome::Partial(*partial),
+        Err(Fault::Failed(OpFailure::Privilege(error))) => Outcome::NeedsPrivilege(error),
+        Err(Fault::Failed(failure)) => Outcome::Failed(failure),
     };
     settle(shared, id, outcome);
 }
@@ -819,7 +933,7 @@ fn split(path: &std::path::Path) -> Result<(PathBuf, PathBuf), Fault> {
         _ => PathBuf::from("."),
     };
     let Some(name) = path.file_name() else {
-        return Err(Fault::Failed(format!("The path has no name: {}", path.display())));
+        return Err(Fault::message(format!("The path has no name: {}", path.display())));
     };
     Ok((parent, PathBuf::from(name)))
 }
@@ -847,7 +961,7 @@ pub(super) fn refuse_descendant(from: &std::path::Path, to: &std::path::Path) ->
         }
     };
     if target == source || target.starts_with(&source) {
-        return Err(Fault::Failed(format!("Can't put {} inside {}.", target.display(), source.display())));
+        return Err(Fault::message(format!("Can't put {} inside {}.", target.display(), source.display())));
     }
     Ok(())
 }
@@ -862,7 +976,7 @@ pub(super) const MAX_TREE_DEPTH: usize = 512;
 /// Refuses a tree nested deeper than the recursive walks may descend.
 pub(super) fn check_depth(depth: usize) -> Result<(), Fault> {
     if depth > MAX_TREE_DEPTH {
-        return Err(Fault::Failed(format!("This folder is nested more than {MAX_TREE_DEPTH} levels deep.")));
+        return Err(Fault::message(format!("This folder is nested more than {MAX_TREE_DEPTH} levels deep.")));
     }
     Ok(())
 }
@@ -904,7 +1018,7 @@ pub(super) fn unique_name(dirfd: &rustix::fd::OwnedFd, name: &std::ffi::OsStr) -
             return Ok(candidate);
         }
     }
-    Err(Fault::Failed(format!("No free name for {}.", name.to_string_lossy())))
+    Err(Fault::message(format!("No free name for {}.", name.to_string_lossy())))
 }
 
 /// Removes a temp file, link, or tree below `dirfd`, best effort.

@@ -151,6 +151,15 @@ impl ShellRuntime {
     }
 
     fn launch_choice(&mut self, app: &App, choice: &AppChoice, target: &Path) {
+        let unreadable = match crate::sys::stat::readable(target) {
+            Ok(readable) => !readable,
+            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => true,
+            Err(_) => false,
+        };
+        if unreadable {
+            self.request_privileged_open_with(app, target, choice.file.clone(), choice.name.clone());
+            return;
+        }
         let argv = launch_argv(choice, target);
         let Some((program, rest)) = argv.split_first() else {
             return;

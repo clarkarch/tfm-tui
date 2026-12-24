@@ -1,7 +1,7 @@
 //! Operation settlement: fanning progress and outcomes into batches and toasts.
 
 use super::super::ShellRuntime;
-use super::batch::{BatchKind, LandingPolicy, StageSource};
+use super::batch::{BatchKind, LandingPolicy, RetryState, StageSource};
 use super::landing::{
     clean_stages, ended, id_batch, keeps_extracted_stages, refresh_step, refresh_undo_plan, remove_staging,
 };
@@ -9,7 +9,7 @@ use crate::notify::text::{items, path_name};
 use crate::notify::{
     DesktopOutcome, Level, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStart, ProgressUnit, ToastDraft,
 };
-use crate::ops::{CreateKind as OpCreateKind, OpEvent, OpId, Outcome, UndoStep};
+use crate::ops::{CreateKind as OpCreateKind, OpEvent, OpId, Outcome, Remaining, UndoStep};
 use crate::shell::inline_edit::InlineEdit;
 use crate::shell::state::ShellEvent;
 use crate::sys;
@@ -82,8 +82,19 @@ impl ShellRuntime {
                 self.push_error(app, &format!("'{label}' timed out and was stopped."));
             }
             Outcome::Skipped => self.push_info(app, &format!("'{label}' was skipped.")),
-            Outcome::Partial(message) | Outcome::Failed(message) => {
+            Outcome::Partial(partial) => {
+                let message = partial.message;
                 crate::log::warn("ops", &format!("command '{label}' failed: {}", ended(&message)));
+                self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
+            }
+            Outcome::Failed(failure) => {
+                let message = failure.text();
+                crate::log::warn("ops", &format!("command '{label}' failed: {}", ended(&message)));
+                self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
+            }
+            Outcome::NeedsPrivilege(error) => {
+                let message = error.to_string();
+                crate::log::warn("ops", &format!("command '{label}' needs privilege: {}", ended(&message)));
                 self.push_error(app, &format!("Couldn't run '{label}': {}", ended(&message)));
             }
         }
@@ -208,6 +219,7 @@ impl ShellRuntime {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one settlement matches every outcome and retry path together")]
     fn batch_settled(&mut self, app: &App, id: OpId, outcome: Outcome) {
         let Some(batch_id) = self.batches.iter().find(|(_, batch)| batch.handles.contains_key(&id)).map(|(id, _)| *id)
         else {
@@ -217,8 +229,13 @@ impl ShellRuntime {
             return;
         };
         batch.handles.remove(&id);
-        batch.settled = batch.settled.saturating_add(1);
-        let path = batch.paths.get(&id).cloned().unwrap_or_default();
+        let template = batch.templates.remove(&id);
+        let path = batch
+            .paths
+            .get(&id)
+            .cloned()
+            .or_else(|| template.as_ref().map(|template| template.from.clone()))
+            .unwrap_or_default();
         // Select where the job actually landed. A unique landing differs from
         // the planned source path, and only the landing exists after refresh.
         let kept = batch
@@ -228,28 +245,81 @@ impl ShellRuntime {
             .find(|(landed_id, ..)| *landed_id == id)
             .map_or_else(|| path.clone(), |(_, landed, _)| landed.clone());
         let tag = if batch.extract.is_some() { "archive" } else { "ops" };
+        let mut retry = None;
         match outcome {
             Outcome::Done => {
-                batch.successes.push(kept);
+                let already = template.as_ref().is_some_and(|template| template.partial_success);
+                if !already {
+                    batch.successes.push(kept);
+                }
                 if batch.unit == ProgressUnit::Members {
                     batch.done = batch.done.saturating_add(1);
                 }
+                batch.settled = batch.settled.saturating_add(1);
             }
-            Outcome::Cancelled => batch.cancelled = true,
-            Outcome::Skipped => {}
-            Outcome::Partial(message) => {
+            Outcome::Cancelled => {
+                batch.cancelled = true;
+                batch.settled = batch.settled.saturating_add(1);
+            }
+            Outcome::Skipped => {
+                batch.settled = batch.settled.saturating_add(1);
+            }
+            Outcome::Partial(partial) => {
                 batch.successes.push(kept);
-                batch.warnings.push(message);
+                if partial.privilege().is_some()
+                    && partial.remaining == Remaining::SourceRemoval
+                    && let Some(template) = template
+                {
+                    retry = Some(Self::partial_retry_template(template));
+                } else {
+                    batch.warnings.push(partial.message);
+                    batch.settled = batch.settled.saturating_add(1);
+                }
             }
             Outcome::TimedOut => {
                 crate::log::warn(tag, "an operation timed out and was stopped");
                 batch.failures.push((path, "It took too long and was stopped.".to_owned()));
+                batch.settled = batch.settled.saturating_add(1);
             }
-            Outcome::Failed(error) => {
+            Outcome::Failed(failure) => {
+                let error = failure.text();
                 crate::log::warn(tag, &format!("an operation failed: {}", ended(&error)));
                 batch.failures.push((path, error));
+                batch.settled = batch.settled.saturating_add(1);
+            }
+            Outcome::NeedsPrivilege(error) => {
+                if batch.retry == RetryState::Denied {
+                    batch.failures.push((path, error.to_string()));
+                    batch.settled = batch.settled.saturating_add(1);
+                } else if let Some(template) = template {
+                    retry = Some(template);
+                } else {
+                    batch.failures.push((path, error.to_string()));
+                    batch.settled = batch.settled.saturating_add(1);
+                }
             }
         }
+        if let Some(template) = retry {
+            let partial_success = template.partial_success;
+            let from = template.from.clone();
+            if self.queue_batch_retry(app, batch_id, template) {
+                return;
+            }
+            if let Some(batch) = self.batches.get_mut(&batch_id) {
+                if partial_success {
+                    batch.warnings.push(format!("The source {} stayed: permission denied.", from.display()));
+                } else {
+                    batch.failures.push((from, "Permission denied.".to_owned()));
+                }
+                batch.settled = batch.settled.saturating_add(1);
+                if batch.settled < batch.total {
+                    return;
+                }
+            }
+        }
+        let Some(batch) = self.batches.get_mut(&batch_id) else {
+            return;
+        };
         if batch.settled < batch.total {
             return;
         }
@@ -266,7 +336,7 @@ impl ShellRuntime {
     }
 
     #[allow(clippy::too_many_lines, reason = "one settlement derives the toast, history, and progress together")]
-    fn finish_batch(&mut self, app: &App, batch_id: u64) {
+    pub(in crate::shell::runtime) fn finish_batch(&mut self, app: &App, batch_id: u64) {
         let Some(mut batch) = self.batches.remove(&batch_id) else {
             return;
         };

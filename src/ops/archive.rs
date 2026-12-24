@@ -179,7 +179,7 @@ fn run_extract(sink: &EventSink, controls: &OpControls, job: &ExtractJob) -> Res
     controls.checkpoint()?;
     let destination = crate::sys::stat::stat(&job.destination)?;
     if !crate::sys::stat::is_dir(&destination) {
-        return Err(Fault::Failed(format!("{} is not a folder.", job.destination.display())));
+        return Err(Fault::message(format!("{} is not a folder.", job.destination.display())));
     }
     let cancel = controls.cancel_flag();
     let file = crate::sys::path::canonicalize(&job.archive).unwrap_or_else(|_| job.archive.clone());
@@ -371,7 +371,7 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
         (sink)(OpEvent::Landed { id: job.id, path: job.output.clone(), identity });
     }
     if let Err(error) = synced {
-        return Err(Fault::Partial(format!(
+        return Err(Fault::partial(format!(
             "{} was saved, but the folder could not be synced: {error}",
             job.output.display()
         )));
@@ -434,11 +434,11 @@ fn progress(sink: &EventSink, id: OpId, done: u64, total: u64) {
 fn archive_fault(error: ArchiveError) -> Fault {
     match error {
         ArchiveError::Cancelled => Fault::Cancelled,
-        ArchiveError::TooLarge => Fault::Failed("This archive is too large.".to_owned()),
-        ArchiveError::Encrypted => Fault::Failed("This archive needs a password.".to_owned()),
-        ArchiveError::Unsupported => Fault::Failed("This file type can't be opened.".to_owned()),
-        ArchiveError::Corrupt => Fault::Failed("This archive is damaged or incomplete.".to_owned()),
-        other => Fault::Failed(other.to_string()),
+        ArchiveError::TooLarge => Fault::message("This archive is too large."),
+        ArchiveError::Encrypted => Fault::message("This archive needs a password."),
+        ArchiveError::Unsupported => Fault::message("This file type can't be opened."),
+        ArchiveError::Corrupt => Fault::message("This archive is damaged or incomplete."),
+        other => Fault::message(other.to_string()),
     }
 }
 

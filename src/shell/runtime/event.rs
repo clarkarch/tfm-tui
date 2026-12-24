@@ -625,6 +625,31 @@ pub(crate) enum RuntimeEvent {
     },
     /// The terminal widget gained focus.
     TerminalPaneFocus,
+    /// One cached credential probe settled.
+    CredentialProbe {
+        /// The stamped generation.
+        generation: u64,
+        /// The probe outcome.
+        outcome: crate::sudo::auth::ProbeOutcome,
+    },
+    /// One password validation settled.
+    CredentialValidated {
+        /// The stamped generation.
+        generation: u64,
+        /// The validation outcome.
+        outcome: crate::sudo::auth::ValidateOutcome,
+    },
+    /// One privileged launch settled.
+    OpenSettled {
+        /// The stamped open generation.
+        generation: u64,
+        /// The target path.
+        path: PathBuf,
+        /// The application name for Open With.
+        app_name: Option<String>,
+        /// The settled result.
+        result: Result<(), crate::ops::OpFailure>,
+    },
     /// One operation emitted an event.
     Op(OpEvent),
     /// The progress-toast delay for one batch came due.

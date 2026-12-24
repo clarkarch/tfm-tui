@@ -96,6 +96,23 @@ pub fn identity_at<Fd: rustix::fd::AsFd>(dirfd: &Fd, name: &Path) -> Result<crat
     })
 }
 
+/// Queries the identity of `path` itself, without following a final symlink.
+///
+/// # Errors
+///
+/// [`Errno::NOSYS`] where the kernel has no `statx`, or the error of the
+/// failing query.
+pub fn identity_path(path: &Path) -> Result<crate::fs::identity::FileId, Errno> {
+    #[cfg(target_os = "linux")]
+    {
+        identity_at(&rustix::fs::CWD, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        lstat(path).map(|metadata| crate::fs::identity::FileId::from_stat(&metadata))
+    }
+}
+
 /// The device number behind `path`, from `stat`'s `st_rdev`.
 ///
 /// Only a device node reports a nonzero `st_rdev`; a regular file or directory
@@ -165,6 +182,29 @@ pub fn is_file(stat: &Stat) -> bool {
 #[must_use]
 pub fn is_symlink(stat: &Stat) -> bool {
     FileType::from_raw_mode(stat.st_mode).is_symlink()
+}
+
+/// Reports whether the effective user can read `name` relative to an open
+/// directory, following a final symlink.
+///
+/// `Ok(false)` means `EACCES` or `EPERM`; `Err(Errno::NOENT)` distinguishes a
+/// missing path from an unreadable one.
+///
+/// # Errors
+///
+/// The error of the failing `accessat`, except the two read denials.
+pub fn readable_at<Fd: rustix::fd::AsFd>(dirfd: Fd, name: &Path) -> Result<bool, Errno> {
+    let result = rustix::fs::accessat(dirfd, name, Access::READ_OK, AtFlags::EACCESS);
+    access_or_denied(result)
+}
+
+/// Reports whether the effective user can read `path`, following a final link.
+///
+/// # Errors
+///
+/// The error of the failing `accessat`, except the two read denials.
+pub fn readable(path: &Path) -> Result<bool, Errno> {
+    readable_at(rustix::fs::CWD, path)
 }
 
 /// Reports whether the effective user can write and enter `name` relative to an
@@ -348,6 +388,33 @@ mod tests {
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
         assert!(!writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"));
+    }
+
+    #[test]
+    fn readable_distinguishes_a_zero_mode_path_from_a_missing_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let file = tree.join("zero");
+        std::fs::write(&file, b"x").expect("the file should be written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("the mode should be set");
+        let directory = tree.join("zero-dir");
+        std::fs::create_dir(&directory).expect("the directory should be created");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000)).expect("the mode should be set");
+
+        let file_read = super::readable(&file);
+        let directory_read = super::readable(&directory);
+        let missing = super::readable(&tree.join("missing"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("restore");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).expect("restore");
+
+        assert_eq!(missing, Err(rustix::io::Errno::NOENT));
+        if rustix::process::getuid().as_raw() != 0 {
+            assert_eq!(file_read, Ok(false), "a zero-mode file is unreadable");
+            assert_eq!(directory_read, Ok(false), "a zero-mode folder is unreadable");
+        }
+        assert_ne!(file_read, missing, "unreadable and missing differ");
+        assert_ne!(directory_read, missing, "unreadable folder and missing differ");
     }
 
     #[test]

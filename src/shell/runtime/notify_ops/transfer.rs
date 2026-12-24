@@ -1,7 +1,10 @@
 //! Transfer submissions: clipboard, pane transfer, duplicate, trash, and drops.
 
 use super::super::{RuntimeEvent, ShellRuntime};
-use super::batch::{Batch, BatchControl, BatchKind, BatchTag, Clipboard, EntryMode, OperationPlace, PreparedEntry};
+use super::batch::{
+    Batch, BatchControl, BatchKind, BatchTag, Clipboard, EntryMode, OperationPlace, PreparedEntry, PreparedJob,
+    RetryState,
+};
 use super::landing::{remove_staging, unique_path};
 use crate::fs::location::Location;
 use crate::notify::text::{items, path_name};
@@ -206,6 +209,7 @@ impl ShellRuntime {
     }
 
     /// Move explicit sources to the user Trash.
+    #[allow(clippy::too_many_lines, reason = "one submission prepares, forks, and arms the trash batch")]
     pub(in crate::shell::runtime) fn trash_paths(
         &mut self,
         app: &App,
@@ -303,11 +307,20 @@ impl ShellRuntime {
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
+            retry: RetryState::Native,
+            templates: HashMap::new(),
+            retry_pending: Vec::new(),
         };
         for (root, from) in batches {
-            let handle = self.ops.submit(Job::Trash(TrashJob::new(from.clone(), root)), Priority::Visible(0));
+            let job = Job::Trash(TrashJob::new(from.clone(), root));
+            let template = job.clone();
+            let handle = self.ops.submit(job, Priority::Visible(0));
             control.push(handle.controls());
-            batch.paths.insert(handle.id(), from);
+            batch.paths.insert(handle.id(), from.clone());
+            batch.templates.insert(
+                handle.id(),
+                PreparedJob { job: template, from: from.clone(), to: from, replay_index: None, partial_success: false },
+            );
             batch.handles.insert(handle.id(), handle);
         }
         batch.timer = Some(timer);

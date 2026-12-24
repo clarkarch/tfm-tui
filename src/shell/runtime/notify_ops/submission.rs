@@ -2,8 +2,8 @@
 
 use super::super::{RuntimeEvent, ShellRuntime};
 use super::batch::{
-    Batch, BatchControl, BatchKind, BatchTag, ConflictPolicy, EntryMode, PendingConflict, PreparedEntry, RenamePrep,
-    TransferPrep,
+    Batch, BatchControl, BatchKind, BatchTag, ConflictPolicy, EntryMode, PendingConflict, PreparedEntry, PreparedJob,
+    RenamePrep, RetryState, TransferPrep,
 };
 use super::landing::{clean_stages, unique_path, unique_path_claimed};
 use crate::notify::ProgressUnit;
@@ -306,7 +306,11 @@ impl ShellRuntime {
         let _ = self.submit_batch_inner(app, verb, label, unit, moving, destination, entries, None, tag);
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one batch carries its label, unit, mode, destination, and entries")]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one batch carries its label, unit, mode, destination, and entries"
+    )]
     pub(in crate::shell::runtime) fn submit_batch_inner(
         &mut self,
         app: &App,
@@ -385,6 +389,9 @@ impl ShellRuntime {
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
+            retry: RetryState::Native,
+            templates: HashMap::new(),
+            retry_pending: Vec::new(),
         };
         batch.warnings.extend(notes);
         let trash_root = self
@@ -400,9 +407,9 @@ impl ShellRuntime {
                 EntryMode::Exact | EntryMode::Pending | EntryMode::Skip => (Landing::Exact, Conflict::Fail),
             };
             let mut job = if moving {
-                Job::Move(MoveJob::new(from.clone(), to, false, landing, conflict))
+                Job::Move(MoveJob::new(from.clone(), to.clone(), false, landing, conflict))
             } else {
-                Job::Copy(CopyJob::new(from.clone(), to, false, landing, conflict))
+                Job::Copy(CopyJob::new(from.clone(), to.clone(), false, landing, conflict))
             };
             if mode == EntryMode::Replace {
                 match &mut job {
@@ -411,9 +418,14 @@ impl ShellRuntime {
                     _ => {}
                 }
             }
+            let template = job.clone();
             let handle = self.ops.submit(job, Priority::Visible(0));
             control.push(handle.controls());
-            batch.paths.insert(handle.id(), from);
+            batch.paths.insert(handle.id(), from.clone());
+            batch.templates.insert(
+                handle.id(),
+                PreparedJob { job: template, from, to, replay_index: None, partial_success: false },
+            );
             batch.handles.insert(handle.id(), handle);
         }
         batch.timer = Some(timer);
@@ -498,15 +510,23 @@ impl ShellRuntime {
             failures: Vec::new(),
             warnings: Vec::new(),
             stashes: Vec::new(),
+            retry: RetryState::Native,
+            templates: HashMap::new(),
+            retry_pending: Vec::new(),
         };
         for (index, (job, from, to)) in jobs.into_iter().enumerate() {
-            batch.planned.push(to);
+            batch.planned.push(to.clone());
+            let template = job.clone();
             let handle = self.ops.submit(job, Priority::Visible(0));
             control.push(handle.controls());
-            if let Some(step) = plan.get(index) {
+            let replay_index = plan.get(index).map(|step| {
                 batch.replay.push((handle.id(), step.clone()));
-            }
-            batch.paths.insert(handle.id(), from);
+                index
+            });
+            batch.paths.insert(handle.id(), from.clone());
+            batch
+                .templates
+                .insert(handle.id(), PreparedJob { job: template, from, to, replay_index, partial_success: false });
             batch.handles.insert(handle.id(), handle);
         }
         batch.timer = Some(timer);
