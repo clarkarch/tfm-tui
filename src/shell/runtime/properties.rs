@@ -13,6 +13,8 @@
 //! - A toggle write reports its success or failure; a failure reverts the icon.
 
 use super::{RuntimeEvent, ShellRuntime};
+use crate::ops::OpFailure;
+use crate::shell::credential::Waiter;
 use crate::shell::dialog::Dialog;
 use crate::shell::properties::{
     Facts, PermClass, PropAction, Properties, PropsOutcome, PropsTarget, apply_class, execute_off, execute_on, runnable,
@@ -50,6 +52,13 @@ pub(super) enum PropsJob {
         path: PathBuf,
         /// Write the subject's original mode.
         mode: Option<u32>,
+    },
+    /// Apply a mode through sudo and read the fresh mode back.
+    SudoChmod {
+        /// The target.
+        path: PathBuf,
+        /// The requested mode.
+        mode: u32,
     },
     /// Add or remove a GTK bookmark.
     Bookmark {
@@ -104,10 +113,56 @@ fn facts(path: &Path) -> Result<(Facts, u32), String> {
 }
 
 /// Apply one mode through an open handle.
-fn chmod(path: &Path, mode: u32) -> Result<u32, String> {
-    let fd = crate::sys::file::open_read(path).map_err(|error| error.to_string())?;
-    crate::sys::file::fchmod(&fd, rustix::fs::Mode::from_raw_mode(mode)).map_err(|error| error.to_string())?;
-    crate::sys::stat::lstat(path).map(|stat| stat.st_mode & 0o7777).map_err(|error| error.to_string())
+fn chmod(path: &Path, mode: u32) -> Result<u32, OpFailure> {
+    let fd = crate::sys::file::open_read(path)
+        .map_err(|error| OpFailure::from_errno(error, format!("changing permissions of {}", path.display())))?;
+    crate::sys::file::fchmod(&fd, rustix::fs::Mode::from_raw_mode(mode))
+        .map_err(|error| OpFailure::from_errno(error, format!("changing permissions of {}", path.display())))?;
+    crate::sys::stat::lstat(path)
+        .map(|stat| stat.st_mode & 0o7777)
+        .map_err(|error| OpFailure::from_errno(error, format!("reading permissions of {}", path.display())))
+}
+
+/// Fresh mode through the root stat helper when the parent is unreadable.
+fn root_mode(path: &Path) -> Result<u32, OpFailure> {
+    if let Ok(stat) = crate::sys::stat::lstat(path) {
+        return Ok(stat.st_mode & 0o7777);
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return Err(OpFailure::Message("The helper path isn't available.".to_owned()));
+    };
+    let argv = crate::sudo::stat_helper_argv(&exe, path);
+    let output = crate::sudo::runner::run(&argv, None, crate::sudo::runner::JOB_DEADLINE, None)
+        .map_err(|error| OpFailure::Message(format!("{error:?}")))?;
+    if !output.success {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(crate::sudo::failure_from_stderr(format!("reading permissions of {}", path.display()), &stderr));
+    }
+    crate::sudo::helper::parse_stat(&output.stdout)
+        .map(|stat| stat.mode)
+        .ok_or_else(|| OpFailure::Message("The permission helper returned malformed output.".to_owned()))
+}
+
+/// Apply one mode through sudo and read the fresh mode through the root helper.
+fn sudo_chmod(path: &Path, mode: u32) -> Result<u32, OpFailure> {
+    let argv = crate::sudo::chmod_argv(mode, path);
+    let output = crate::sudo::runner::run(&argv, None, crate::sudo::runner::JOB_DEADLINE, None).map_err(|error| {
+        OpFailure::Message(match error {
+            crate::sudo::runner::RunError::Unavailable => "sudo isn't available.".to_owned(),
+            crate::sudo::runner::RunError::Io(reason) => reason,
+        })
+    })?;
+    if output.cancelled {
+        return Ok(mode);
+    }
+    if output.timed_out {
+        return Err(OpFailure::Message("Changing permissions took too long.".to_owned()));
+    }
+    if !output.success {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(crate::sudo::failure_from_stderr(format!("changing permissions of {}", path.display()), &stderr));
+    }
+    root_mode(path)
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
@@ -137,14 +192,23 @@ fn processor(job: StampedJob) {
         }
         PropsJob::Mode(path) => match crate::sys::stat::lstat(&path) {
             Ok(stat) => send(PropsOutcome::Mode(stat.st_mode & 0o7777)),
-            Err(error) => send(PropsOutcome::ChmodFailed(error.to_string())),
+            Err(error) => send(PropsOutcome::ChmodFailed(OpFailure::from_errno(
+                error,
+                format!("reading permissions of {}", path.display()),
+            ))),
         },
         PropsJob::Chmod { path, mode } => match mode {
             Some(mode) => match chmod(&path, mode) {
                 Ok(fresh) => send(PropsOutcome::Mode(fresh)),
                 Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
             },
-            None => send(PropsOutcome::ChmodFailed("The item's permissions couldn't be read.".to_owned())),
+            None => send(PropsOutcome::ChmodFailed(OpFailure::Message(
+                "The item's permissions couldn't be read.".to_owned(),
+            ))),
+        },
+        PropsJob::SudoChmod { path, mode } => match sudo_chmod(&path, mode) {
+            Ok(fresh) => send(PropsOutcome::Mode(fresh)),
+            Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
         },
         PropsJob::Bookmark { path, config_home, on } => {
             let ok = crate::places::bookmarks::set_bookmarked(&config_home, &path, on).is_ok();
@@ -195,6 +259,7 @@ impl ShellRuntime {
         // A new dialog starts a new chmod chain; the old chain's pending step
         // must never be replayed under the new generation.
         self.props_followup = None;
+        self.props_pending_chmod = None;
         self.props_generation = self.props_generation.wrapping_add(1);
         let generation = self.props_generation;
         let dialog = match &target {
@@ -323,6 +388,7 @@ impl ShellRuntime {
 
     /// Re-reads the mode, then applies the followup through the worker.
     fn chmod_recheck(&mut self, generation: u64, followup: PropsFollowup) {
+        self.props_pending_chmod = None;
         let path = self
             .state
             .dialog()
@@ -335,12 +401,17 @@ impl ShellRuntime {
         self.enqueue_props(generation, PropsJob::Mode(path));
     }
 
+    /// Enqueues one sudo chmod after the gate grants it.
+    pub(in crate::shell::runtime) fn enqueue_sudo_chmod(&mut self, generation: u64, path: PathBuf, mode: u32) {
+        self.enqueue_props(generation, PropsJob::SudoChmod { path, mode });
+    }
+
     /// Settles one worker outcome into the live dialog.
     pub(super) fn props_settled(&mut self, cx: &mut Cx<'_>, generation: u64, outcome: PropsOutcome) {
         let mut size_target = None;
         let mut bookmark = None;
         let mut star = None;
-        let mut failure = None;
+        let mut failure_message: Option<String> = None;
         for effect in self.state.transition(ShellEvent::PropsSettle { generation, outcome: outcome.clone() }) {
             self.apply_effect(cx.app(), effect);
         }
@@ -362,6 +433,7 @@ impl ShellRuntime {
             return;
         }
         let followup = if matches!(outcome, PropsOutcome::Mode(_)) { self.props_followup.take() } else { None };
+        let mut request_chmod = None;
         match outcome {
             PropsOutcome::Facts(facts, _mode) => {
                 if facts.is_dir
@@ -371,6 +443,9 @@ impl ShellRuntime {
                 }
             }
             PropsOutcome::Mode(mode) => {
+                if followup.is_none() {
+                    self.props_pending_chmod = None;
+                }
                 if let Some(followup) = followup {
                     let path = properties.target().single().cloned();
                     if let Some(path) = path {
@@ -378,6 +453,9 @@ impl ShellRuntime {
                             PropsFollowup::Class { class, bits } => Some(apply_class(mode, class.shift(), bits)),
                             PropsFollowup::Execute(on) => Some(if on { execute_on(mode) } else { execute_off(mode) }),
                         };
+                        if let Some(mode) = next {
+                            self.props_pending_chmod = Some((generation, path.clone(), mode));
+                        }
                         self.enqueue_props(generation, PropsJob::Chmod { path, mode: next });
                     }
                 }
@@ -385,7 +463,17 @@ impl ShellRuntime {
             PropsOutcome::Gone(_) | PropsOutcome::Size(_) => {}
             PropsOutcome::Bookmark(ok) => bookmark = Some(ok),
             PropsOutcome::Star(ok) => star = Some(ok),
-            PropsOutcome::ChmodFailed(reason) => failure = Some(reason),
+            PropsOutcome::ChmodFailed(failure) => {
+                if failure.privilege().is_some()
+                    && let Some((stamp, path, mode)) = self.props_pending_chmod.take()
+                    && stamp == generation
+                {
+                    request_chmod = Some(Waiter::Chmod { generation, path, mode });
+                } else {
+                    self.props_pending_chmod = None;
+                    failure_message = Some(failure.text());
+                }
+            }
         }
         if let Some(path) = size_target {
             self.enqueue_props(generation, PropsJob::Size(path));
@@ -402,7 +490,10 @@ impl ShellRuntime {
         if let Some(false) = star {
             self.push_error(cx.app(), "Couldn't save the star: the starred list couldn't be written.");
         }
-        if let Some(reason) = failure {
+        if let Some(waiter) = request_chmod {
+            self.credential_need(cx.app(), waiter);
+        }
+        if let Some(reason) = failure_message {
             self.push_error(
                 cx.app(),
                 &format!("Couldn't change the permissions: {}", super::notify_ops::ended(&reason)),

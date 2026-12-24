@@ -492,6 +492,13 @@ pub(crate) enum ShellEvent {
         /// The complete new value.
         value: String,
     },
+    /// Update the password prompt's attempts and error line.
+    UpdatePasswordPrompt {
+        /// Failed attempts so far.
+        attempts: u32,
+        /// The stable error line.
+        error: Option<String>,
+    },
     /// Replace the bulk-rename stem from its Input.
     SetBulkStem(String),
     /// Select one bulk numbering style.
@@ -802,39 +809,14 @@ impl ShellState {
                     editor.focus = field;
                 }
             }),
-            ShellEvent::SetDialogText { field, value } => self.dialog_action(|dialog| {
-                if let Some(editor) = dialog.editor_mut() {
-                    editor.set_text(field, value);
-                }
-            }),
+            ShellEvent::SetDialogText { field, value } => self.dialog_set_text(field, value),
+            ShellEvent::UpdatePasswordPrompt { attempts, error } => self.update_password_prompt(attempts, error),
             ShellEvent::SetBulkStem(stem) => self.dialog_action(|dialog| dialog.set_bulk_stem(stem)),
             ShellEvent::SetBulkStyle(style) => self.dialog_action(|dialog| dialog.set_bulk_style(style)),
             ShellEvent::CycleBulkStyle(backwards) => self.dialog_action(|dialog| dialog.cycle_bulk_style(backwards)),
             ShellEvent::BulkAttempt => self.dialog_action(crate::shell::dialog::Dialog::mark_bulk_attempted),
-            ShellEvent::DialogType(character) => self.dialog_action(|dialog| {
-                if let Some(editor) = dialog.editor_mut() {
-                    if editor.focus.is_text() {
-                        editor.edit_text(character);
-                    } else {
-                        editor.move_focus(true);
-                    }
-                } else {
-                    dialog.bulk_type(character);
-                }
-            }),
-            ShellEvent::DialogBackspace => self.dialog_action(|dialog| {
-                if let Some(editor) = dialog.editor_mut() {
-                    editor.backspace();
-                } else if dialog.picker().is_some() {
-                    if let Some(picker) = dialog.picker_mut() {
-                        let mut filter = picker.filter().to_owned();
-                        let _ = filter.pop();
-                        picker.set_filter(filter);
-                    }
-                } else {
-                    dialog.bulk_backspace();
-                }
-            }),
+            ShellEvent::DialogType(character) => self.dialog_type_char(character),
+            ShellEvent::DialogBackspace => self.dialog_backspace(),
             ShellEvent::PropsSettle { generation, outcome } => {
                 let applied = match &mut self.mode {
                     ShellMode::Dialog { dialog, .. } => dialog.settle_properties(generation, outcome),

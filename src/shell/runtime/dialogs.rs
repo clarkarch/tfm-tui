@@ -103,6 +103,10 @@ impl ShellRuntime {
             self.answer_conflict(cx, answer);
             return;
         }
+        if self.state.dialog().is_some_and(Dialog::is_password) {
+            self.credential_cancel(cx);
+            return;
+        }
         let Some(mut dialog) = self.state.dialog().cloned() else {
             return;
         };
@@ -115,6 +119,7 @@ impl ShellRuntime {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one exhaustive activation table covers every dialog kind")]
     pub(super) fn activate_dialog(&mut self, cx: &mut Cx<'_>, index: usize) {
         if self.state.dialog_phase().is_some_and(crate::shell::state::OverlayPhase::is_closing) {
             return;
@@ -199,6 +204,13 @@ impl ShellRuntime {
                     }
                 }
                 self.close_dialog(cx);
+            }
+            DialogKind::Password(_) => {
+                if index == 0 {
+                    self.credential_cancel(cx);
+                } else {
+                    self.credential_submit(cx);
+                }
             }
             DialogKind::Picker(_) => {
                 let picked = (requested != usize::MAX).then_some(index);

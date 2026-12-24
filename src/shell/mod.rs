@@ -72,6 +72,7 @@ pub(crate) mod context_menu;
 pub(crate) mod context_menu_view;
 pub(crate) mod context_settings;
 pub(crate) mod context_settings_view;
+pub mod credential;
 pub(crate) mod dialog;
 pub(crate) mod dialog_view;
 pub(crate) mod drag_ghost;

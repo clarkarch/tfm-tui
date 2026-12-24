@@ -86,13 +86,13 @@ pub(super) fn run_forever(sink: &super::EventSink, controls: &OpControls, job: &
             Ok(info_dir) => info_dir,
             Err(Errno::NOENT) => return Ok(()),
             Err(error) => {
-                return Err(Fault::Partial(format!("Deleted, but the Trash info stayed: {error}")));
+                return Err(Fault::partial(format!("Deleted, but the Trash info stayed: {error}")));
             }
         };
         match dir::remove_file_at(&info_dir, Path::new(info_name)) {
             Ok(()) | Err(Errno::NOENT) => {}
             Err(error) => {
-                return Err(Fault::Partial(format!("Deleted, but the Trash info stayed: {error}")));
+                return Err(Fault::partial(format!("Deleted, but the Trash info stayed: {error}")));
             }
         }
     }
@@ -115,7 +115,7 @@ fn remove_tree_at_depth(dirfd: &OwnedFd, name: &Path, depth: usize) -> Result<()
         return Ok(());
     };
     let mut stream =
-        dir::DirectoryStream::from_fd(child.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+        dir::DirectoryStream::from_fd(child.try_clone().map_err(|error| Fault::message(error.to_string()))?);
     let mut page = Vec::new();
     loop {
         page.clear();
@@ -172,7 +172,7 @@ fn delete_dir(
 ) -> Result<(), Fault> {
     super::check_depth(depth)?;
     let mut stream =
-        dir::DirectoryStream::from_fd(dirfd.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+        dir::DirectoryStream::from_fd(dirfd.try_clone().map_err(|error| Fault::message(error.to_string()))?);
     let mut page = Vec::new();
     loop {
         page.clear();

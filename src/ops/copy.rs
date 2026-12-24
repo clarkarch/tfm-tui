@@ -89,7 +89,7 @@ pub(super) fn run(
     let mut plan = Plan { id: job.id, follow: job.follow, controls, devices, sink, done: 0, total: 0 };
     controls.checkpoint()?;
     let Some(base) = dst_name.file_name() else {
-        return Err(Fault::Failed(format!("The destination has no name: {}", dst_name.display())));
+        return Err(Fault::message(format!("The destination has no name: {}", dst_name.display())));
     };
     let final_name = match job.landing {
         Landing::Unique => unique_name(&dst_parent, base)?,
@@ -144,7 +144,7 @@ fn stage(
         return stage_dir(plan, src_parent, src_name, dst_parent, temp, metadata, 0);
     }
     if !file_type.is_file() {
-        return Err(Fault::Failed(format!("Can't copy a special file: {}", src_name.display())));
+        return Err(Fault::message(format!("Can't copy a special file: {}", src_name.display())));
     }
     stage_file(plan, src_parent, src_name, dst_parent, temp, metadata)
 }
@@ -223,7 +223,7 @@ fn walk_dir(
     let src_dir = open_source_dir(plan.follow, src_parent, src_name)?;
     let dst_dir = open_destination_dir(dst_parent, dst_name)?;
     let mut stream =
-        dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::Failed(error.to_string()))?);
+        dir::DirectoryStream::from_fd(src_dir.try_clone().map_err(|error| Fault::message(error.to_string()))?);
     let mut page = Vec::new();
     loop {
         page.clear();
@@ -331,7 +331,7 @@ fn open_source(follow: bool, parent: &OwnedFd, name: &Path) -> Result<OwnedFd, F
         .map_err(Fault::from)?;
     let metadata = rustix::fs::fstat(&fd).map_err(Fault::from)?;
     if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
-        return Err(Fault::Failed(format!("{} is no longer a regular file.", name.display())));
+        return Err(Fault::message(format!("{} is no longer a regular file.", name.display())));
     }
     Ok(fd)
 }

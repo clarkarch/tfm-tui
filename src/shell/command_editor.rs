@@ -49,6 +49,8 @@ pub enum EditorField {
     Delete,
     /// The Cancel button.
     Cancel,
+    /// The password dialog draft field.
+    Password,
 }
 
 impl EditorField {
@@ -127,6 +129,7 @@ impl EditorField {
             Self::Save => "Save: check it and store it.",
             Self::Delete => "Delete: remove it from every menu.",
             Self::Cancel => "Cancel: close without saving.",
+            Self::Password => "Password: the sudo password.",
         }
     }
 }

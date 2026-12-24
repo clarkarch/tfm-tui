@@ -91,6 +91,15 @@ impl ShellRuntime {
     /// directly, which keeps the system handler reachable for a file tfm opens
     /// itself.
     pub(in crate::shell::runtime) fn open_in_default_app(&mut self, app: &App, path: &Path) {
+        let unreadable = match crate::sys::stat::readable(path) {
+            Ok(readable) => !readable,
+            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => true,
+            Err(_) => false,
+        };
+        if unreadable {
+            self.request_privileged_open(app, path);
+            return;
+        }
         let (program, args) = opener(path);
         match launch_detached(program, &args) {
             Ok(OpenOutcome::Spawned(child)) => {

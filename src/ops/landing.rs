@@ -154,7 +154,7 @@ pub(crate) fn land(
         Landing::Exact => {
             if crate::sys::stat::stat_at(dirfd, name).is_ok() {
                 match conflict {
-                    Conflict::Fail => return Err(Fault::Failed(format!("That name is taken: {}", name.display()))),
+                    Conflict::Fail => return Err(Fault::message(format!("That name is taken: {}", name.display()))),
                     Conflict::Replace => {
                         controls.checkpoint()?;
                         let victim = stash_for_replace(dirfd, name, original, replace_root, sink, id, controls)?;
@@ -194,10 +194,10 @@ fn stash_for_replace(
     controls: &OpControls,
 ) -> Result<StashedVictim, Fault> {
     let Some(root) = replace_root else {
-        return Err(Fault::Failed("No Trash is available to replace it.".to_owned()));
+        return Err(Fault::message("No Trash is available to replace it."));
     };
     let Some(base) = name.file_name() else {
-        return Err(Fault::Failed(format!("The destination has no name: {}", name.display())));
+        return Err(Fault::message(format!("The destination has no name: {}", name.display())));
     };
     stash_victim(dirfd, base, original, root, sink, id, controls)
 }

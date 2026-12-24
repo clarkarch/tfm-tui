@@ -34,6 +34,7 @@ mod actions;
 mod archive;
 mod boot;
 mod context_menu;
+mod credential;
 mod dialogs;
 mod dispatch;
 mod dnd;
@@ -303,6 +304,14 @@ struct ShellRuntime {
     toast_collapse: std::collections::HashMap<ToastId, (TimerId, u64)>,
     desktop_sent: Arc<std::sync::Mutex<Vec<String>>>,
     ops: Engine,
+    credential: crate::shell::credential::CredentialGate,
+    credential_pool: Option<Arc<WorkPool<credential::CredentialJob>>>,
+    credential_probe_generation: u64,
+    credential_validate_generation: u64,
+    credential_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    credential_under: Option<super::dialog::Dialog>,
+    open_pool: Option<Arc<WorkPool<credential::OpenJob>>>,
+    open_generation: u64,
     batches: std::collections::HashMap<u64, notify_ops::Batch>,
     next_batch: u64,
     /// The restart request gate and the exec seam it hands off to.
@@ -324,6 +333,7 @@ struct ShellRuntime {
     props_generation: u64,
     props_jobs: Option<Arc<WorkPool<properties::StampedJob>>>,
     props_followup: Option<properties::PropsFollowup>,
+    props_pending_chmod: Option<(u64, PathBuf, u32)>,
     /// Whether the teardown already ran, so a repeated quit keeps it idempotent.
     shut_down: bool,
     /// The root post-processing filters and the settings they were built from.
@@ -433,6 +443,19 @@ impl ShellRuntime {
         }
         self.toasts.clear();
         self.ops.shutdown();
+        if let Some(cancel) = self.credential_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(mut pool) = self.credential_pool.take()
+            && let Some(pool) = Arc::get_mut(&mut pool)
+        {
+            pool.shutdown();
+        }
+        if let Some(mut pool) = self.open_pool.take()
+            && let Some(pool) = Arc::get_mut(&mut pool)
+        {
+            pool.shutdown();
+        }
         if let Some(mut device) = self.device_pool.take()
             && let Some(pool) = Arc::get_mut(&mut device)
         {

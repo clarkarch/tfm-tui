@@ -40,7 +40,8 @@ pub(super) fn body_rows(dialog: &Dialog) -> Vec<BodyRow> {
         DialogKind::Conflict { name, .. } => {
             rows.push(BodyRow::prose(name.clone(), RowRole::Muted));
         }
-        DialogKind::BulkRename { .. }
+        DialogKind::Password(_)
+        | DialogKind::BulkRename { .. }
         | DialogKind::ArchiveFormat(_)
         | DialogKind::Picker(_)
         | DialogKind::Palette(_)

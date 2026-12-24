@@ -64,4 +64,62 @@ impl ShellState {
         action(dialog);
         if *dialog == before { Vec::new() } else { vec![ShellEffect::DialogChanged] }
     }
+
+    /// Routes one dialog text replacement to the password draft or editor field.
+    pub(super) fn dialog_set_text(
+        &mut self,
+        field: crate::shell::dialog::EditorField,
+        value: String,
+    ) -> Vec<ShellEffect> {
+        self.dialog_action(|dialog| {
+            if let Some(prompt) = dialog.password_prompt_mut() {
+                if field == crate::shell::dialog::EditorField::Password {
+                    prompt.set_draft(value);
+                }
+            } else if let Some(editor) = dialog.editor_mut() {
+                editor.set_text(field, value);
+            }
+        })
+    }
+
+    /// Updates the password prompt after one failed attempt or error.
+    pub(super) fn update_password_prompt(&mut self, attempts: u32, error: Option<String>) -> Vec<ShellEffect> {
+        self.dialog_action(|dialog| dialog.update_password(attempts, error))
+    }
+
+    /// Types one character into the focused dialog field.
+    pub(super) fn dialog_type_char(&mut self, character: char) -> Vec<ShellEffect> {
+        self.dialog_action(|dialog| {
+            if let Some(prompt) = dialog.password_prompt_mut() {
+                prompt.push(character);
+            } else if let Some(editor) = dialog.editor_mut() {
+                if editor.focus.is_text() {
+                    editor.edit_text(character);
+                } else {
+                    editor.move_focus(true);
+                }
+            } else {
+                dialog.bulk_type(character);
+            }
+        })
+    }
+
+    /// Removes one character from the focused dialog field.
+    pub(super) fn dialog_backspace(&mut self) -> Vec<ShellEffect> {
+        self.dialog_action(|dialog| {
+            if let Some(prompt) = dialog.password_prompt_mut() {
+                prompt.backspace();
+            } else if let Some(editor) = dialog.editor_mut() {
+                editor.backspace();
+            } else if dialog.picker().is_some() {
+                if let Some(picker) = dialog.picker_mut() {
+                    let mut filter = picker.filter().to_owned();
+                    let _ = filter.pop();
+                    picker.set_filter(filter);
+                }
+            } else {
+                dialog.bulk_backspace();
+            }
+        })
+    }
 }

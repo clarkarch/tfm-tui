@@ -5,7 +5,10 @@
 //! removes the fresh info again. A cross-device move copies first and keeps
 //! the info when the source removal only partly succeeds.
 
-use super::{Conflict, Fault, Landing, MoveJob, OpControls, OpEvent, ProgressUnit, TrashJob, check_guard, split};
+use super::{
+    Conflict, Fault, Landing, MoveJob, OpControls, OpEvent, PartialFailure, ProgressUnit, Remaining, TrashJob,
+    check_guard, split,
+};
 use crate::fs::trash;
 use crate::sys::dir;
 use std::path::Path;
@@ -25,13 +28,26 @@ pub(super) fn run(
     let mut move_job = MoveJob::new(job.path.clone(), target.clone(), false, Landing::Exact, Conflict::Fail);
     move_job.id = job.id;
     move_job.guard = job.guard;
+    move_job.elevation = job.elevation;
     match super::r#move::run(sink, devices, controls, &move_job) {
         Ok(()) => {
             (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
             Ok(())
         }
-        Err(Fault::Failed(message) | Fault::Partial(message)) if trashed_entry_present(&target) => {
-            Err(Fault::Partial(format!("{} stays in Trash; couldn't remove the source: {message}", target.display())))
+        Err(Fault::Failed(failure)) if trashed_entry_present(&target) => {
+            let summary = format!("{} stays in Trash; couldn't remove the source: {failure}", target.display());
+            let remaining = if failure.is_privilege() { Remaining::SourceRemoval } else { Remaining::None };
+            Err(Fault::Partial(Box::new(PartialFailure::from_failure(summary, failure, remaining))))
+        }
+        Err(Fault::Partial(partial)) if trashed_entry_present(&target) => {
+            Err(Fault::Partial(Box::new(PartialFailure {
+                message: format!(
+                    "{} stays in Trash; couldn't remove the source: {}",
+                    target.display(),
+                    partial.message
+                ),
+                ..*partial
+            })))
         }
         Err(error) => {
             let _ = trash::remove_info(&job.root, &claim.files_name);

@@ -6,6 +6,10 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let mut raw_arguments = env::args_os().skip(1);
+    if raw_arguments.next().is_some_and(|argument| argument == "--internal-sudo-stat") {
+        return internal_sudo_stat(raw_arguments);
+    }
     let arguments = env::args_os().skip(1);
     let options = match tfm::cli::parse_args(arguments) {
         Ok(tfm::cli::Action::Help) => {
@@ -95,6 +99,27 @@ fn main() -> ExitCode {
         Err(error) => {
             tfm::log::error("startup", &format!("the terminal interface failed: {error}"));
             eprintln!("tfm: terminal interface failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Hidden helper for `sudo -n EXE --internal-sudo-stat -- PATH`.
+fn internal_sudo_stat(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    if arguments.next().is_some_and(|argument| argument == "--") {
+        // The optional separator is accepted for paths beginning with '-'.
+    }
+    let Some(path) = arguments.next() else {
+        eprintln!("tfm: --internal-sudo-stat needs a path");
+        return ExitCode::from(2);
+    };
+    match tfm::sudo::helper::read_stat(&std::path::PathBuf::from(path)) {
+        Ok(stat) => {
+            print!("{}", tfm::sudo::helper::format_stat(stat.identity, stat.mode));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("tfm: {error}");
             ExitCode::FAILURE
         }
     }

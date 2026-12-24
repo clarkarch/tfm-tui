@@ -12,6 +12,7 @@ mod choice;
 mod editor;
 mod layout;
 mod models;
+mod password;
 mod properties;
 mod props_toggles;
 
@@ -39,6 +40,7 @@ use opentui::prelude::{
     App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Input, Justify, Length, MouseButton,
     MouseEventKind, MousePointer, Sides, Text, Theme, View, Widget, WrapMode,
 };
+use password::PasswordView;
 use properties::PropertiesBody;
 use props_toggles::PropsToggles;
 
@@ -70,6 +72,7 @@ pub(crate) struct DialogView {
     choice: ChoiceBody,
     properties: PropertiesBody,
     props_toggles: PropsToggles,
+    password: PasswordView,
     rows: View,
     action_gap: View,
     action_bar: ActionBarView,
@@ -171,6 +174,9 @@ impl DialogView {
         let properties = PropertiesBody::new(app);
         properties.set_visible(false);
         panel.add(properties.root());
+        let password = PasswordView::new(app, proxy);
+        password.set_visible(false);
+        panel.add(password.root());
         panel.add(&rows);
         panel.add(&action_gap);
         panel.add(action_bar.root());
@@ -189,6 +195,7 @@ impl DialogView {
             choice: picker,
             properties,
             props_toggles,
+            password,
             rows,
             action_gap,
             action_bar,
@@ -229,6 +236,7 @@ impl DialogView {
         self.bulk.root.bg(surface);
         self.choice.root().bg(surface);
         self.properties.root().bg(surface);
+        self.password.root().bg(surface);
         self.rows.bg(surface);
         self.action_bar.bg(surface);
         self.close_root.bg(surface);
@@ -242,6 +250,7 @@ impl DialogView {
         self.choice.set_visible(false);
         self.choice.reset_filter();
         self.properties.set_visible(false);
+        self.password.set_visible(false);
         self.animation.borrow_mut().clear();
     }
 
@@ -306,6 +315,7 @@ impl DialogView {
         let bulk = dialog.is_bulk();
         let chooser = choice_model(dialog);
         let properties = dialog.properties();
+        let password = dialog.password_prompt();
         if let Some(properties) = properties {
             self.props_toggles.sync(
                 properties,
@@ -321,9 +331,12 @@ impl DialogView {
         self.bulk.set_visible(bulk);
         self.choice.set_visible(chooser.is_some());
         self.properties.set_visible(properties.is_some());
-        self.panel.focusable(!bulk && chooser.is_none() && properties.is_none());
-        self.rows.visible(editor.is_none() && !bulk && chooser.is_none() && properties.is_none());
-        gate.set_text(editor.is_some_and(|editor| editor.focus.is_text()) || bulk || chooser.is_some());
+        self.password.set_visible(password.is_some());
+        self.panel.focusable(!bulk && chooser.is_none() && properties.is_none() && password.is_none());
+        self.rows.visible(editor.is_none() && !bulk && chooser.is_none() && properties.is_none() && password.is_none());
+        gate.set_text(
+            editor.is_some_and(|editor| editor.focus.is_text()) || bulk || chooser.is_some() || password.is_some(),
+        );
         gate.set_bulk(bulk);
         let action_rows = dialog.action_rows();
         let preferred = if bulk {
@@ -356,6 +369,8 @@ impl DialogView {
             measured
         } else if let Some(properties) = properties {
             properties::body_height(properties)
+        } else if password.is_some() {
+            PasswordView::height()
         } else if bulk {
             // The preview paints exactly these rows, so the solved height fits it.
             u16::try_from(bulk_preview(dialog, bulk_cap).rows()).unwrap_or(1).saturating_add(5)
@@ -397,6 +412,7 @@ impl DialogView {
         self.choice.root().bg(crate::shell::theme_adapter::to_open_color(surface));
         self.rows.bg(crate::shell::theme_adapter::to_open_color(surface));
         self.properties.root().bg(crate::shell::theme_adapter::to_open_color(surface));
+        self.password.root().bg(crate::shell::theme_adapter::to_open_color(surface));
         self.action_bar.bg(crate::shell::theme_adapter::to_open_color(surface));
         self.title.set_text(dialog.title());
         self.title.fg(crate::shell::theme_adapter::to_open_color(resolved.accent));
@@ -463,6 +479,9 @@ impl DialogView {
                 width,
                 self.ui_style,
             );
+        } else if let Some(prompt) = password {
+            let prompt_surface = crate::shell::theme_adapter::to_open_color(surface);
+            self.password.sync(prompt, resolved, prompt_surface);
         } else if bulk {
             self.sync_bulk(app, dialog, resolved, surface, available, bulk_cap);
         } else {
@@ -1149,6 +1168,38 @@ mod tests {
         assert!(description.starts_with("app.quit · "), "the description names the command: {description}");
         assert_eq!(model.status, super::ChoiceStatus::Message(String::new()), "matches paint no status");
         assert_eq!(model.selected, Some(0), "the palette opens on the first row");
+    }
+
+    #[test]
+    fn the_password_prompt_paints_bullets_and_not_the_password() {
+        let resolved = *crate::theme::resolve(
+            &crate::theme::ThemeSettings::default(),
+            &crate::theme::TerminalThemeInput::default(),
+        )
+        .expect("theme")
+        .theme();
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut view = DialogView::new(&app, &proxy, &Theme::dark());
+        let mut icons = IconRuntime::new();
+        let gate = DialogGate::new();
+        let mut prompt = crate::shell::dialog::PasswordPrompt::challenge(
+            "Copy 2 items",
+            1,
+            Some("Authentication failed".to_owned()),
+        );
+        prompt.set_draft("secret".to_owned());
+        let dialog = Dialog::password(prompt);
+        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        let text = app.render().text();
+        assert!(text.contains("Copy 2 items"), "{text}");
+        assert!(text.contains("••••••"), "the password is masked with bullets:\n{text}");
+        assert!(!text.contains("secret"), "the password text is masked:\n{text}");
+        assert!(text.contains("Authentication failed"), "{text}");
+        assert!(text.contains("Attempt 2 of 3"), "{text}");
+        assert!(text.contains("Cancel") && text.contains("Authenticate"), "{text}");
+        assert!(gate.text(), "the password Input owns printable keys");
+        assert!(view.password.input_focused(), "the password Input owns the keyboard");
     }
 
     #[test]

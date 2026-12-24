@@ -53,6 +53,15 @@ mod state;
 use render::{details_text, markdown_with_wrap, preview_wrap};
 pub(super) use state::PreviewState;
 
+/// Whether the mounted preview is a denied message for a real file.
+fn preview_denied(target: &crate::preview::PreviewTarget, content: Option<&crate::preview::PreviewContent>) -> bool {
+    matches!(target, crate::preview::PreviewTarget::File(_))
+        && matches!(
+            content,
+            Some(crate::preview::PreviewContent::Unreadable { reason }) if reason.contains("Permission denied")
+        )
+}
+
 /// The debounce before a newly focused item is read.
 const DEBOUNCE: Duration = Duration::from_millis(60);
 
@@ -384,6 +393,32 @@ impl ShellRuntime {
         self.view.preview_mut().show_loading();
         self.present_preview_icons();
         self.preview.mounted = None;
+    }
+
+    /// Retries the current passive read once after any successful authorization.
+    pub(in crate::shell::runtime) fn preview_retry_after_grant(&mut self, app: &App) {
+        if !self.state.preview_open() {
+            return;
+        }
+        let Some(path) = self.preview.target.path().map(ToOwned::to_owned) else {
+            return;
+        };
+        let _ = path;
+        if !matches!(self.preview.target, crate::preview::PreviewTarget::File(_)) {
+            return;
+        }
+        if !preview_denied(&self.preview.target, self.preview.content.as_ref().map(|(_, content)| content)) {
+            return;
+        }
+        self.preview.cancel_timers(app);
+        self.preview.generation = self.preview.generation.wrapping_add(1);
+        if let Some(cancel) = self.preview.cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.preview.cancel = Some(Arc::new(AtomicBool::new(false)));
+        self.preview.mounted = None;
+        let generation = self.preview.generation;
+        self.preview_due(app, generation);
     }
 
     /// One read settled.
@@ -729,6 +764,17 @@ mod tests {
         assert!(cached_key_is_current(Some(&entry(Some(0), None)), &key), "a matching size revalidates");
         assert!(!cached_key_is_current(Some(&entry(Some(5), None)), &key), "a different size does not");
         assert!(cached_key_is_current(None, &key), "an entry the listing does not own keeps the cache");
+    }
+
+    #[test]
+    fn only_a_denied_file_preview_retries_after_grant() {
+        let file = PreviewTarget::File(PathBuf::from("/root/a.txt"));
+        let denied = crate::preview::PreviewContent::Unreadable { reason: "Permission denied.".to_owned() };
+        let missing = crate::preview::PreviewContent::Unreadable { reason: "The file is gone.".to_owned() };
+        assert!(super::preview_denied(&file, Some(&denied)));
+        assert!(!super::preview_denied(&file, Some(&missing)));
+        assert!(!super::preview_denied(&PreviewTarget::Folder(PathBuf::from("/root")), Some(&denied)));
+        assert!(!super::preview_denied(&PreviewTarget::None, Some(&denied)));
     }
 
     #[test]

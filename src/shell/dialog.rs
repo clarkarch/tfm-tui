@@ -1,16 +1,25 @@
-//! Confirm, conflict, bulk-rename, and command-editor dialogs.
+//! Confirm, conflict, bulk-rename, command-editor, and password dialogs.
 //!
 //! ## States
 //!
 //! One [`Dialog`] owns a kind, its cursor, and an optional field error. A
 //! confirm starts on Cancel; a conflict starts on Keep Both and Escape answers
-//! Skip. The bulk dialog stays open while its preview is invalid.
+//! Skip. The bulk dialog stays open while its preview is invalid. A password
+//! prompt starts on Authenticate and carries its draft, attempts, and one error
+//! line.
+//!
+//! ## Events
+//!
+//! Dialog text events edit the focused password draft or command field; Escape
+//! closes or answers conflict Skip; activation runs the selected action.
 //!
 //! ## Invariants
 //!
 //! - An invalid command keeps the editor open and names the field.
 //! - Rename is unavailable while a bulk preview is invalid.
 //! - Escape on a conflict answers Skip, not Cancel.
+//! - A password prompt's masked text never shows its draft characters, and a
+//!   failed attempt clears the draft while keeping one stable error line.
 
 #![allow(
     unreachable_pub,
@@ -25,6 +34,8 @@ pub use crate::shell::command_editor::{CommandEditor, EditorField};
 use crate::shell::palette::Palette;
 use crate::shell::picker::{FormatPicker, Picker, PickerOutcome};
 use crate::shell::properties::{Properties, PropsOutcome};
+mod password;
+pub use password::PasswordPrompt;
 
 /// The dialog kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +82,8 @@ pub enum DialogKind {
     ArchiveFormat(FormatPicker),
     /// The command palette.
     Palette(Palette),
+    /// The sudo password prompt.
+    Password(PasswordPrompt),
 }
 
 /// What Escape did.
@@ -144,6 +157,8 @@ pub enum ActionId {
     Delete,
     /// Apply the bulk rename.
     Rename,
+    /// Authenticate the password prompt.
+    Authenticate,
 }
 
 /// One action in a row.
@@ -282,6 +297,12 @@ impl Dialog {
         Self { kind: DialogKind::Palette(palette), selected: 0 }
     }
 
+    /// The password prompt.
+    #[must_use]
+    pub fn password(prompt: PasswordPrompt) -> Self {
+        Self { kind: DialogKind::Password(prompt), selected: 1 }
+    }
+
     /// The palette, when this is it.
     #[must_use]
     pub fn palette(&self) -> Option<&Palette> {
@@ -317,6 +338,7 @@ impl Dialog {
             DialogKind::Picker(_) => "Open With".to_owned(),
             DialogKind::ArchiveFormat(_) => "Compress".to_owned(),
             DialogKind::Palette(_) => "Command palette".to_owned(),
+            DialogKind::Password(prompt) => prompt.title().to_owned(),
             DialogKind::Properties(properties) => match properties.target() {
                 crate::shell::properties::PropsTarget::Single(_) => "Properties".to_owned(),
                 crate::shell::properties::PropsTarget::Multi(paths) => {
@@ -500,6 +522,12 @@ impl Dialog {
                 }
                 items.push(ActionItem::new("Cancel", ActionId::Cancel));
                 vec![ActionRow::plain(items)]
+            }
+            DialogKind::Password(_) => {
+                vec![ActionRow::plain(vec![
+                    ActionItem::new("Cancel", ActionId::Cancel),
+                    ActionItem::new("Authenticate", ActionId::Authenticate),
+                ])]
             }
             DialogKind::Picker(_)
             | DialogKind::Palette(_)
@@ -754,6 +782,36 @@ impl Dialog {
         self.properties_mut().is_some_and(|properties| properties.settle(generation, outcome))
     }
 
+    /// The password prompt, when this is it.
+    #[must_use]
+    pub fn password_prompt(&self) -> Option<&PasswordPrompt> {
+        match &self.kind {
+            DialogKind::Password(prompt) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// The password prompt for mutation.
+    pub fn password_prompt_mut(&mut self) -> Option<&mut PasswordPrompt> {
+        match &mut self.kind {
+            DialogKind::Password(prompt) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the password prompt.
+    #[must_use]
+    pub fn is_password(&self) -> bool {
+        matches!(self.kind, DialogKind::Password(_))
+    }
+
+    /// Updates the prompt's attempt count and error line.
+    pub fn update_password(&mut self, attempts: u32, error: Option<String>) {
+        if let DialogKind::Password(prompt) = &mut self.kind {
+            prompt.update(attempts, error);
+        }
+    }
+
     /// The command editor, when this is the editor.
     #[must_use]
     pub fn editor(&self) -> Option<&CommandEditor> {
@@ -794,7 +852,8 @@ impl Dialog {
             | ActionId::Test
             | ActionId::Save
             | ActionId::Delete
-            | ActionId::Rename => return None,
+            | ActionId::Rename
+            | ActionId::Authenticate => return None,
         })
     }
 
@@ -901,6 +960,24 @@ mod tests {
                 std::ffi::OsString::from("printf %s 'a.png'"),
             ]
         );
+    }
+
+    #[test]
+    fn a_password_dialog_masks_the_draft_and_offers_cancel_and_authenticate() {
+        let mut prompt = crate::shell::dialog::PasswordPrompt::challenge("Copy 2 items", 1, None);
+        prompt.push('s');
+        prompt.push('e');
+        prompt.push('c');
+        let mut dialog = Dialog::password(prompt);
+        assert_eq!(dialog.title(), "Password");
+        assert_eq!(dialog.actions(), vec!["Cancel", "Authenticate"]);
+        assert_eq!(dialog.selected(), 1, "Enter authenticates");
+        assert_eq!(dialog.password_prompt().map(super::PasswordPrompt::masked), Some("•••".to_owned()));
+        dialog.update_password(2, Some("Authentication failed".to_owned()));
+        let prompt = dialog.password_prompt().expect("the prompt stays");
+        assert_eq!(prompt.attempts(), 2);
+        assert_eq!(prompt.error(), Some("Authentication failed"));
+        assert!(prompt.draft().is_empty(), "a failed attempt clears the draft");
     }
 
     #[test]

@@ -23,6 +23,7 @@
 #![allow(unreachable_pub, reason = "the dialog and runtime reach these through the shell tree")]
 
 use crate::fs::props::DirStats;
+use crate::ops::OpFailure;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -185,8 +186,8 @@ pub enum PropsOutcome {
     Bookmark(bool),
     /// A star write settled; `false` reverted it.
     Star(bool),
-    /// A chmod failed with this reason.
-    ChmodFailed(String),
+    /// A chmod failed with a typed cause.
+    ChmodFailed(OpFailure),
 }
 
 /// One properties dialog.

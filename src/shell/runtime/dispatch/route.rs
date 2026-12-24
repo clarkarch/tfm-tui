@@ -298,6 +298,15 @@ impl ShellRuntime {
             RuntimeEvent::TerminalFocus(focused) => super::window::terminal_focus(self, cx.app(), *focused),
             RuntimeEvent::TerminalExited { id, status } => super::terminal::exited(self, cx, *id, *status),
             RuntimeEvent::TerminalPaneFocus => super::terminal::pane_focus(self, cx),
+            RuntimeEvent::CredentialProbe { generation, outcome } => {
+                self.credential_probe(cx.app(), *generation, outcome.clone());
+            }
+            RuntimeEvent::CredentialValidated { generation, outcome } => {
+                self.credential_validated(cx.app(), *generation, outcome);
+            }
+            RuntimeEvent::OpenSettled { generation, path, app_name, result } => {
+                self.open_settled(cx.app(), *generation, path, app_name.as_deref(), result);
+            }
             RuntimeEvent::Op(event) => super::notify::op(self, cx.app(), event),
             RuntimeEvent::OpToastDue { batch, generation } => {
                 super::notify::op_toast_due(self, cx.app(), *batch, *generation);
