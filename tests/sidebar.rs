@@ -759,7 +759,7 @@ fn reset_restores_the_sidebar_keys() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..11 {
+    for _ in 0..13 {
         app.press("down");
     }
     app.press("enter");

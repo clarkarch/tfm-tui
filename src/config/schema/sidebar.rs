@@ -61,7 +61,7 @@ pub(super) const SIDEBAR_WIDTH_SPEC: SettingSpec = SettingSpec {
     help: "Places sidebar width in cells, from 12 to 48.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SECTION_TITLES_SPEC: SettingSpec = SettingSpec {
@@ -75,7 +75,7 @@ pub(super) const SIDEBAR_SECTION_TITLES_SPEC: SettingSpec = SettingSpec {
     help: "Name each sidebar group instead of using dividers.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_TITLE_SPEC: SettingSpec = SettingSpec {
@@ -89,7 +89,7 @@ pub(super) const SIDEBAR_TITLE_SPEC: SettingSpec = SettingSpec {
     help: "Show the tfm wordmark, the Files wordmark, or nothing above the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
@@ -103,7 +103,7 @@ pub(super) const SIDEBAR_FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
     help: "Show the icon for each user folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_TITLE_POSITION_SPEC: SettingSpec = SettingSpec {
@@ -131,7 +131,7 @@ pub(super) const SIDEBAR_SHOW_RECENT_SPEC: SettingSpec = SettingSpec {
     help: "Show the Recent place in the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SHOW_STARRED_SPEC: SettingSpec = SettingSpec {
@@ -145,7 +145,7 @@ pub(super) const SIDEBAR_SHOW_STARRED_SPEC: SettingSpec = SettingSpec {
     help: "Show the Starred place in the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SHOW_TRASH_SPEC: SettingSpec = SettingSpec {
@@ -159,7 +159,7 @@ pub(super) const SIDEBAR_SHOW_TRASH_SPEC: SettingSpec = SettingSpec {
     help: "Show Trash in the sidebar when it exists.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SHOW_USER_DIRS_SPEC: SettingSpec = SettingSpec {
@@ -173,7 +173,7 @@ pub(super) const SIDEBAR_SHOW_USER_DIRS_SPEC: SettingSpec = SettingSpec {
     help: "Show folders like Documents and Downloads.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SHOW_BOOKMARKS_SPEC: SettingSpec = SettingSpec {
@@ -187,7 +187,7 @@ pub(super) const SIDEBAR_SHOW_BOOKMARKS_SPEC: SettingSpec = SettingSpec {
     help: "Show your saved bookmarks.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const SIDEBAR_SHOW_DEVICES_SPEC: SettingSpec = SettingSpec {
@@ -201,7 +201,7 @@ pub(super) const SIDEBAR_SHOW_DEVICES_SPEC: SettingSpec = SettingSpec {
     help: "Show drives in the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, ValidationError> {

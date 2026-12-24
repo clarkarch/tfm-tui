@@ -1183,7 +1183,7 @@ fn the_reset_row_restores_defaults_and_saves() -> TestResult {
     app.press("right");
     assert!(app.render().text().contains("OpenCode"), "the theme changed first");
     app.press("shift+tab");
-    for _ in 0..11 {
+    for _ in 0..13 {
         app.press("down");
     }
     app.press("enter");
@@ -1228,7 +1228,7 @@ fn the_reset_row_is_reachable_by_scrolling_on_a_short_terminal() -> TestResult {
     app.press("escape");
     app.press("down");
     app.press("enter");
-    for _ in 0..11 {
+    for _ in 0..13 {
         app.press("down");
     }
     app.press("enter");
@@ -2325,7 +2325,7 @@ fn startup_with_windowing_off_mounts_everything_and_reset_restores_on() -> TestR
     app.press("enter");
     app.press("tab");
     app.press("shift+tab");
-    for _ in 0..11 {
+    for _ in 0..13 {
         app.press("down");
     }
     app.press("enter");

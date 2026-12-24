@@ -47,7 +47,7 @@ pub(super) const WIDTH_SPEC: SettingSpec = SettingSpec {
     help: "Preview pane width in cells, from 20 to 80.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const ENABLED_SPEC: SettingSpec = SettingSpec {
@@ -75,7 +75,7 @@ pub(super) const WRAP_SPEC: SettingSpec = SettingSpec {
     help: "Wrap preview code and Markdown fences by character or word, or keep one line.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const LINE_NUMBERS_SPEC: SettingSpec = SettingSpec {
@@ -89,7 +89,7 @@ pub(super) const LINE_NUMBERS_SPEC: SettingSpec = SettingSpec {
     help: "Show the line-number gutter beside code.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const MARKDOWN_STYLE_SPEC: SettingSpec = SettingSpec {
@@ -103,7 +103,7 @@ pub(super) const MARKDOWN_STYLE_SPEC: SettingSpec = SettingSpec {
     help: "Show Markdown rendered, or as its source text.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const INFO_SPEC: SettingSpec = SettingSpec {
@@ -117,7 +117,7 @@ pub(super) const INFO_SPEC: SettingSpec = SettingSpec {
     help: "Show the name, the path, both, or no header at all.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const INFO_DETAILS_SPEC: SettingSpec = SettingSpec {
@@ -159,7 +159,7 @@ pub(super) const ENTRY_STYLE_SPEC: SettingSpec = SettingSpec {
     help: "Show a preview's entries as a tree with counts or as a flat list.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 pub(super) const FOLDER_SUMMARY_SPEC: SettingSpec = SettingSpec {
@@ -173,7 +173,7 @@ pub(super) const FOLDER_SUMMARY_SPEC: SettingSpec = SettingSpec {
     help: "Show the counts above a folder tree.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::EntryStyle), allowed: &["tree"] }),
 };
 
 pub(super) const TREE_STYLE_SPEC: SettingSpec = SettingSpec {
@@ -187,7 +187,7 @@ pub(super) const TREE_STYLE_SPEC: SettingSpec = SettingSpec {
     help: "Choose the branch connectors of a folder tree.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::EntryStyle), allowed: &["tree"] }),
 };
 
 pub(super) const TREE_CONNECTOR_COLOR_SPEC: SettingSpec = SettingSpec {
@@ -201,7 +201,7 @@ pub(super) const TREE_CONNECTOR_COLOR_SPEC: SettingSpec = SettingSpec {
     help: "Color a folder tree's branch connectors like their entry. Off keeps them muted.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::EntryStyle), allowed: &["tree"] }),
 };
 
 pub(super) const FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
@@ -215,7 +215,7 @@ pub(super) const FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {
     help: "Show an icon beside each folder preview entry.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Preview(PreviewKey::Enabled), allowed: &["true"] }),
 };
 
 /// Validate one `[preview]` value.

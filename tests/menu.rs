@@ -1717,7 +1717,12 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     let (x, y) = hint.ok_or_else(|| io::Error::other("the scroll hint should be visible"))?;
     let hint = "Scroll with ↑/↓ or the wheel";
     let column = usize::from(cell_column_for_byte(&frame, y, x)?);
-    assert!(column + hint.chars().count() / 2 > 60, "the hint sits at the bottom right:\n{}", frame.text());
+    assert_eq!(
+        column + hint.chars().count(),
+        99,
+        "the hint reaches the right edge of the 80-cell panel:\n{}",
+        frame.text()
+    );
     assert_eq!(frame.row(y).trim(), hint, "the hint owns its row below the list:\n{}", frame.text());
     Ok(())
 }
@@ -1819,9 +1824,10 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let y = hint_row.ok_or_else(|| io::Error::other("hint row"))?;
     let row = frame.row(y);
     let hint = "Scroll with ↑/↓ or the wheel";
-    let column = row.find(hint).ok_or_else(|| io::Error::other("hint column"))?;
-    assert!(column >= 24, "the hint sits inside the panel: {row:?}");
-    assert!(row[column + hint.len()..].trim().is_empty(), "the hint owns the rest of its row: {row:?}");
+    let byte = row.find(hint).ok_or_else(|| io::Error::other("hint column"))?;
+    let column = usize::from(cell_column_for_byte(&frame, y, byte)?);
+    assert_eq!(column + hint.chars().count(), 99, "the hint sits against the right edge of the panel: {row:?}");
+    assert!(row[byte + hint.len()..].trim().is_empty(), "the hint owns the rest of its row: {row:?}");
     let _ = fs::remove_file(&path);
     let _ = fs::remove_dir(&dir);
     Ok(())

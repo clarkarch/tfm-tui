@@ -3,7 +3,10 @@
 //! One table row per file-view setting: the TOML key, its kind, the GUI label,
 //! and the default text the example file renders.
 
-use super::{ConfigKey, FileViewKey, SettingGate, SettingKind, SettingSpec, SettingsCategory, SettingsPresentation};
+use super::{
+    ConfigKey, FileViewKey, PerformanceKey, SettingGate, SettingKind, SettingSpec, SettingsCategory,
+    SettingsPresentation,
+};
 
 pub(super) const FILE_VIEW_VIEW_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::FileView(FileViewKey::View),
@@ -72,7 +75,7 @@ pub(super) const FILE_VIEW_ZOOM_SPEC: SettingSpec = SettingSpec {
     help: "Scale grid tiles from -2 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] }),
 };
 
 pub(super) const FILE_VIEW_WRAP_SPEC: SettingSpec = SettingSpec {
@@ -170,7 +173,7 @@ pub(super) const FILE_VIEW_THUMBNAIL_FIT_SPEC: SettingSpec = SettingSpec {
     help: "Fit shows it all, crop fills the box, stretch distorts.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Performance(PerformanceKey::Thumbnails), allowed: &["true"] }),
 };
 
 pub(super) const FILE_VIEW_LIST_ROW_HEIGHT_SPEC: SettingSpec = SettingSpec {
@@ -254,7 +257,7 @@ pub(super) const FILE_HIDDEN_FOLDER_MUTED_SPEC: SettingSpec = SettingSpec {
     help: "Dim dotfiles and their icons.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::FileView(FileViewKey::ShowHidden), allowed: &["true"] }),
 };
 
 pub(super) const FILE_FOLDER_ICONS_SPEC: SettingSpec = SettingSpec {

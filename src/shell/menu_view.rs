@@ -645,7 +645,7 @@ impl MenuView {
                 .saturating_sub(SETTINGS_FOOTER_GAP),
         );
         self.panel_header_row.width(layout.content_width);
-        self.scroll_hint_row.width(layout.content_width.saturating_sub(CATEGORY_WIDTH + 2));
+        self.scroll_hint_row.width(layout.content_width.saturating_sub(SETTINGS_FOOTER_PADDING_X.saturating_mul(2)));
         self.panel
             .width(layout.width)
             .height(layout.height)

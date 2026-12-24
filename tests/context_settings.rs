@@ -676,10 +676,11 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
             .any(|line| line.contains("Copy") && line.contains("Remove") && !line.contains("Removed")),
         "Copy left the layout"
     );
-    // Tab reaches the category column; two steps down reach Advanced.
+    // Tab reaches the category column; Advanced closes the column.
     app.press("tab");
-    app.press("down");
-    app.press("down");
+    for _ in 0..4 {
+        app.press("down");
+    }
     app.press("enter");
     app.press("end");
     app.press("end");
@@ -687,8 +688,9 @@ fn advanced_reset_removes_right_click_changes() -> TestResult {
     app.advance(Duration::from_millis(200));
     // Back to the category column, then back to Right-click.
     app.press("backtab");
-    app.press("up");
-    app.press("up");
+    for _ in 0..4 {
+        app.press("up");
+    }
     app.press("enter");
     app.advance(Duration::from_millis(200));
     let text = app.render().text();
@@ -708,8 +710,9 @@ fn reset_settings_turns_right_click_back_on() -> TestResult {
     click_row_arrow(&app, "Enable right-click menus", '‹');
     assert!(wait_for_config(&tree, "enabled = false"), "the fixture joins the disabled path");
     app.press("tab");
-    app.press("down");
-    app.press("down");
+    for _ in 0..4 {
+        app.press("down");
+    }
     app.press("enter");
     app.press("down");
     app.press("down");

@@ -15,9 +15,10 @@ use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 
 impl SettingsModel {
+    /// The stable row id for one schema key.
     #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
-    pub(super) fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
-        let id = match spec.key {
+    pub(super) fn row_id_for_key(key: ConfigKey) -> Option<SettingsRowId> {
+        Some(match key {
             ConfigKey::ThemeName => SettingsRowId::ThemeName,
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
@@ -25,9 +26,7 @@ impl SettingsModel {
             ConfigKey::ScrimStyle => SettingsRowId::ScrimStyle,
             ConfigKey::ScrimStrength => SettingsRowId::ScrimStrength,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
-            ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => {
-                return None;
-            }
+            ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::IconMode => SettingsRowId::IconMode,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Enabled => SettingsRowId::SidebarEnabled,
@@ -128,19 +127,7 @@ impl SettingsModel {
                 AdvancedKey::LogConsole => SettingsRowId::LogConsole,
             },
             ConfigKey::Performance(performance_key) => performance::row_id(performance_key),
-            ConfigKey::Animation(animation) => {
-                // The directory bar is the top bar's container, so its keys
-                // alias that spec and get no second Settings row. The terminal
-                // never animates, so its `enabled` field has no row either:
-                // toggling it would only write a value that is forced back off.
-                let hidden = animation.surface() == AnimationSurface::DirectoryBar
-                    || (animation.surface() == AnimationSurface::Terminal
-                        && animation.field() == AnimationField::Enabled);
-                if hidden {
-                    return None;
-                }
-                SettingsRowId::Animation(animation.surface(), animation.field())
-            }
+            ConfigKey::Animation(animation) => SettingsRowId::Animation(animation.surface(), animation.field()),
             ConfigKey::ContextMenu(context_key) => match context_key {
                 ContextMenuKey::Enabled => SettingsRowId::ContextEnabled,
                 ContextMenuKey::ShowIcons => SettingsRowId::ContextShowIcons,
@@ -153,7 +140,21 @@ impl SettingsModel {
                 ContextMenuKey::ReorderMs => SettingsRowId::ContextReorderMs,
             },
             ConfigKey::Fun(fun_key) => SettingsRowId::Fun(fun_key),
-        };
+        })
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one exhaustive row map keeps every key in one place")]
+    pub(super) fn row_for(&self, spec: SettingSpec, context: &SettingsContext) -> Option<SettingsRow> {
+        let id = Self::row_id_for_key(spec.key)?;
+        if matches!(
+            spec.key,
+            ConfigKey::Animation(animation)
+                if animation.surface() == AnimationSurface::DirectoryBar
+                    || (animation.surface() == AnimationSurface::Terminal
+                        && animation.field() == AnimationField::Enabled)
+        ) {
+            return None;
+        }
         let value = self.row_value(id, context);
         // No divider or header row kind exists in the Settings view, so an
         // animation row names its surface in the label instead (TD-182).

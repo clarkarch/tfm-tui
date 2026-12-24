@@ -532,7 +532,7 @@ const TERMINAL_HEIGHT_SPEC: SettingSpec = SettingSpec {
     help: "Drawer height in rows, from 4 to 30.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_INSIDE_FILE_VIEW_SPEC: SettingSpec = SettingSpec {
@@ -546,7 +546,7 @@ const TERMINAL_INSIDE_FILE_VIEW_SPEC: SettingSpec = SettingSpec {
     help: "Place the drawer inside the file area instead of below the workspace.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_SCROLLBACK_SPEC: SettingSpec = SettingSpec {
@@ -560,7 +560,7 @@ const TERMINAL_SCROLLBACK_SPEC: SettingSpec = SettingSpec {
     help: "Scrollback size in MiB, from 1 to 64.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_THEME_SYNC_SPEC: SettingSpec = SettingSpec {
@@ -574,7 +574,7 @@ const TERMINAL_THEME_SYNC_SPEC: SettingSpec = SettingSpec {
     help: "Recolor the shell when the theme changes.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_KEEP_ON_EXIT_SPEC: SettingSpec = SettingSpec {
@@ -588,7 +588,7 @@ const TERMINAL_KEEP_ON_EXIT_SPEC: SettingSpec = SettingSpec {
     help: "Keep the final screen after the shell exits.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_PASTE_ON_DROP_SPEC: SettingSpec = SettingSpec {
@@ -602,7 +602,7 @@ const TERMINAL_PASTE_ON_DROP_SPEC: SettingSpec = SettingSpec {
     help: "Paste dropped paths into the shell.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_OPEN_AT_HOME_SPEC: SettingSpec = SettingSpec {
@@ -616,7 +616,7 @@ const TERMINAL_OPEN_AT_HOME_SPEC: SettingSpec = SettingSpec {
     help: "Start the shell in your home folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::Terminal(TerminalKey::Enabled), allowed: &["true"] }),
 };
 
 const TERMINAL_SHELL_SPEC: SettingSpec = SettingSpec {
@@ -658,7 +658,7 @@ const STATUS_BAR_ALIGN_SPEC: SettingSpec = SettingSpec {
     help: "Place the bar text left, center, or right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_PADDING_SPEC: SettingSpec = SettingSpec {
@@ -672,7 +672,7 @@ const STATUS_BAR_PADDING_SPEC: SettingSpec = SettingSpec {
     help: "Horizontal padding in cells, from 0 to 4.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SURFACE_SPEC: SettingSpec = SettingSpec {
@@ -686,7 +686,7 @@ const STATUS_BAR_SURFACE_SPEC: SettingSpec = SettingSpec {
     help: "Follow the file surface, use the raised surface, or stay transparent.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_COUNT_SPEC: SettingSpec = SettingSpec {
@@ -700,7 +700,7 @@ const STATUS_BAR_COUNT_SPEC: SettingSpec = SettingSpec {
     help: "Show no count, the selected count, or the selected count with the visible total.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SHOW_SIZE_SPEC: SettingSpec = SettingSpec {
@@ -714,7 +714,7 @@ const STATUS_BAR_SHOW_SIZE_SPEC: SettingSpec = SettingSpec {
     help: "Show the total size of the selection.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SIZE_FORMAT_SPEC: SettingSpec = SettingSpec {
@@ -742,7 +742,7 @@ const STATUS_BAR_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
     help: "Count hidden items in the open folder.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SHOW_BREAKDOWN_SPEC: SettingSpec = SettingSpec {
@@ -770,7 +770,7 @@ const STATUS_BAR_SHOW_SORT_SPEC: SettingSpec = SettingSpec {
     help: "Show the live sort mode and direction.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SHOW_VIEW_SPEC: SettingSpec = SettingSpec {
@@ -784,7 +784,7 @@ const STATUS_BAR_SHOW_VIEW_SPEC: SettingSpec = SettingSpec {
     help: "Show the live grid or list view.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_CLICK_SPEC: SettingSpec = SettingSpec {
@@ -798,7 +798,7 @@ const STATUS_BAR_CLICK_SPEC: SettingSpec = SettingSpec {
     help: "Run nothing, invert the selection, or clear it when the bar is clicked.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_POSITION_SPEC: SettingSpec = SettingSpec {
@@ -812,7 +812,7 @@ const STATUS_BAR_POSITION_SPEC: SettingSpec = SettingSpec {
     help: "Place the bar at the bottom or above the path bar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_TRANSIENT_SPEC: SettingSpec = SettingSpec {
@@ -826,7 +826,7 @@ const STATUS_BAR_TRANSIENT_SPEC: SettingSpec = SettingSpec {
     help: "Briefly replace the summary with a navigation message.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
 };
 
 const STATUS_BAR_TRANSIENT_MS_SPEC: SettingSpec = SettingSpec {
@@ -1053,7 +1053,7 @@ const CONTEXT_SHOW_ICONS_SPEC: SettingSpec = SettingSpec {
     help: "Show an icon on every command row.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_SHOW_SHORTCUTS_SPEC: SettingSpec = SettingSpec {
@@ -1067,7 +1067,7 @@ const CONTEXT_SHOW_SHORTCUTS_SPEC: SettingSpec = SettingSpec {
     help: "Show each command's shortcut on the right.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_LABEL_COUNTS_SPEC: SettingSpec = SettingSpec {
@@ -1081,7 +1081,7 @@ const CONTEXT_LABEL_COUNTS_SPEC: SettingSpec = SettingSpec {
     help: "Add the item amount to Copy, Trash, Paste, and other labels.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_SHOW_HEADER_SPEC: SettingSpec = SettingSpec {
@@ -1095,7 +1095,7 @@ const CONTEXT_SHOW_HEADER_SPEC: SettingSpec = SettingSpec {
     help: "Name the clicked target above the rows.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_SHOW_CUSTOMIZE_SPEC: SettingSpec = SettingSpec {
@@ -1109,7 +1109,7 @@ const CONTEXT_SHOW_CUSTOMIZE_SPEC: SettingSpec = SettingSpec {
     help: "Put the editor shortcut at the bottom of every menu.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_TYPE_AHEAD_SPEC: SettingSpec = SettingSpec {
@@ -1123,7 +1123,7 @@ const CONTEXT_TYPE_AHEAD_SPEC: SettingSpec = SettingSpec {
     help: "Filter rows by typed label text.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_ANIMATE_REORDER_SPEC: SettingSpec = SettingSpec {
@@ -1137,7 +1137,7 @@ const CONTEXT_ANIMATE_REORDER_SPEC: SettingSpec = SettingSpec {
     help: "Slide rows when the layout editor reorders them.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: None,
+    gate: Some(SettingGate { key: ConfigKey::ContextMenu(ContextMenuKey::Enabled), allowed: &["true"] }),
 };
 
 const CONTEXT_REORDER_MS_SPEC: SettingSpec = SettingSpec {
@@ -1876,6 +1876,7 @@ mod tests {
         ConfigKey, FileViewKey, SettingGate, SettingKind, SettingsCategory, SettingsPresentation, SidebarKey, key,
         specs, validate, visible_specs,
     };
+    use crate::config::animation::{AnimationField, AnimationSurface};
     use crate::config::ui::UiStyle;
     use crate::icons::{IconMode, IconStyle};
     use crate::theme::{ThemeMode, ThemeName};
@@ -2126,6 +2127,18 @@ mod tests {
         );
         assert_eq!(gate(ConfigKey::FileView(FileViewKey::FolderIcons)), None);
         assert_eq!(
+            gate(ConfigKey::FileView(FileViewKey::Zoom)),
+            Some(SettingGate { key: ConfigKey::FileView(FileViewKey::View), allowed: &["grid"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::FileView(FileViewKey::ThumbnailFit)),
+            Some(SettingGate { key: ConfigKey::Performance(super::PerformanceKey::Thumbnails), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::FileView(FileViewKey::HiddenMuted)),
+            Some(SettingGate { key: ConfigKey::FileView(FileViewKey::ShowHidden), allowed: &["true"] })
+        );
+        assert_eq!(
             gate(ConfigKey::ScrimStrength),
             Some(SettingGate { key: ConfigKey::ScrimStyle, allowed: &["fill", "dim"] })
         );
@@ -2133,7 +2146,29 @@ mod tests {
             gate(ConfigKey::Sidebar(SidebarKey::TitlePosition)),
             Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::SectionTitles), allowed: &["true"] })
         );
-        assert_eq!(gate(ConfigKey::Sidebar(SidebarKey::FolderIcons)), None);
+        assert_eq!(
+            gate(ConfigKey::Sidebar(SidebarKey::FolderIcons)),
+            Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] })
+        );
+        assert_eq!(gate(ConfigKey::Preview(super::PreviewKey::Enabled)), None);
+        assert_eq!(
+            gate(ConfigKey::Preview(super::PreviewKey::Width)),
+            Some(SettingGate { key: ConfigKey::Preview(super::PreviewKey::Enabled), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::Preview(super::PreviewKey::FolderSummary)),
+            Some(SettingGate { key: ConfigKey::Preview(super::PreviewKey::EntryStyle), allowed: &["tree"] })
+        );
+        assert_eq!(gate(ConfigKey::Terminal(super::TerminalKey::Enabled)), None);
+        assert_eq!(
+            gate(ConfigKey::Terminal(super::TerminalKey::Height)),
+            Some(SettingGate { key: ConfigKey::Terminal(super::TerminalKey::Enabled), allowed: &["true"] })
+        );
+        assert_eq!(gate(ConfigKey::StatusBar(super::StatusBarKey::Enabled)), None);
+        assert_eq!(
+            gate(ConfigKey::StatusBar(super::StatusBarKey::Align)),
+            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Enabled), allowed: &["true"] })
+        );
         assert_eq!(
             gate(ConfigKey::StatusBar(super::StatusBarKey::SizeFormat)),
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), allowed: &["true"] })
@@ -2163,12 +2198,20 @@ mod tests {
         assert_eq!(gate(ConfigKey::Notification(super::NotificationKey::ShowIcons)), None);
         assert_eq!(gate(ConfigKey::KeymapPreset), None);
         assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::Enabled)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowShortcuts)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::LabelCounts)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowHeader)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::ShowCustomizeRow)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::TypeAhead)), None);
-        assert_eq!(gate(ConfigKey::ContextMenu(super::ContextMenuKey::AnimateReorder)), None);
+        for key in [
+            super::ContextMenuKey::ShowShortcuts,
+            super::ContextMenuKey::LabelCounts,
+            super::ContextMenuKey::ShowHeader,
+            super::ContextMenuKey::ShowCustomizeRow,
+            super::ContextMenuKey::TypeAhead,
+            super::ContextMenuKey::AnimateReorder,
+        ] {
+            assert_eq!(
+                gate(ConfigKey::ContextMenu(key)),
+                Some(SettingGate { key: ConfigKey::ContextMenu(super::ContextMenuKey::Enabled), allowed: &["true"] }),
+                "{key:?}"
+            );
+        }
         assert_eq!(
             gate(ConfigKey::ContextMenu(super::ContextMenuKey::ReorderMs)),
             Some(SettingGate {
@@ -2195,6 +2238,17 @@ mod tests {
         assert_eq!(
             gate(ConfigKey::Advanced(super::AdvancedKey::DebugOverlayCorner)),
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), allowed: &["true"] })
+        );
+        let animation = |surface, field| ConfigKey::Animation(super::AnimationKey::new(surface, field));
+        assert_eq!(gate(animation(AnimationSurface::Files, AnimationField::Enabled)), None);
+        assert_eq!(
+            gate(animation(AnimationSurface::Files, AnimationField::Fade)),
+            Some(SettingGate { key: animation(AnimationSurface::Files, AnimationField::Enabled), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(animation(AnimationSurface::Terminal, AnimationField::Fade)),
+            None,
+            "terminal rows stay visible with their ignored-setting help"
         );
     }
 

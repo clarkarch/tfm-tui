@@ -4,7 +4,8 @@
 //! step a choice index, and find the query ranges a row should tint. They live
 //! apart from the row table so `settings.rs` stays inside its size budget.
 
-use super::{SettingDirection, SettingsAdjustment, SettingsModel, SettingsRow};
+use super::{SettingDirection, SettingsAdjustment, SettingsModel, SettingsRow, SettingsRowId};
+use crate::config::schema::SettingsCategory;
 use crate::config::writer::ConfigChange;
 use crate::theme::{ThemeMode, ThemeName, builtin_themes};
 use std::ops::Range;
@@ -81,29 +82,73 @@ pub(super) fn mode_label(mode: ThemeMode) -> String {
     }
 }
 
-/// Put every On/Off row before numeric and choice rows inside the categories
-/// where toggles read best first.
+/// The visible categories in presentation order.
 ///
-/// The schema order still drives `config.example.toml`, so this reorders the
-/// collected rows only. Each category arrives as one contiguous run; the sort
-/// is stable inside the two groups, so every other row keeps its schema order.
-pub(super) fn toggles_first(rows: &[SettingsRow]) -> Vec<SettingsRow> {
+/// Advanced closes the column as the maintenance drawer, after Fun and
+/// Animations, so everyday controls come first.
+pub(super) fn categories() -> Vec<SettingsCategory> {
+    let mut categories = Vec::new();
+    for spec in crate::config::schema::visible_specs() {
+        if !categories.contains(&spec.category) {
+            categories.push(spec.category);
+        }
+    }
+    categories.retain(|category| *category != SettingsCategory::Advanced);
+    categories.push(SettingsCategory::Advanced);
+    categories
+}
+
+/// One collected row plus the row its gate depends on, when that parent is
+/// also a schema row.
+pub(super) struct GatedRow {
+    pub(super) row: SettingsRow,
+    pub(super) parent: Option<SettingsRowId>,
+}
+
+/// Put rows in category presentation order and keep every gated child below
+/// its parent.
+///
+/// Toggles lead the categories where that reads best, but a child never jumps
+/// ahead of the row that gates it. Rows whose parent was filtered out stay in
+/// their original relative order.
+pub(super) fn order_rows(entries: Vec<GatedRow>, order: &[SettingsCategory]) -> Vec<SettingsRow> {
+    let mut buckets: Vec<Vec<GatedRow>> = order.iter().map(|_| Vec::new()).collect();
+    for entry in entries {
+        if let Some(index) = order.iter().position(|category| *category == entry.row.category)
+            && let Some(bucket) = buckets.get_mut(index)
+        {
+            bucket.push(entry);
+        }
+    }
+    let mut ordered = Vec::new();
+    for (category, bucket) in order.iter().zip(buckets) {
+        ordered.extend(order_category(bucket, *category));
+    }
+    ordered
+}
+
+fn order_category(mut remaining: Vec<GatedRow>, category: SettingsCategory) -> Vec<SettingsRow> {
     use crate::config::schema::SettingsCategory;
 
     const TOGGLES_FIRST: [SettingsCategory; 4] =
         [SettingsCategory::Sidebar, SettingsCategory::Preview, SettingsCategory::Terminal, SettingsCategory::StatusBar];
-    let mut ordered = Vec::with_capacity(rows.len());
-    let mut rest = rows;
-    while let Some((first, tail)) = rest.split_first() {
-        let run = tail.iter().take_while(|row| row.category == first.category).count() + 1;
-        let (group, remaining) = rest.split_at(run);
-        if TOGGLES_FIRST.contains(&first.category) {
-            ordered.extend(group.iter().filter(|row| row.toggle).cloned());
-            ordered.extend(group.iter().filter(|row| !row.toggle).cloned());
+    let toggles_first = TOGGLES_FIRST.contains(&category);
+    let mut ordered = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let ready = |entry: &GatedRow, remaining: &[GatedRow]| {
+            entry.parent.is_none_or(|parent| remaining.iter().all(|other| other.row.id != parent))
+        };
+        let index = if toggles_first {
+            remaining
+                .iter()
+                .position(|entry| entry.row.toggle && ready(entry, &remaining))
+                .or_else(|| remaining.iter().position(|entry| ready(entry, &remaining)))
         } else {
-            ordered.extend_from_slice(group);
+            remaining.iter().position(|entry| ready(entry, &remaining))
         }
-        rest = remaining;
+        .unwrap_or(0);
+        let entry = remaining.remove(index);
+        ordered.push(entry.row);
     }
     ordered
 }
@@ -167,7 +212,7 @@ mod tests {
 
     #[test]
     fn toggles_lead_only_the_named_categories_and_keep_their_order() {
-        use super::toggles_first;
+        use super::{GatedRow, order_rows};
         use crate::config::schema::SettingsCategory;
         use crate::config::settings::{SettingsRow, SettingsRowId};
 
@@ -180,27 +225,58 @@ mod tests {
             value: String::new(),
             toggle,
         };
-        let rows = vec![
-            row(SettingsRowId::ShowRecent, SettingsCategory::Sidebar, true),
-            row(SettingsRowId::SidebarWidth, SettingsCategory::Sidebar, false),
-            row(SettingsRowId::ShowStarred, SettingsCategory::Sidebar, true),
-            row(SettingsRowId::ThemeName, SettingsCategory::Appearance, false),
-            row(SettingsRowId::PreviewWidth, SettingsCategory::Preview, false),
-            row(SettingsRowId::PreviewEnabled, SettingsCategory::Preview, true),
+        let entries = vec![
+            GatedRow { row: row(SettingsRowId::ShowRecent, SettingsCategory::Sidebar, true), parent: None },
+            GatedRow { row: row(SettingsRowId::SidebarWidth, SettingsCategory::Sidebar, false), parent: None },
+            GatedRow { row: row(SettingsRowId::ShowStarred, SettingsCategory::Sidebar, true), parent: None },
+            GatedRow { row: row(SettingsRowId::ThemeName, SettingsCategory::Appearance, false), parent: None },
+            GatedRow { row: row(SettingsRowId::PreviewWidth, SettingsCategory::Preview, false), parent: None },
+            GatedRow { row: row(SettingsRowId::PreviewEnabled, SettingsCategory::Preview, true), parent: None },
         ];
+        let order = [SettingsCategory::Appearance, SettingsCategory::Sidebar, SettingsCategory::Preview];
 
-        let ids: Vec<SettingsRowId> = toggles_first(&rows).iter().map(|row| row.id).collect();
+        let ids: Vec<SettingsRowId> = order_rows(entries, &order).iter().map(|row| row.id).collect();
 
         assert_eq!(
             ids,
             vec![
+                SettingsRowId::ThemeName,
                 SettingsRowId::ShowRecent,
                 SettingsRowId::ShowStarred,
                 SettingsRowId::SidebarWidth,
-                SettingsRowId::ThemeName,
                 SettingsRowId::PreviewEnabled,
                 SettingsRowId::PreviewWidth,
             ]
         );
+    }
+
+    #[test]
+    fn a_gated_child_stays_below_its_parent_even_when_toggles_lead() {
+        use super::{GatedRow, order_rows};
+        use crate::config::schema::SettingsCategory;
+        use crate::config::settings::{SettingsRow, SettingsRowId};
+
+        let row = |id, toggle| SettingsRow {
+            id,
+            category: SettingsCategory::StatusBar,
+            label: String::new(),
+            help: "",
+            tradeoff: None,
+            value: String::new(),
+            toggle,
+        };
+        let entries = vec![
+            GatedRow { row: row(SettingsRowId::StatusEnabled, true), parent: None },
+            GatedRow { row: row(SettingsRowId::StatusShowBreakdown, true), parent: Some(SettingsRowId::StatusCount) },
+            GatedRow { row: row(SettingsRowId::StatusCount, false), parent: Some(SettingsRowId::StatusEnabled) },
+        ];
+
+        let ids: Vec<SettingsRowId> =
+            order_rows(entries, &[SettingsCategory::StatusBar]).iter().map(|row| row.id).collect();
+
+        let parent = ids.iter().position(|id| *id == SettingsRowId::StatusCount).expect("the count row");
+        let child = ids.iter().position(|id| *id == SettingsRowId::StatusShowBreakdown).expect("the breakdown row");
+        assert!(parent < child, "the gate parent leads its child: {ids:?}");
+        assert_eq!(ids[0], SettingsRowId::StatusEnabled, "the master toggle still leads");
     }
 }

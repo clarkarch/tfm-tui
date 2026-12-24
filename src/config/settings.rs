@@ -355,16 +355,7 @@ impl SettingsModel {
     /// The visible categories in presentation order.
     #[must_use]
     pub(crate) fn categories() -> Vec<SettingsCategory> {
-        let mut categories = Vec::new();
-        for spec in visible_specs() {
-            if !categories.contains(&spec.category) {
-                categories.push(spec.category);
-            }
-        }
-        if !categories.contains(&SettingsCategory::Advanced) {
-            categories.push(SettingsCategory::Advanced);
-        }
-        categories
+        labels::categories()
     }
 
     /// The visible rows that match a search query and category filter.
@@ -380,13 +371,15 @@ impl SettingsModel {
         category: Option<SettingsCategory>,
     ) -> Vec<SettingsRow> {
         let query = query.trim();
-        let mut rows: Vec<SettingsRow> = visible_specs()
+        let mut entries: Vec<labels::GatedRow> = visible_specs()
             .filter(|spec| category.is_none_or(|wanted| spec.category == wanted))
             .filter(|spec| gate::open(spec, context))
-            .filter_map(|spec| self.row_for(spec, context))
-            .filter(|row| row_matches(row, query))
+            .filter_map(|spec| {
+                let row = self.row_for(spec, context)?;
+                let parent = spec.gate.and_then(|gate| SettingsModel::row_id_for_key(gate.key));
+                row_matches(&row, query).then_some(labels::GatedRow { row, parent })
+            })
             .collect();
-        rows = labels::toggles_first(&rows);
         if category.is_none_or(|wanted| wanted == SettingsCategory::Keys) {
             let table = context.keys().binding_table();
             for action in Action::all() {
@@ -402,14 +395,14 @@ impl SettingsModel {
                     toggle: false,
                 };
                 if row_matches(&row, query) {
-                    rows.push(row);
+                    entries.push(labels::GatedRow { row, parent: None });
                 }
             }
         }
         if category.is_none_or(|wanted| wanted == SettingsCategory::Advanced) {
-            rows.extend(actions::rows(query));
+            entries.extend(actions::rows(query).into_iter().map(|row| labels::GatedRow { row, parent: None }));
         }
-        rows
+        labels::order_rows(entries, &SettingsModel::categories())
     }
 
     /// Produce the next validated settings and the exact config change.
@@ -900,7 +893,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 266);
+        assert_eq!(rows.len(), 190);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(
@@ -922,30 +915,26 @@ mod tests {
             ]
         );
 
-        // The spec rows keep their schema category order, one run per category,
-        // until the appended binding rows start.
-        let spec_rows: Vec<_> = rows.iter().take_while(|row| !matches!(row.id, SettingsRowId::Binding(_))).collect();
+        // Rows follow one run per category in the panel's presentation order.
         let mut categories: Vec<SettingsCategory> = Vec::new();
-        for row in &spec_rows {
+        for row in &rows {
             if categories.last() != Some(&row.category) {
                 assert!(!categories.contains(&row.category), "{:?} runs twice", row.category);
                 categories.push(row.category);
             }
         }
         assert_eq!(categories, SettingsModel::categories());
+        assert_eq!(categories.last(), Some(&SettingsCategory::Advanced), "Advanced closes the category column");
 
-        // On/Off rows lead inside the categories where that reads best.
-        for category in [
-            SettingsCategory::Sidebar,
-            SettingsCategory::Preview,
-            SettingsCategory::Terminal,
-            SettingsCategory::StatusBar,
+        // Each master toggle leads its category, above its gated children.
+        for (category, master) in [
+            (SettingsCategory::Sidebar, SettingsRowId::SidebarEnabled),
+            (SettingsCategory::Preview, SettingsRowId::PreviewEnabled),
+            (SettingsCategory::Terminal, SettingsRowId::Terminal(TerminalKey::Enabled)),
+            (SettingsCategory::StatusBar, SettingsRowId::StatusEnabled),
         ] {
-            let run: Vec<_> = spec_rows.iter().filter(|row| row.category == category).collect();
-            let first_value = run.iter().position(|row| !row.toggle);
-            if let Some(first) = first_value {
-                assert!(run[first..].iter().all(|row| !row.toggle), "{category:?} puts toggles first");
-            }
+            let run: Vec<_> = rows.iter().filter(|row| row.category == category).collect();
+            assert_eq!(run.first().map(|row| row.id), Some(master), "{category:?}");
         }
 
         assert!(rows.iter().all(|row| row.label != "bg"));
@@ -957,6 +946,111 @@ mod tests {
         let keys = model().rows("", &context(UiStyle::Solid), Some(SettingsCategory::Keys));
         assert_eq!(keys.len(), 74);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
+    }
+
+    #[test]
+    fn master_toggles_hide_their_dependent_rows() {
+        use crate::config::schema::SettingsCategory;
+        use crate::config::{
+            AnimationSettings, ContextMenuSettings, SidebarSettings, StatusBarSettings, TerminalSettings,
+        };
+
+        let model = model();
+        let sidebar_off = SettingsContext::new(SettingsInputs {
+            sidebar: SidebarSettings::new(
+                24,
+                crate::config::SidebarTitle::Tfm,
+                true,
+                crate::config::TitlePosition::Left,
+                crate::places::SectionVisibility::default(),
+                true,
+                false,
+            ),
+            ..inputs()
+        });
+        let rows = model.rows("", &sidebar_off, Some(SettingsCategory::Sidebar));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![SettingsRowId::SidebarEnabled]);
+
+        let preview_off = context(UiStyle::Solid);
+        let rows = model.rows("", &preview_off, Some(SettingsCategory::Preview));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![SettingsRowId::PreviewEnabled]);
+        let preview_on = SettingsContext::new(SettingsInputs {
+            preview_enabled: true,
+            preview_info: crate::config::preview::InfoMode::Name,
+            preview_entry_style: crate::config::preview::EntryStyle::List,
+            ..inputs()
+        });
+        let rows = model.rows("", &preview_on, Some(SettingsCategory::Preview));
+        let has = |id| rows.iter().any(|row| row.id == id);
+        assert!(has(SettingsRowId::PreviewWidth));
+        assert!(has(SettingsRowId::PreviewInfoDetails));
+        assert!(!has(SettingsRowId::PreviewTreeStyle), "list entries hide the tree options");
+        assert!(!has(SettingsRowId::PreviewFolderSummary), "list entries hide the tree summary");
+        assert!(has(SettingsRowId::PreviewFolderIcons));
+
+        let terminal_off = SettingsContext::new(SettingsInputs {
+            terminal: TerminalSettings::new(12, 10, true, false, true, false, String::new(), true, false),
+            ..inputs()
+        });
+        let rows = model.rows("", &terminal_off, Some(SettingsCategory::Terminal));
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![SettingsRowId::Terminal(TerminalKey::Enabled)]
+        );
+
+        let status_off = SettingsContext::new(SettingsInputs {
+            status_bar: StatusBarSettings::default().apply(&ConfigChange::StatusBarEnabled(false)),
+            ..inputs()
+        });
+        let rows = model.rows("", &status_off, Some(SettingsCategory::StatusBar));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![SettingsRowId::StatusEnabled]);
+
+        let mut context_menu = ContextMenuSettings::default();
+        context_menu.set_enabled(false);
+        let context_off = SettingsContext::new(SettingsInputs { context_menu, ..inputs() });
+        let rows = model.rows("", &context_off, Some(SettingsCategory::ContextMenu));
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![SettingsRowId::ContextEnabled]);
+
+        let rows = model.rows("", &context(UiStyle::Solid), Some(SettingsCategory::Animations));
+        assert!(!rows.iter().any(|row| {
+            matches!(
+                row.id,
+                SettingsRowId::Animation(crate::config::AnimationSurface::Files, crate::config::AnimationField::Fade)
+            )
+        }));
+        let mut animations = AnimationSettings::default();
+        animations.set(crate::config::AnimationSurface::Files, crate::config::AnimationValue::Enabled(true));
+        let animation_on = SettingsContext::new(SettingsInputs { animations, ..inputs() });
+        let rows = model.rows("", &animation_on, Some(SettingsCategory::Animations));
+        let enabled = rows
+            .iter()
+            .position(|row| {
+                row.id
+                    == SettingsRowId::Animation(
+                        crate::config::AnimationSurface::Files,
+                        crate::config::AnimationField::Enabled,
+                    )
+            })
+            .expect("the enabled row shows");
+        let fade = rows
+            .iter()
+            .position(|row| {
+                row.id
+                    == SettingsRowId::Animation(
+                        crate::config::AnimationSurface::Files,
+                        crate::config::AnimationField::Fade,
+                    )
+            })
+            .expect("the detail row shows");
+        assert!(enabled < fade, "the enabled row leads its details");
+
+        let no_hidden = context(UiStyle::Solid);
+        let rows = model.rows("", &no_hidden, Some(SettingsCategory::FileView));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::HiddenMuted));
+        let mut shown = context(UiStyle::Solid);
+        shown.preferences.show_hidden = true;
+        let rows = model.rows("", &shown, Some(SettingsCategory::FileView));
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::HiddenMuted));
     }
 
     #[test]
@@ -1003,7 +1097,9 @@ mod tests {
         use crate::config::animation::{AnimationField, AnimationKey, AnimationSurface, AnimationValue};
 
         let model = model();
-        let context = context(UiStyle::Solid);
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::Files, AnimationValue::Enabled(true));
+        let context = SettingsContext::new(SettingsInputs { animations, ..inputs() });
         let id = SettingsRowId::Animation(AnimationSurface::Files, AnimationField::Fade);
         let rows = model.rows("", &context, Some(crate::config::schema::SettingsCategory::Animations));
         let row = rows.iter().find(|row| row.id == id).expect("the animation row shows");
@@ -1076,7 +1172,21 @@ mod tests {
         assert_eq!(value(SettingsRowId::ShowHidden), "On");
         assert_eq!(value(SettingsRowId::Sort), "Modified");
         assert_eq!(value(SettingsRowId::SortDirection), "Descending");
-        assert_eq!(value(SettingsRowId::Zoom), "3");
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::Zoom), "list view hides the grid zoom row");
+
+        let grid = SettingsContext::new(SettingsInputs {
+            preferences: Preferences {
+                show_hidden: false,
+                sort: SortMode::Name,
+                direction: SortDirection::Ascending,
+                zoom: 3,
+                view: ViewMode::Grid,
+            },
+            ..inputs()
+        });
+        let rows = model.rows("", &grid, Some(super::SettingsCategory::FileView));
+        let zoom = rows.iter().find(|row| row.id == SettingsRowId::Zoom).expect("the grid zoom shows");
+        assert_eq!(zoom.value, "3");
     }
 
     #[test]
@@ -1674,7 +1784,8 @@ mod tests {
     #[test]
     fn the_search_rows_toggle_their_flags() {
         let model = model();
-        let context = context(UiStyle::Solid);
+        let mut context = context(UiStyle::Solid);
+        context.preferences.show_hidden = true;
         let rows = model.rows("", &context, Some(super::SettingsCategory::FileView));
         let type_row = rows.iter().find(|row| row.id == SettingsRowId::TypeToSearch).expect("the type row shows");
         assert_eq!(type_row.value, "On");
@@ -1899,7 +2010,7 @@ mod tests {
     #[test]
     fn preview_tree_rows_toggle_and_cycle() {
         let model = model();
-        let base = context(UiStyle::Solid);
+        let base = SettingsContext::new(SettingsInputs { preview_enabled: true, ..inputs() });
 
         let adjustment = model
             .adjust(SettingsRowId::PreviewFolderSummary, SettingDirection::Next, &base)

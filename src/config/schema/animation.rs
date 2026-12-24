@@ -8,7 +8,8 @@
 //! has no divider or header row kind.
 
 use super::{
-    ConfigKey, SettingKind, SettingSpec, SettingValue, SettingsCategory, SettingsPresentation, ValidationError,
+    ConfigKey, SettingGate, SettingKind, SettingSpec, SettingValue, SettingsCategory, SettingsPresentation,
+    ValidationError,
 };
 pub use crate::config::animation::AnimationKey;
 use crate::config::animation::{
@@ -40,8 +41,22 @@ pub(super) fn specs() -> impl Iterator<Item = SettingSpec> + Clone {
             } else {
                 SettingsPresentation::Choice
             },
-            gate: None,
+            gate: animation_gate(surface, field),
         })
+    })
+}
+
+/// The gate that keeps a surface's detail rows below its master switch.
+///
+/// The terminal never animates, so its detail rows stay visible with their
+/// ignored-setting help instead of hiding forever behind a forced-off switch.
+fn animation_gate(surface: AnimationSurface, field: AnimationField) -> Option<SettingGate> {
+    if surface == AnimationSurface::Terminal || field == AnimationField::Enabled {
+        return None;
+    }
+    Some(SettingGate {
+        key: ConfigKey::Animation(AnimationKey::new(surface, AnimationField::Enabled)),
+        allowed: &["true"],
     })
 }
 
