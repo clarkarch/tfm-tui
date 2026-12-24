@@ -86,6 +86,7 @@ mod geometry;
 mod graphics;
 mod jobs;
 mod metrics;
+mod post;
 mod present;
 mod request;
 
@@ -94,6 +95,7 @@ pub use geometry::{CellPixelSize, IconSlotSize, NOMINAL_CELL_HEIGHT, NOMINAL_CEL
 pub use graphics::{
     GlyphFallbackReason, GraphicsSupport, IconPresentation, ProtocolSettlement, graphics_support_for_session,
 };
+pub use post::PostTint;
 pub use request::{IconRenderRequest, IconSemanticRequest};
 
 use self::backend::{RuntimeBackend, load_runtime_backend};
@@ -154,6 +156,7 @@ pub struct IconRuntime {
     graphics: GraphicsSupport,
     transparent_bg: TransparentBg,
     scrim_shade: Option<ScrimShade>,
+    post_tint: Option<PostTint>,
     settlement: ProtocolSettlement,
     workers: Option<RasterWorkers>,
     disk: Option<WorkPool<DiskJob>>,
@@ -174,6 +177,7 @@ impl fmt::Debug for IconRuntime {
             .field("graphics", &self.graphics)
             .field("transparent_bg", &self.transparent_bg)
             .field("scrim_shade", &self.scrim_shade)
+            .field("post_tint", &self.post_tint)
             .field("settlement", &self.settlement)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
@@ -205,6 +209,7 @@ impl IconRuntime {
             graphics: GraphicsSupport::default(),
             transparent_bg: TransparentBg::Off,
             scrim_shade: None,
+            post_tint: None,
             settlement: ProtocolSettlement::Pending,
             workers: None,
             disk: None,
@@ -670,6 +675,29 @@ impl IconRuntime {
         true
     }
 
+    /// The post-processing color transform, or `None` when no effect is active.
+    ///
+    /// A change advances the generation but keeps settled pixels: the
+    /// transformed tint and background are part of the final key, so switching
+    /// back to an earlier effect reuses its cached variant.
+    pub(crate) fn set_post_tint(&mut self, tint: Option<PostTint>) -> bool {
+        if self.post_tint == tint {
+            return false;
+        }
+        self.post_tint = tint;
+        self.cancel_pending();
+        if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.scrim_changed();
+        }
+        true
+    }
+
+    /// The active post-processing icon tint.
+    #[must_use]
+    pub(super) const fn post_tint(&self) -> Option<PostTint> {
+        self.post_tint
+    }
+
     /// The runtime diagnostics.
     #[must_use]
     pub fn diagnostics(&self) -> IconRuntimeDiagnostics {
@@ -712,8 +740,8 @@ impl Default for IconRuntime {
 mod tests {
     use super::{
         CellPixelSize, GlyphFallbackReason, GraphicsSupport, IconPresentation, IconRenderRequest, IconRuntime,
-        IconSemanticRequest, IconSlotSize, ProtocolSettlement, RuntimeBackend, RuntimeUnavailable, TerminalMetrics,
-        graphics_support_for_session,
+        IconSemanticRequest, IconSlotSize, PostTint, ProtocolSettlement, RuntimeBackend, RuntimeUnavailable,
+        TerminalMetrics, graphics_support_for_session,
     };
     use crate::cache::CacheMode;
     use crate::config::{ScrimSettings, ScrimStyle, TransparentBg};
@@ -727,6 +755,7 @@ mod tests {
     use crate::work::cpu::CpuPool;
     use crate::work::gate::Gate;
     use opentui::native::{CapabilityFlags, ImageProtocol};
+    use opentui::post::ColorMatrix;
     use opentui::prelude::Color as OpenColor;
     use opentui::testing::TestApp;
     use opentui::widget::Container;
@@ -988,6 +1017,136 @@ mod tests {
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
             IconTransparency::Flatten,
             "the half-block fallback samples RGB only, so it keeps the flatten backdrop"
+        );
+    }
+
+    #[test]
+    fn post_processing_keeps_alpha_for_every_layer_on_alpha_terminals() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        runtime.set_post_tint(Some(PostTint::new(ColorMatrix::SEPIA, None)));
+
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
+            IconTransparency::Alpha,
+            "resting icons keep alpha while an effect is active"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, true),
+            IconTransparency::Alpha,
+            "floating icons also keep alpha so their panel background is filtered"
+        );
+        assert_eq!(
+            runtime.effective_transparency(IconTransparency::Flatten, IconMode::Blocks, false),
+            IconTransparency::Flatten,
+            "the half-block protocol still flattens"
+        );
+
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let mut fallback = policy_runtime(blocks, TransparentBg::Off);
+        fallback.set_post_tint(Some(PostTint::new(ColorMatrix::SEPIA, None)));
+        assert_eq!(
+            fallback.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
+            IconTransparency::Flatten,
+            "the half-block fallback still flattens"
+        );
+    }
+
+    #[test]
+    fn post_processing_transforms_icon_tint_and_flattened_background() {
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        let matrix = ColorMatrix::SEPIA.strength(0.5);
+        runtime.set_post_tint(Some(PostTint::new(matrix, None)));
+        let recipe = recipe();
+        let tint = Color::from_rgb(200, 120, 60);
+        let surface = Color::from_rgb(30, 40, 50);
+        let request =
+            IconRenderRequest::new(&recipe, IconSlotSize::new(2, 2), IconSettings::default(), tint, surface, false);
+        let paint = runtime.paint_plan(request, IconMode::Raster);
+        let expected_tint = matrix.apply(OpenColor::rgba(tint.red(), tint.green(), tint.blue(), tint.alpha()));
+        assert_eq!(
+            paint.tint,
+            Color::from_rgba(expected_tint.r, expected_tint.g, expected_tint.b, expected_tint.a),
+            "the icon tint goes through the effect matrix"
+        );
+        let expected_bg =
+            matrix.apply(OpenColor::rgba(surface.red(), surface.green(), surface.blue(), surface.alpha()));
+        assert_eq!(
+            paint.background,
+            Color::from_rgba(expected_bg.r, expected_bg.g, expected_bg.b, expected_bg.a),
+            "the flatten background matches the filtered cell background"
+        );
+        assert_ne!(paint.background, surface, "the background is not left as an unfiltered square");
+    }
+
+    #[test]
+    fn post_processing_background_uses_the_translucent_backing_alpha() {
+        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let mut runtime = policy_runtime(blocks, TransparentBg::Force);
+        let base = Color::from_rgb(30, 40, 50);
+        let matrix = ColorMatrix::INVERT;
+        runtime.set_post_tint(Some(PostTint::new(matrix, Some((base, 128)))));
+        let recipe = recipe();
+        let request = IconRenderRequest::new(
+            &recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 120, 60),
+            base,
+            false,
+        );
+        let paint = runtime.paint_plan(request, IconMode::Raster);
+        let expected = matrix.apply(OpenColor::rgba(base.red(), base.green(), base.blue(), 128));
+        assert_eq!(
+            paint.background,
+            Color::from_rgba(expected.r, expected.g, expected.b, base.alpha()),
+            "an alpha-sensitive matrix sees the translucent backing alpha, not opaque"
+        );
+        assert_ne!(
+            paint.background,
+            Color::from_rgba(255 - base.red(), 255 - base.green(), 255 - base.blue(), 255),
+            "the opaque invert result is not used under a translucent backing"
+        );
+    }
+
+    #[test]
+    fn post_tint_changes_advance_generation_and_keep_the_other_variant_cached() {
+        let mut runtime = IconRuntime::new();
+        let before = runtime.generation();
+        let tint = Some(PostTint::new(ColorMatrix::SEPIA, None));
+        assert!(runtime.set_post_tint(tint));
+        let sepia = runtime.generation();
+        assert!(sepia > before, "a post tint change re-presents every icon");
+        assert!(!runtime.set_post_tint(tint));
+        assert_eq!(runtime.generation(), sepia, "an equal tint does not churn the cache");
+        assert!(runtime.set_post_tint(None));
+        assert!(runtime.generation() > sepia, "leaving the effect re-presents again");
+
+        let app = TestApp::new(20, 5);
+        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let mut cache_runtime = policy_runtime(kitty, TransparentBg::Off);
+        let recipe = recipe();
+        let request = IconRenderRequest::new(
+            &recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 200, 200),
+            Color::from_rgb(10, 20, 30),
+            false,
+        );
+        let mut first = IconView::new(&app, 2, 2);
+        let _ = cache_runtime.present(&mut first, request).expect("the plain raster should mount");
+        let hits_before = hits(&cache_runtime);
+        cache_runtime.set_post_tint(tint);
+        let mut sepia_view = IconView::new(&app, 2, 2);
+        let _ = cache_runtime.present(&mut sepia_view, request).expect("the sepia raster should mount");
+        cache_runtime.set_post_tint(None);
+        let mut restored = IconView::new(&app, 2, 2);
+        let _ = cache_runtime.present(&mut restored, request).expect("the plain raster should re-present");
+        assert!(
+            hits(&cache_runtime) > hits_before,
+            "switching back reuses the cached plain pixels instead of rasterizing again"
         );
     }
 

@@ -85,6 +85,7 @@ impl ShellRuntime {
             && matches!(event, ThemeEvent::TerminalPaletteObserved(_))
             && self.state.transparent_bg() == crate::config::TransparentBg::Force
         {
+            let _ = super::effects::post::refresh(self);
             self.repaint_icon_surfaces(cx.app());
         }
         let settings = self.theme.request().settings();
@@ -556,6 +557,8 @@ impl ShellRuntime {
         }
         self.terminal.sync_theme(resolved, self.state.transparent_bg());
         self.published_theme = *resolved;
+        // The post layer backing and icon tint follow the canvas base.
+        let _ = super::effects::post::refresh(self);
         // Re-apply the scrim plan on a theme change even though the fill stays
         // black today, so a future tinted fill needs no new call site.
         let _ = super::effects::scrim::sync(self, cx.app());

@@ -69,6 +69,7 @@ pub(crate) fn apply(runtime: &mut ShellRuntime, app: &App) {
 /// Apply one interface style to every surface whose geometry or fill it changes.
 pub(crate) fn ui_style(runtime: &mut ShellRuntime, app: &App, style: UiStyle) {
     runtime.view.apply_ui_style(style);
+    let _ = super::post::refresh(runtime);
     runtime.menu.apply_ui_style(style);
     runtime.context_view.apply_ui_style(style);
     runtime.dialog_view.apply_ui_style(style);

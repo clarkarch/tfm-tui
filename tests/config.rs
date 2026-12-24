@@ -1,5 +1,6 @@
 //! Check config loading, fallback, and startup behavior.
 
+use opentui::post::ColorMatrix;
 use opentui::prelude::Color as OpenColor;
 use opentui::testing::{Capture, TestApp};
 use std::fs;
@@ -531,6 +532,66 @@ fn force_resting_icons_flatten_onto_the_detected_terminal_background() -> Result
     assert_ne!(corner.fg, OpenColor::rgb(0x1a, 0x1b, 0x26), "the flatten differs from the theme background");
     let focused = frame.cell(32, 1).ok_or_else(|| io::Error::other("the focused icon corner"))?;
     assert_eq!(focused.fg, OpenColor::rgb(0x24, 0x28, 0x3b), "the focused icon keeps its exact focus surface");
+    Ok(())
+}
+
+#[test]
+fn force_post_processing_uses_a_translucent_backing_layer_over_every_surface() -> Result<(), Box<dyn std::error::Error>>
+{
+    let file = TempFile::new("force-post-layer");
+    file.write("[appearance]\ntransparent-bg = \"force\"\n[fun]\npost-processing = \"sepia\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("force-post-layer")?;
+    let shell = build_loaded(&app, &file, &tree)?;
+
+    let frame = app.render();
+    let canvas = frame.cell(24, 0).ok_or_else(|| io::Error::other("directory bar"))?;
+    let theme = default_theme()?;
+    let base = theme.surface_base;
+    let matrix = ColorMatrix::SEPIA.strength(0.5);
+    let expected_canvas = matrix.apply(OpenColor::rgba(base.red(), base.green(), base.blue(), 128));
+    assert_ne!(canvas.bg, OpenColor::TRANSPARENT, "the effect is visible through transparent cells");
+    assert!(canvas.bg.a > 0 && canvas.bg.a < 255, "the backing keeps terminal transparency: {:?}", canvas.bg);
+    assert_eq!(canvas.bg, expected_canvas, "the layer backing is transformed by the effect");
+
+    // The notice row is a sibling painted over the layer; the filter covers it too.
+    shell.set_notice("post layer notice")?;
+    let frame = app.render();
+    assert_eq!(
+        text_background(&frame, "post layer notice")?,
+        expected_canvas,
+        "a later transparent sibling still shows the filtered backing"
+    );
+    shell.clear_notice()?;
+
+    // A floating menu paints opaque cells over the layer; the full-screen filter transforms them too.
+    app.press("escape");
+    let frame = app.render();
+    let panel = frame.cell(42, 8).ok_or_else(|| io::Error::other("menu panel corner"))?;
+    let raised = theme.surface_raised;
+    let expected_panel = matrix.apply(OpenColor::rgba(raised.red(), raised.green(), raised.blue(), raised.alpha()));
+    assert_eq!(panel.bg, expected_panel, "floating panels are covered by the post-processing filter");
+    Ok(())
+}
+
+#[test]
+fn post_processing_transforms_a_resting_icon_background() -> Result<(), Box<dyn std::error::Error>> {
+    let file = TempFile::new("post-icon-bg");
+    file.write("[fun]\npost-processing = \"sepia\"\n")?;
+    let app = TestApp::new(120, 24);
+    let tree = two_files("post-icon-bg")?;
+    let shell = build_loaded(&app, &file, &tree)?;
+    app.press("tab");
+    app.press("right");
+    settle_icons(&app, &shell);
+    let frame = app.render();
+    let corner = frame.cell(52, 1).ok_or_else(|| io::Error::other("the resting icon corner"))?;
+    let theme = default_theme()?;
+    let base = theme.surface_base.bumped();
+    let expected = ColorMatrix::SEPIA.strength(0.5).apply(OpenColor::rgba(base.red(), base.green(), base.blue(), 255));
+    let expected = OpenColor::rgba(expected.r, expected.g, expected.b, expected.a);
+    assert_eq!(corner.fg, expected, "the flattened icon background matches the filtered cell background");
+    assert_ne!(corner.fg, OpenColor::rgba(base.red(), base.green(), base.blue(), 255), "not an unfiltered square");
     Ok(())
 }
 

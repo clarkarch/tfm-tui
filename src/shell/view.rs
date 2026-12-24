@@ -28,7 +28,7 @@ use crate::panes::layout::PaneSide;
 use crate::theme::{Color, ResolvedTheme};
 use opentui::native::EmbeddedTerminalOptions;
 use opentui::prelude::{
-    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, MousePointer,
+    Align, Alignment, App, AppProxy, BorderStyle, Color as OpenColor, Container, Edge, Justify, Length, MousePointer,
     ScrollBox, Sides, TerminalView, Text, Theme, View, Widget, WrapMode,
 };
 use std::cell::Cell;
@@ -116,6 +116,8 @@ struct MessageMounted {
 /// The mounted widgets that make up the app shell.
 pub(crate) struct ShellView {
     root: View,
+    /// The full-screen post-processing layer under the shell content.
+    post_layer: View,
     notice: View,
     notice_text: Text,
     workspace: View,
@@ -180,6 +182,18 @@ impl ShellView {
         let root = app.root();
         root.clear();
         root.column().bg(theme.background);
+
+        // The post-processing layer sits first so its backing only shows
+        // through transparent cells, while its filter still covers every
+        // widget painted over its full-screen area after it.
+        let post_layer = View::new(app)
+            .absolute()
+            .position(Edge::Left, 0u32)
+            .position(Edge::Top, 0u32)
+            .width(Length::Percent(100.0))
+            .height(Length::Percent(100.0))
+            .fill(false)
+            .visible(false);
 
         let notice_text = Text::new(app, "").fg(theme.warning).truncate(true).selectable(false);
         let notice =
@@ -252,6 +266,7 @@ impl ShellView {
         let resize = resize::ResizeHandles::new(app, proxy, &terminal_tint);
         resize.attach_workspace(&workspace);
 
+        root.add(&post_layer);
         root.add(&notice);
         root.add(&workspace);
         if terminal_inside {
@@ -266,6 +281,7 @@ impl ShellView {
 
         let mut view = Self {
             root,
+            post_layer,
             notice,
             notice_text,
             workspace,
@@ -484,9 +500,22 @@ impl ShellView {
         self.terminal_inside = inside_file_view;
         self.apply_status_order(self.status.position());
         if !inside_file_view {
-            // Before the drag ghost, which must stay the topmost root child.
-            self.root.insert(2, &self.terminal);
+            // After the post layer, notice, and workspace; before the drag ghost.
+            self.root.insert(3, &self.terminal);
         }
+    }
+
+    /// The post-processing layer widget, for its filter owner.
+    pub(crate) fn post_layer_widget(&self) -> View {
+        self.post_layer.clone()
+    }
+
+    /// Show or hide the unfilled post-processing layer.
+    ///
+    /// The layer's filter paints transparent cells with its backing tint
+    /// directly, so no view fill blends the tint with the terminal backdrop.
+    pub(crate) fn set_post_layer(&self, active: bool) {
+        self.post_layer.visible(active).fill(false);
     }
 
     /// Present the terminal header's semantic close icon.

@@ -46,10 +46,12 @@ impl IconRuntime {
     /// The icon transparency one placement actually uses.
     ///
     /// `Blocks` always flattens, in every layer and before the force upgrade,
-    /// because the half-block protocol samples RGB only. Force keeps straight
-    /// alpha for resting icons on terminals that composite image alpha, so the
-    /// artwork floats without a painted square. Floating layers keep their
-    /// configured treatment so opaque islands stay readable. A scrim never
+    /// because the half-block protocol samples RGB only. An active
+    /// post-processing effect keeps straight alpha in every layer on terminals
+    /// that composite image alpha, so transparent margins show the filtered
+    /// cell background instead of a baked square the cell filter cannot change.
+    /// Without an effect, Force keeps straight alpha for resting icons only
+    /// and floating layers keep their configured treatment. A scrim never
     /// changes this result: it only shades the pixels and decides whether the
     /// slot needs an opaque surface.
     pub(super) const fn effective_transparency(
@@ -60,6 +62,9 @@ impl IconRuntime {
     ) -> IconTransparency {
         if matches!(mode, IconMode::Blocks) {
             return IconTransparency::Flatten;
+        }
+        if self.post_tint.is_some() && self.graphics.supports_alpha_images() {
+            return IconTransparency::Alpha;
         }
         if matches!(self.transparent_bg, TransparentBg::Force)
             && !in_floating_layer
@@ -86,12 +91,22 @@ impl IconRuntime {
             Some(shade) => (request.tint().shaded(shade.foreground), request.background().shaded(shade.background)),
             None => (request.tint(), request.background()),
         };
+        let (tint, background) = match self.post_tint() {
+            Some(post) => {
+                let tint = post.foreground(tint);
+                let force_translucent = matches!(self.transparent_bg, TransparentBg::Force) && !floating;
+                let background = post.background(background, request.background(), force_translucent);
+                (tint, background)
+            }
+            None => (tint, background),
+        };
         // A floating layer sits above the scrim, so its slot keeps the layer's
         // own opaque surface. A resting placement under a scrim is always
         // exempt: its pixels carry the shade, and an alpha raster must not be
         // alpha-faded a second time. Only an actually opaque raster paints the
         // slot; an alpha one leaves it clear so its empty pixels show the faded
-        // workspace.
+        // workspace. The surface stays unfiltered: the post filter transforms
+        // the cell background after paint, just like its neighbours.
         let opaque = matches!(transparency, RasterTransparency::Flatten);
         let surface = (floating || (shade.is_some() && opaque)).then(|| request.background());
         IconPaint { transparency, surface, tint, background, exempt_from_dim: floating || shade.is_some() }

@@ -184,7 +184,7 @@ impl ShellRuntime {
         // The boot path calls `reload_bindings` below, which records the
         // registration diagnostics, so the initial list is discarded here.
         let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
-        let post = effects::post::PostProcessing::new(app, state.fun());
+        let post = effects::post::PostProcessing::new(app, state.fun(), view.post_layer_widget());
         let mut runtime = Self {
             state,
             view,
@@ -282,6 +282,7 @@ impl ShellRuntime {
         runtime.refresh_folder_hints(app);
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
         effects::overlay::apply(&mut runtime, app, visible, corner);
+        let _ = effects::post::refresh(&mut runtime);
         runtime.sync_file_area(app);
         runtime.sync_watch(app);
         let restored = runtime.state.restore_session() && !target.explicit && runtime.restore_session(app);
