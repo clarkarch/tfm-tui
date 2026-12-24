@@ -208,6 +208,10 @@ impl ShellRuntime {
             | ConfigChange::SearchArrowNavigation(_) => {
                 self.sync_menu();
             }
+            ConfigChange::PersistUndo(enabled) => {
+                self.journal_toggle(*enabled);
+                self.sync_menu();
+            }
             ConfigChange::TerminalThemeSync(_) => {
                 // Apply the live flag first: turning sync back on must write
                 // the palette now, and turning it off must not write once more.

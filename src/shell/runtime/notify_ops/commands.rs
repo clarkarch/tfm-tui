@@ -187,11 +187,12 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Nothing to undo.");
             return;
         };
+        let crate::ops::UndoBatch { label: history_label, at: history_at, steps: batch } = batch;
         let generation = self.undo_history.generation();
         // Peek before consuming: a batch whose every step fails to resolve a
         // root would build no job, so it must go back on the history instead of
         // vanishing.
-        let can_build = batch.steps.iter().any(|step| match step {
+        let can_build = batch.iter().any(|step| match step {
             UndoStep::Trashed { trash_name, .. } | UndoStep::VictimStashed { trash_name, .. } => {
                 Self::trash_root_of(trash_name).is_some()
             }
@@ -200,7 +201,11 @@ impl ShellRuntime {
         });
         if !can_build {
             let replay_epoch = self.undo_history.replay_epoch();
-            let _ = self.undo_history.register_at(generation, batch, replay_epoch);
+            let _ = self.undo_history.register_at(
+                generation,
+                crate::ops::UndoBatch::recorded(history_label, history_at, batch),
+                replay_epoch,
+            );
             self.push_info(cx.app(), "Nothing to undo: no step can be replayed.");
             return;
         }
@@ -208,7 +213,7 @@ impl ShellRuntime {
         // The redo plan stays in lockstep with `jobs`: a step with no resolved
         // root pushes neither, so the plan index always names the same twin.
         let mut pending = Vec::new();
-        for step in batch.steps.into_iter().rev() {
+        for step in batch.into_iter().rev() {
             match &step {
                 UndoStep::CopyLanded { path, identity, .. }
                 | UndoStep::Created { path, identity, .. }
@@ -238,7 +243,17 @@ impl ShellRuntime {
             }
             pending.push(step);
         }
-        self.finish_replay(cx, "Undo", jobs, &pending, generation, BatchKind::Undo, redo_epoch);
+        self.finish_replay(
+            cx,
+            "Undo",
+            jobs,
+            &pending,
+            history_label,
+            history_at,
+            generation,
+            BatchKind::Undo,
+            redo_epoch,
+        );
     }
 
     /// Redo one batch.
@@ -247,10 +262,11 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Nothing to redo.");
             return;
         };
+        let crate::ops::UndoBatch { label: history_label, at: history_at, steps: batch } = batch;
         let generation = self.undo_history.generation();
         // Peek before consuming, as in undo: a plan with no buildable job is
         // kept on the redo stack.
-        let can_build = batch.steps.iter().any(|step| match step {
+        let can_build = batch.iter().any(|step| match step {
             UndoStep::Trashed { original, .. } | UndoStep::VictimStashed { original, .. } => {
                 self.root_for(original).is_some()
             }
@@ -260,7 +276,11 @@ impl ShellRuntime {
         });
         if !can_build {
             let fork_epoch = self.undo_history.fork_epoch();
-            let _ = self.undo_history.register_redo(generation, batch, fork_epoch);
+            let _ = self.undo_history.register_redo(
+                generation,
+                crate::ops::UndoBatch::recorded(history_label, history_at, batch),
+                fork_epoch,
+            );
             self.push_info(cx.app(), "Nothing to redo: no step can be replayed.");
             return;
         }
@@ -269,7 +289,7 @@ impl ShellRuntime {
         // resolved root pushes neither, so a skipped step cannot shift the
         // refreshed twin for every later job.
         let mut pending = Vec::new();
-        for step in batch.steps {
+        for step in batch {
             match &step {
                 UndoStep::CopyLanded { from, path, identity: _, source_identity } => {
                     // Undo restored the victim first, so redo replaces it again.
@@ -309,7 +329,7 @@ impl ShellRuntime {
             }
             pending.push(step);
         }
-        self.finish_replay(cx, "Redo", jobs, &pending, generation, BatchKind::Redo, 0);
+        self.finish_replay(cx, "Redo", jobs, &pending, history_label, history_at, generation, BatchKind::Redo, 0);
     }
 
     fn delete_job(path: PathBuf, identity: crate::fs::identity::FileId) -> (Job, PathBuf, PathBuf) {
@@ -345,6 +365,8 @@ impl ShellRuntime {
         label: &str,
         jobs: Vec<(Job, PathBuf, PathBuf)>,
         pending: &[UndoStep],
+        history_label: String,
+        history_at: u64,
         generation: u64,
         kind: BatchKind,
         redo_epoch: u64,
@@ -369,6 +391,8 @@ impl ShellRuntime {
             false,
         );
         if let Some(batch) = self.batches.get_mut(&batch_id) {
+            batch.history_label = history_label;
+            batch.history_at = Some(history_at);
             batch.history_generation = generation;
             batch.redo_epoch = redo_epoch;
         }

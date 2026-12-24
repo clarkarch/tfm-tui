@@ -26,6 +26,8 @@ pub const SMOOTH_SCROLL_MS_RANGE: (u16, u16) = (0, 800);
 pub const RESTORE_SESSION_DEFAULT: bool = false;
 /// The default for `resize-edges`.
 pub const RESIZE_EDGES_DEFAULT: bool = true;
+/// The default for `persist-undo`.
+pub const PERSIST_UNDO_DEFAULT: bool = false;
 
 /// The validated cross-surface interaction thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,7 @@ pub struct BehaviorSettings {
     smooth_scroll_ms: u16,
     restore_session: bool,
     resize_edges: bool,
+    persist_undo: bool,
 }
 
 impl Default for BehaviorSettings {
@@ -52,6 +55,7 @@ impl Default for BehaviorSettings {
             smooth_scroll_ms: SMOOTH_SCROLL_MS_DEFAULT,
             restore_session: RESTORE_SESSION_DEFAULT,
             resize_edges: RESIZE_EDGES_DEFAULT,
+            persist_undo: PERSIST_UNDO_DEFAULT,
         }
     }
 }
@@ -70,6 +74,7 @@ impl BehaviorSettings {
         smooth_scroll_ms: u16,
         restore_session: bool,
         resize_edges: bool,
+        persist_undo: bool,
     ) -> Self {
         Self {
             double_click_ms: double_click_ms.clamp(DOUBLE_CLICK_MS_RANGE.0, DOUBLE_CLICK_MS_RANGE.1),
@@ -81,6 +86,7 @@ impl BehaviorSettings {
             smooth_scroll_ms: Self::clamp_smooth_ms(smooth_scroll_ms),
             restore_session,
             resize_edges,
+            persist_undo,
         }
     }
 
@@ -132,12 +138,20 @@ impl BehaviorSettings {
         self.resize_edges
     }
 
+    /// Whether undo and redo survive a restart.
+    #[must_use]
+    pub const fn persist_undo(self) -> bool {
+        self.persist_undo
+    }
+
     /// Apply one writer change, keeping every other field.
     #[must_use]
     pub fn apply(&self, change: &crate::config::writer::ConfigChange) -> Self {
         let mut next = *self;
-        if let crate::config::writer::ConfigChange::ResizeEdges(enabled) = change {
-            next.resize_edges = *enabled;
+        match change {
+            crate::config::writer::ConfigChange::ResizeEdges(enabled) => next.resize_edges = *enabled,
+            crate::config::writer::ConfigChange::PersistUndo(enabled) => next.persist_undo = *enabled,
+            _ => {}
         }
         next
     }
@@ -153,8 +167,8 @@ impl BehaviorSettings {
 mod tests {
     use super::{
         BehaviorSettings, DOUBLE_CLICK_MS_DEFAULT, DRAG_THRESHOLD_CELLS_DEFAULT, DRAG_THRESHOLD_CELLS_RANGE,
-        LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE, SMOOTH_SCROLL_MS_DEFAULT, SMOOTH_SCROLL_MS_RANGE,
-        WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
+        LOADING_DELAY_MS_DEFAULT, LOADING_DELAY_MS_RANGE, PERSIST_UNDO_DEFAULT, SMOOTH_SCROLL_MS_DEFAULT,
+        SMOOTH_SCROLL_MS_RANGE, WHEEL_STEP_DEFAULT, WHEEL_STEP_RANGE,
     };
 
     #[test]
@@ -170,11 +184,13 @@ mod tests {
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_DEFAULT);
         assert_eq!(SMOOTH_SCROLL_MS_DEFAULT, 160);
+        assert_eq!(settings.persist_undo(), PERSIST_UNDO_DEFAULT);
+        assert!(!settings.persist_undo());
     }
 
     #[test]
     fn sizes_clamp_into_range() {
-        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000, true, false);
+        let settings = BehaviorSettings::new(50, 99, 9_000, 99, false, 1_000, true, false, true);
         assert_eq!(settings.double_click_ms(), 100);
         assert_eq!(settings.drag_threshold_cells(), DRAG_THRESHOLD_CELLS_RANGE.1);
         assert_eq!(settings.loading_delay_ms(), LOADING_DELAY_MS_RANGE.1);
@@ -182,6 +198,7 @@ mod tests {
         assert!(!settings.smooth_scrolling());
         assert_eq!(settings.smooth_scroll_ms(), SMOOTH_SCROLL_MS_RANGE.1);
         assert!(settings.restore_session());
+        assert!(settings.persist_undo());
     }
 
     #[test]
@@ -196,5 +213,9 @@ mod tests {
         assert_eq!(after.smooth_scrolling(), before.smooth_scrolling());
         assert_eq!(after.smooth_scroll_ms(), before.smooth_scroll_ms());
         assert_eq!(after.restore_session(), before.restore_session());
+        assert_eq!(after.persist_undo(), before.persist_undo());
+        let after = before.apply(&crate::config::writer::ConfigChange::PersistUndo(true));
+        assert!(after.persist_undo());
+        assert_eq!(after.resize_edges(), before.resize_edges());
     }
 }

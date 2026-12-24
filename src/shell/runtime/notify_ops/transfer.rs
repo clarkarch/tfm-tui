@@ -280,6 +280,8 @@ impl ShellRuntime {
             handles: HashMap::new(),
             paths: HashMap::new(),
             planned: Vec::new(),
+            history_label: "Trash".to_owned(),
+            history_at: None,
             history_generation,
             redo_epoch: 0,
             replay_epoch,

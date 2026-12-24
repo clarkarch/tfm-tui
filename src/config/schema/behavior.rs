@@ -4,11 +4,33 @@
 //! home as the schema grows.
 
 use super::{
-    BehaviorKey, ConfigKey, SettingKind, SettingSpec, SettingsCategory, SettingsPresentation, ValidationError,
-    validate_size,
+    ConfigKey, SettingKind, SettingSpec, SettingsCategory, SettingsPresentation, ValidationError, validate_size,
 };
 use crate::config::{DOUBLE_CLICK_MS_RANGE, WHEEL_STEP_RANGE};
 use toml::Value;
+
+/// One cross-surface interaction threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehaviorKey {
+    /// The double-click window in milliseconds.
+    DoubleClickMs,
+    /// The movement in cells before a press becomes a drag.
+    DragThresholdCells,
+    /// The delay before the loading placeholder paints.
+    LoadingDelayMs,
+    /// The wheel step per notch.
+    WheelStep,
+    /// Whether wheel and focus scrolls glide.
+    SmoothScrolling,
+    /// The drain budget for one scroll burst in milliseconds.
+    SmoothScrollMs,
+    /// Whether the last session is restored on startup.
+    RestoreSession,
+    /// Whether the region edges show their drag handles.
+    ResizeEdges,
+    /// Whether undo and redo are persisted across restarts.
+    PersistUndo,
+}
 
 pub(super) const DOUBLE_CLICK_MS_SPEC: SettingSpec = SettingSpec {
     key: ConfigKey::Behavior(BehaviorKey::DoubleClickMs),
@@ -122,6 +144,20 @@ pub(super) const RESIZE_EDGES_SPEC: SettingSpec = SettingSpec {
     gate: None,
 };
 
+pub(super) const PERSIST_UNDO_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Behavior(BehaviorKey::PersistUndo),
+    section: "behavior",
+    toml_key: "persist-undo",
+    kind: SettingKind::Boolean,
+    label: "Persistent undo",
+    category: SettingsCategory::Behavior,
+    default_text: "false",
+    help: "Keep undo and redo across restarts for seven days.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
+};
+
 pub(super) fn validate(key: BehaviorKey, value: &Value) -> Result<super::SettingValue, ValidationError> {
     match key {
         BehaviorKey::DoubleClickMs => validate_size(value, DOUBLE_CLICK_MS_RANGE, ValidationError::double_click_ms),
@@ -146,6 +182,10 @@ pub(super) fn validate(key: BehaviorKey, value: &Value) -> Result<super::Setting
         BehaviorKey::ResizeEdges => match value.as_bool() {
             Some(enabled) => Ok(super::SettingValue::Boolean(enabled)),
             None => Err(ValidationError::resize_edges()),
+        },
+        BehaviorKey::PersistUndo => match value.as_bool() {
+            Some(enabled) => Ok(super::SettingValue::Boolean(enabled)),
+            None => Err(ValidationError::persist_undo()),
         },
     }
 }

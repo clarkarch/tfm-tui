@@ -26,11 +26,9 @@
 //! 4. `split` false forces the active pane to the first one.
 //! 5. An unknown version is ignored whole, never half-read.
 
-mod json;
-
-use self::json::Json;
 use crate::fs::location::Location;
 use crate::fs::path_display;
+use crate::json::Json;
 use crate::panes::tabs::TabSet;
 use crate::places::PlacesEnvironment;
 use crate::sys::dir;

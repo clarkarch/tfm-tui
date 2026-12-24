@@ -19,6 +19,7 @@ pub(super) struct BehaviorLoading {
     pub(super) smooth_scroll_ms: Option<u16>,
     pub(super) restore_session: Option<bool>,
     pub(super) resize_edges: Option<bool>,
+    pub(super) persist_undo: Option<bool>,
 }
 
 impl BehaviorLoading {
@@ -33,6 +34,7 @@ impl BehaviorLoading {
             self.smooth_scroll_ms.unwrap_or(crate::config::SMOOTH_SCROLL_MS_DEFAULT),
             self.restore_session.unwrap_or(crate::config::RESTORE_SESSION_DEFAULT),
             self.resize_edges.unwrap_or(crate::config::RESIZE_EDGES_DEFAULT),
+            self.persist_undo.unwrap_or(crate::config::PERSIST_UNDO_DEFAULT),
         )
     }
 }
@@ -54,6 +56,9 @@ pub(super) fn apply(
                 }
                 ConfigKey::Behavior(crate::config::schema::BehaviorKey::ResizeEdges) => {
                     behavior.resize_edges = Some(enabled);
+                }
+                ConfigKey::Behavior(crate::config::schema::BehaviorKey::PersistUndo) => {
+                    behavior.persist_undo = Some(enabled);
                 }
                 _ => {}
             },

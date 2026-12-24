@@ -69,6 +69,7 @@ mod create;
 mod delete;
 mod empty_trash;
 mod engine;
+pub mod journal;
 mod landing;
 mod r#move;
 mod restore;
@@ -90,7 +91,11 @@ pub fn is_within_or_equal(outer: &std::path::Path, inner: &std::path::Path) -> b
     inner == outer || inner.starts_with(outer)
 }
 pub(crate) use delete::remove_tree_at;
-pub use undo::{HISTORY_CAP, History, UndoBatch, UndoStep};
+pub use journal::{
+    JOURNAL_MAX_AGE_MS, JOURNAL_MAX_BATCHES, JOURNAL_MAX_BYTES, JOURNAL_VERSION, clear_journal, journal_path,
+    read_journal, render_journal, write_journal,
+};
+pub use undo::{HISTORY_CAP, History, HistorySnapshot, UndoBatch, UndoStep};
 
 use crate::fs::identity::FileId;
 use crate::fs::trash::{TrashInfo, TrashRoot};

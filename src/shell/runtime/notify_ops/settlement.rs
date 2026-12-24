@@ -291,6 +291,8 @@ impl ShellRuntime {
         // carries the shape the sweep never removes.
         let keep_stages = keeps_extracted_stages(batch.tag.policy, batch.cancelled, batch.failures.len());
         let kept_stages = clean_stages(std::mem::take(&mut batch.tag.stages), keep_stages);
+        let history_at = batch.history_at.unwrap_or_else(|| (self.clock)());
+        let history_label = batch.history_label.clone();
         if !batch.no_undo {
             match batch.kind {
                 BatchKind::User => {
@@ -353,7 +355,7 @@ impl ShellRuntime {
                     if !steps.is_empty() {
                         let _ = self.undo_history.register_at(
                             batch.history_generation,
-                            crate::ops::UndoBatch::new(steps),
+                            crate::ops::UndoBatch::recorded(history_label.clone(), history_at, steps),
                             batch.replay_epoch,
                         );
                     }
@@ -394,16 +396,19 @@ impl ShellRuntime {
                         replay.reverse();
                         let _ = self.undo_history.register_redo(
                             batch.history_generation,
-                            crate::ops::UndoBatch::new(replay),
+                            crate::ops::UndoBatch::recorded(history_label.clone(), history_at, replay),
                             batch.redo_epoch,
                         );
                     } else {
-                        let _ =
-                            self.undo_history.register(batch.history_generation, crate::ops::UndoBatch::new(replay));
+                        let _ = self.undo_history.register(
+                            batch.history_generation,
+                            crate::ops::UndoBatch::recorded(history_label.clone(), history_at, replay),
+                        );
                     }
                 }
             }
         }
+        self.journal_history_changed();
         // A settled batch reloads the projection and carries the selection to the
         // landed destinations, including the survivors of a cancel. The paths
         // are in the destination pane, so make it active first instead of

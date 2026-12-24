@@ -209,6 +209,9 @@ impl ShellRuntime {
             RuntimeEvent::SessionSaved { generation, result } => {
                 super::session::saved(self, cx, *generation, result);
             }
+            RuntimeEvent::JournalSaved { generation, result } => {
+                super::journal::saved(self, cx, *generation, result);
+            }
             RuntimeEvent::FolderPoll { side, generation } => {
                 let (side, generation) = (*side, *generation);
                 self.in_pane(cx.app(), side, true, |this| super::super::watch::poll(this, cx.app(), generation));

@@ -11,6 +11,7 @@ pub(super) mod files;
 pub(super) mod gesture;
 pub(super) mod inline;
 pub(super) mod input;
+pub(super) mod journal;
 pub(super) mod listing;
 pub(super) mod menu;
 pub(super) mod notify;

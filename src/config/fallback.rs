@@ -84,6 +84,7 @@ pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationErro
                 BehaviorKey::SmoothScrollMs => behavior.smooth_scroll_ms().to_string(),
                 BehaviorKey::RestoreSession => behavior.restore_session().to_string(),
                 BehaviorKey::ResizeEdges => behavior.resize_edges().to_string(),
+                BehaviorKey::PersistUndo => behavior.persist_undo().to_string(),
             }
         }
         _ => error.fallback.to_owned(),

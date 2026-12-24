@@ -35,6 +35,7 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "tab-bar") => return key("file-view", "tab-bar"),
         ("ui", "dual-pane") => return key("file-view", "dual-pane"),
         ("ui", "restore-session") => return key("behavior", "restore-session"),
+        ("ui", "persist-undo") => return key("behavior", "persist-undo"),
         // The old boolean chose whether the palette followed the terminal.
         ("ui", "follow-terminal") => return key("appearance", "name"),
         ("ui", "scrim") => return key("appearance", "scrim-style"),

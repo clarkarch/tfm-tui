@@ -2,7 +2,7 @@
 
 use super::advanced::OverlayCorner;
 use super::notification::NotificationSettings;
-use super::schema::{SettingSpec, SettingsCategory, visible_specs};
+use super::schema::{SettingsCategory, visible_specs};
 use super::settings::labels::{next_index, row_matches};
 use super::status_bar::StatusBarSettings;
 use super::ui::{TransparentBg, UiStyle};
@@ -30,7 +30,7 @@ mod terminal;
 
 pub(crate) use labels::match_ranges;
 pub(crate) use labels::{choice_adjustment, on_off, step_size};
-pub(crate) use row::{SettingsAdjustment, SettingsRow};
+pub(crate) use row::{SettingsAdjustment, SettingsRow, scrim_strength_change, size_adjustment};
 pub(crate) use rows::SettingsRowId;
 /// Emit plain getters for a live settings snapshot. The field and the getter
 /// share a name, so each setting stays one short table row.
@@ -103,6 +103,8 @@ macro_rules! settings_context {
             dual_pane: bool,
             /// Whether the last session is restored on startup.
             restore_session: bool,
+            /// Whether undo and redo survive a restart.
+            persist_undo: bool,
         }
 
         impl SettingsContext {
@@ -117,6 +119,7 @@ macro_rules! settings_context {
                     tab_bar: false,
                     dual_pane: false,
                     restore_session: false,
+                    persist_undo: false,
                 }
             }
 
@@ -152,6 +155,13 @@ macro_rules! settings_context {
             #[must_use]
             pub(crate) fn with_restore_session(mut self, restore_session: bool) -> Self {
                 self.restore_session = restore_session;
+                self
+            }
+
+            /// Carry the running persistent-undo setting into this snapshot.
+            #[must_use]
+            pub(crate) fn with_persist_undo(mut self, persist_undo: bool) -> Self {
+                self.persist_undo = persist_undo;
                 self
             }
         }
@@ -282,6 +292,7 @@ settings_getters! {
         tab_bar: bool,
         dual_pane: bool,
         restore_session: bool,
+        persist_undo: bool,
         sidebar: super::sidebar::SidebarSettings,
         double_click_ms: u16,
         drag_threshold_cells: u16,
@@ -371,7 +382,7 @@ impl SettingsModel {
         let query = query.trim();
         let mut rows: Vec<SettingsRow> = visible_specs()
             .filter(|spec| category.is_none_or(|wanted| spec.category == wanted))
-            .filter(|spec| gate_open(spec, context))
+            .filter(|spec| gate::open(spec, context))
             .filter_map(|spec| self.row_for(spec, context))
             .filter(|row| row_matches(row, query))
             .collect();
@@ -602,6 +613,10 @@ impl SettingsModel {
                 settings: self.settings.clone(),
                 change: ConfigChange::RestoreSession(!context.restore_session()),
             }),
+            SettingsRowId::PersistentUndo => Some(SettingsAdjustment {
+                settings: self.settings.clone(),
+                change: ConfigChange::PersistUndo(!context.persist_undo()),
+            }),
             SettingsRowId::SmoothScrollMs => Some(size_adjustment(
                 self,
                 context.smooth_scroll_ms(),
@@ -731,28 +746,6 @@ impl SettingsModel {
             SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => None,
         }
     }
-}
-
-/// Whether a schema-declared gate is open for the live context.
-fn gate_open(spec: &SettingSpec, context: &SettingsContext) -> bool {
-    spec.gate.is_none_or(|gate| gate::is_open(&gate, context))
-}
-
-/// Step one integer setting through its inclusive range, wrapping at the ends.
-fn size_adjustment(
-    model: &SettingsModel,
-    current: u16,
-    range: (u16, u16),
-    step: u16,
-    direction: SettingDirection,
-    change: fn(u16) -> ConfigChange,
-) -> SettingsAdjustment {
-    SettingsAdjustment { settings: model.settings.clone(), change: change(step_size(current, range, step, direction)) }
-}
-
-/// The bounded strength change for one stepped scrim row.
-fn scrim_strength_change(value: u16) -> ConfigChange {
-    ConfigChange::ScrimStrength(u8::try_from(value).unwrap_or(crate::config::SCRIM_STRENGTH_DEFAULT))
 }
 
 fn boolean_row(id: SettingsRowId, document: &super::context_menu::ContextMenuSettings) -> bool {
@@ -907,7 +900,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 265);
+        assert_eq!(rows.len(), 266);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
         assert_eq!(

@@ -1,9 +1,9 @@
-//! A tiny JSON reader and writer for the session document.
+//! A tiny JSON reader and writer shared by the session and undo journal files.
 //!
-//! The project ships no JSON dependency: the session file is the only JSON it
-//! reads, and it is a small, trusted-shape document. This module parses the
-//! full JSON grammar into a plain value and renders it back deterministically,
-//! so the session owner stays about the document, not about text.
+//! The project ships no JSON dependency: both files are small, trusted-shape
+//! documents. This module parses the full JSON grammar into a plain value and
+//! renders it back deterministically, so each document owner stays about its
+//! data, not about text.
 
 /// The deepest array or object nesting the reader accepts.
 ///
@@ -13,12 +13,12 @@ const MAX_DEPTH: usize = 64;
 
 /// One parsed JSON value.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Json {
+pub(crate) enum Json {
     /// `null`.
     Null,
     /// `true` or `false`.
     Bool(bool),
-    /// A number, kept as `f64`; the session only stores integers.
+    /// A number, kept as `f64`; the documents only store integers.
     Number(f64),
     /// An exact count the writer produced, so it round-trips without an `f64`.
     Integer(usize),
@@ -32,7 +32,7 @@ pub(super) enum Json {
 
 impl Json {
     /// Parse one complete JSON document.
-    pub(super) fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         // A UTF-8 BOM is legal at the start of a text file but not a JSON
         // value, so it is skipped instead of failing the whole document.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -43,7 +43,7 @@ impl Json {
     }
 
     /// One object member.
-    pub(super) fn get(&self, key: &str) -> Option<&Self> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Self> {
         match self {
             Self::Object(members) => members.iter().find(|(name, _)| name == key).map(|(_, value)| value),
             _ => None,
@@ -51,7 +51,7 @@ impl Json {
     }
 
     /// The array items.
-    pub(super) fn as_array(&self) -> Option<&[Self]> {
+    pub(crate) fn as_array(&self) -> Option<&[Self]> {
         match self {
             Self::Array(items) => Some(items),
             _ => None,
@@ -59,7 +59,7 @@ impl Json {
     }
 
     /// The string contents.
-    pub(super) fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(text) => Some(text),
             _ => None,
@@ -73,7 +73,7 @@ impl Json {
         clippy::cast_sign_loss,
         reason = "JSON numbers are checked non-negative and every session index is tiny"
     )]
-    pub(super) fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         match self {
             Self::Integer(value) => Some(*value),
             Self::Number(number) if number.is_finite() && *number >= 0.0 && number.fract() == 0.0 => {
@@ -83,8 +83,53 @@ impl Json {
         }
     }
 
+    /// The number as an unsigned 64-bit integer.
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "JSON integers are range-checked before the cast to u64"
+    )]
+    pub(crate) fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Integer(value) => u64::try_from(*value).ok(),
+            Self::Number(number)
+                if number.is_finite()
+                    && *number >= 0.0
+                    && number.fract() == 0.0
+                    && *number < 18_446_744_073_709_551_616.0 =>
+            {
+                Some(number.trunc() as u64)
+            }
+            _ => None,
+        }
+    }
+
+    /// The number as a signed 64-bit integer.
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "JSON integers are range-checked before the cast to i64"
+    )]
+    pub(crate) fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value) => i64::try_from(*value).ok(),
+            Self::Number(number)
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= -9_223_372_036_854_775_808.0
+                    && *number < 9_223_372_036_854_775_808.0 =>
+            {
+                Some(number.trunc() as i64)
+            }
+            _ => None,
+        }
+    }
+
     /// The boolean contents.
-    pub(super) fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(*value),
             _ => None,
@@ -92,7 +137,7 @@ impl Json {
     }
 
     /// Render one value as compact JSON.
-    pub(super) fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         let mut out = String::new();
         self.write(&mut out);
         out
@@ -472,5 +517,16 @@ mod tests {
             ("line".to_owned(), Json::String("one\ntwo".to_owned())),
         ]);
         assert_eq!(value.render(), r#"{"path":"/tmp/a\"b\\c","line":"one\ntwo"}"#);
+    }
+
+    #[test]
+    fn signed_and_unsigned_integer_readers_check_the_range() {
+        assert_eq!(Json::parse("42").and_then(|value| value.as_u64()), Some(42));
+        assert_eq!(Json::parse("-1").and_then(|value| value.as_i64()), Some(-1));
+        assert_eq!(Json::parse("-1").and_then(|value| value.as_u64()), None);
+        assert_eq!(Json::parse("18446744073709551615").and_then(|value| value.as_u64()), Some(u64::MAX));
+        assert_eq!(Json::parse("1e20").and_then(|value| value.as_u64()), None);
+        assert_eq!(Json::parse("9223372036854775808").and_then(|value| value.as_i64()), None);
+        assert_eq!(Json::parse("1.5").and_then(|value| value.as_u64()), None);
     }
 }

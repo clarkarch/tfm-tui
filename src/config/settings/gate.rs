@@ -14,8 +14,8 @@
 
 use super::SettingsContext;
 use crate::config::schema::{
-    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, FunKey, PerformanceKey, PreviewKey, SidebarKey,
-    StatusBarKey,
+    AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, FunKey, PerformanceKey, PreviewKey, SettingSpec,
+    SidebarKey, StatusBarKey,
 };
 
 /// The canonical text of one live settings value.
@@ -60,6 +60,11 @@ impl ContextMenuKey {
 /// Whether one gate is open for the live context.
 pub(super) fn is_open(gate: &crate::config::schema::SettingGate, context: &SettingsContext) -> bool {
     value_text(gate.key, context).is_some_and(|value| gate.allowed.contains(&value.as_str()))
+}
+
+/// Whether a schema-declared gate is open for the live context.
+pub(super) fn open(spec: &SettingSpec, context: &SettingsContext) -> bool {
+    spec.gate.is_none_or(|gate| is_open(&gate, context))
 }
 
 #[cfg(test)]

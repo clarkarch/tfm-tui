@@ -237,6 +237,10 @@ pub(in crate::shell::runtime) struct Batch {
     pub(in crate::shell::runtime) handles: HashMap<OpId, OpHandle>,
     pub(in crate::shell::runtime) paths: HashMap<OpId, PathBuf>,
     pub(in crate::shell::runtime) planned: Vec<PathBuf>,
+    /// The operation label carried into the undo journal.
+    pub(in crate::shell::runtime) history_label: String,
+    /// The original timestamp for a replayed batch, or `None` for a fresh one.
+    pub(in crate::shell::runtime) history_at: Option<u64>,
     pub(in crate::shell::runtime) history_generation: u64,
     /// The fork epoch captured by the undo that started this replay.
     pub(in crate::shell::runtime) redo_epoch: u64,

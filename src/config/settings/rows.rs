@@ -85,6 +85,7 @@ impl SettingsModel {
                 BehaviorKey::SmoothScrollMs => SettingsRowId::SmoothScrollMs,
                 BehaviorKey::RestoreSession => SettingsRowId::RestoreSession,
                 BehaviorKey::ResizeEdges => SettingsRowId::ResizeEdges,
+                BehaviorKey::PersistUndo => SettingsRowId::PersistentUndo,
             },
             ConfigKey::Terminal(terminal_key) => SettingsRowId::Terminal(terminal_key),
             ConfigKey::Preview(preview_key) => match preview_key {
@@ -286,6 +287,7 @@ impl SettingsModel {
             SettingsRowId::SmoothScrolling => on_off(context.smooth_scrolling()),
             SettingsRowId::RestoreSession => on_off(context.restore_session()),
             SettingsRowId::ResizeEdges => on_off(context.resize_edges()),
+            SettingsRowId::PersistentUndo => on_off(context.persist_undo()),
             SettingsRowId::SmoothScrollMs => {
                 if context.smooth_scroll_ms() == 0 {
                     "Instant".to_owned()
@@ -589,6 +591,8 @@ pub(crate) enum SettingsRowId {
     RestoreSession,
     /// Whether the region edges show their drag handles.
     ResizeEdges,
+    /// Whether undo and redo survive a restart.
+    PersistentUndo,
     /// The toast duration.
     NotificationDurationMs,
     /// Which plain-toast levels are shown.

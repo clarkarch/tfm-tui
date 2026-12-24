@@ -9,6 +9,13 @@
 //! out of order. A replay re-registers under the sequence of the batch it
 //! replayed.
 //!
+//! A [`HistorySnapshot`] is the exact stack order of both stacks without
+//! submission sequences. [`History::adopt`] restores one as a fresh history:
+//! it caps each stack, assigns new increasing sequences, and resets both
+//! epochs so normal undo and redo continue from the adopted entries. Every
+//! mutation bumps the monotonic revision, letting the runtime persist only
+//! when the snapshot could have changed.
+//!
 //! ## Invariants
 //!
 //! - The undo stack caps at [`HISTORY_CAP`]; the oldest entry leaves first.
@@ -22,6 +29,10 @@
 //! - Undo and redo order by submission sequence, never by settle order.
 //! - A sequence is used once, so a late duplicate cannot double-register.
 //! - Delete Forever and Empty Trash push nothing; they carry no steps.
+//! - Every registered batch carries its operation label and epoch
+//!   milliseconds timestamp.
+//! - A snapshot round-trips through adopt in exact stack order, with both
+//!   stacks capped at [`HISTORY_CAP`] keeping the newest entries.
 
 use crate::fs::identity::FileId;
 use std::path::PathBuf;
@@ -110,15 +121,25 @@ pub enum UndoStep {
 /// One undoable batch.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UndoBatch {
+    /// The operation label shown in the journal.
+    pub label: String,
+    /// When the batch was recorded, in epoch milliseconds.
+    pub at: u64,
     /// The reverse steps in forward order.
     pub steps: Vec<UndoStep>,
 }
 
 impl UndoBatch {
-    /// Builds a batch from its steps.
+    /// Builds a batch with empty metadata, for tests and synthetic steps.
     #[must_use]
     pub fn new(steps: Vec<UndoStep>) -> Self {
-        Self { steps }
+        Self { label: String::new(), at: 0, steps }
+    }
+
+    /// Builds a batch with its operation label and timestamp.
+    #[must_use]
+    pub fn recorded(label: impl Into<String>, at: u64, steps: Vec<UndoStep>) -> Self {
+        Self { label: label.into(), at, steps }
     }
 
     /// Whether the batch has no steps.
@@ -126,6 +147,15 @@ impl UndoBatch {
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
+}
+
+/// Both undo stacks without their submission sequences.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HistorySnapshot {
+    /// The undo stack, oldest first.
+    pub undo: Vec<UndoBatch>,
+    /// The redo stack, next to replay first.
+    pub redo: Vec<UndoBatch>,
 }
 
 /// The owned history.
@@ -140,6 +170,8 @@ pub struct History {
     /// Bumped on every `undo` and `redo`. A fresh batch captures it at
     /// submission and is refused if a replay intervened.
     replay_epoch: u64,
+    /// Monotonic snapshot change counter.
+    revision: u64,
 }
 
 impl History {
@@ -149,7 +181,18 @@ impl History {
         self.fork_epoch = self.fork_epoch.wrapping_add(1);
         self.next_seq = self.next_seq.wrapping_add(1);
         self.last_seq = self.next_seq;
+        self.touch();
         self.next_seq
+    }
+
+    /// The monotonic snapshot change counter.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// The current fork epoch. An undo captures it to guard its redo.
@@ -187,6 +230,7 @@ impl History {
             return false;
         }
         insert_by_seq(&mut self.undo, generation, batch, HISTORY_CAP, true);
+        self.touch();
         true
     }
 
@@ -204,6 +248,7 @@ impl History {
             return false;
         }
         insert_by_seq(&mut self.redo, generation, batch, usize::MAX, false);
+        self.touch();
         true
     }
 
@@ -212,6 +257,7 @@ impl History {
         let (seq, batch) = self.undo.pop()?;
         self.last_seq = seq;
         self.replay_epoch = self.replay_epoch.wrapping_add(1);
+        self.touch();
         Some((batch, self.fork_epoch))
     }
 
@@ -224,7 +270,43 @@ impl History {
         let (seq, batch) = self.redo.remove(0);
         self.last_seq = seq;
         self.replay_epoch = self.replay_epoch.wrapping_add(1);
+        self.touch();
         Some(batch)
+    }
+
+    /// The exact stack order of both stacks, without submission sequences.
+    #[must_use]
+    pub fn snapshot(&self) -> HistorySnapshot {
+        HistorySnapshot {
+            undo: self.undo.iter().map(|(_, batch)| batch.clone()).collect(),
+            redo: self.redo.iter().map(|(_, batch)| batch.clone()).collect(),
+        }
+    }
+
+    /// Adopt a snapshot as a fresh history.
+    ///
+    /// Each stack keeps its newest [`HISTORY_CAP`] entries. Sequences increase
+    /// across the adopted stacks, `next_seq` continues past them, and both
+    /// epochs reset so adopted entries follow the normal undo and redo path.
+    pub fn adopt(&mut self, snapshot: HistorySnapshot) {
+        let undo = keep_newest(snapshot.undo);
+        let redo = keep_newest(snapshot.redo);
+        self.undo.clear();
+        self.redo.clear();
+        let mut seq = 0_u64;
+        for batch in undo {
+            seq = seq.wrapping_add(1);
+            self.undo.push((seq, batch));
+        }
+        for batch in redo {
+            seq = seq.wrapping_add(1);
+            self.redo.push((seq, batch));
+        }
+        self.next_seq = seq;
+        self.last_seq = seq;
+        self.fork_epoch = 0;
+        self.replay_epoch = 0;
+        self.touch();
     }
 
     /// The undo depth.
@@ -238,6 +320,15 @@ impl History {
     pub fn redo_len(&self) -> usize {
         self.redo.len()
     }
+}
+
+/// Keep the newest entries of one stack, preserving their order.
+fn keep_newest(mut stack: Vec<UndoBatch>) -> Vec<UndoBatch> {
+    let excess = stack.len().saturating_sub(HISTORY_CAP);
+    if excess > 0 {
+        stack.drain(..excess);
+    }
+    stack
 }
 
 fn insert_by_seq(stack: &mut Vec<(u64, UndoBatch)>, seq: u64, batch: UndoBatch, cap: usize, trim: bool) {
@@ -382,5 +473,79 @@ mod tests {
             assert!(history.register(generation, batch(&index.to_string())));
         }
         assert_eq!(history.undo_len(), HISTORY_CAP);
+    }
+
+    #[test]
+    fn metadata_survives_snapshot_and_adopt() {
+        let mut history = History::default();
+        let generation = history.fork();
+        let recorded = UndoBatch::recorded("Copy", 1_766_500_000_000, batch("a").steps);
+        assert!(history.register(generation, recorded.clone()));
+        let (lifted, epoch) = history.undo().expect("the batch");
+        assert_eq!(lifted.label, "Copy");
+        assert_eq!(lifted.at, 1_766_500_000_000);
+        assert!(history.register_redo(history.generation(), lifted, epoch));
+        let snapshot = history.snapshot();
+        assert_eq!(snapshot.undo.len(), 0);
+        assert_eq!(snapshot.redo, vec![recorded]);
+        let mut adopted = History::default();
+        adopted.adopt(snapshot.clone());
+        assert_eq!(adopted.snapshot(), snapshot, "adopt then snapshot round-trips");
+    }
+
+    #[test]
+    fn adopt_preserves_order_and_caps_both_stacks_keeping_the_newest() {
+        let undo: Vec<UndoBatch> = (0..HISTORY_CAP + 5)
+            .map(|index| {
+                UndoBatch::recorded(
+                    format!("u{index}"),
+                    u64::try_from(index).expect("a small test index"),
+                    batch("x").steps,
+                )
+            })
+            .collect();
+        let redo: Vec<UndoBatch> = (0..HISTORY_CAP + 3)
+            .map(|index| {
+                UndoBatch::recorded(
+                    format!("r{index}"),
+                    u64::try_from(index).expect("a small test index"),
+                    batch("y").steps,
+                )
+            })
+            .collect();
+        let mut history = History::default();
+        history.adopt(super::HistorySnapshot { undo, redo });
+        let snapshot = history.snapshot();
+        assert_eq!(snapshot.undo.len(), HISTORY_CAP);
+        assert_eq!(snapshot.redo.len(), HISTORY_CAP);
+        assert_eq!(snapshot.undo.first().expect("oldest kept").label, "u5");
+        assert_eq!(snapshot.undo.last().expect("newest kept").label, format!("u{}", HISTORY_CAP + 4));
+        assert_eq!(snapshot.redo.first().expect("oldest kept").label, "r3");
+        assert_eq!(snapshot.redo.last().expect("newest kept").label, format!("r{}", HISTORY_CAP + 2));
+
+        assert_eq!(history.undo().expect("the newest undo").0.label, format!("u{}", HISTORY_CAP + 4));
+        assert_eq!(history.redo().expect("the oldest redo replays first").label, "r3");
+        let next = history.fork();
+        assert!(
+            next > 2 * u64::try_from(HISTORY_CAP).expect("a small history cap"),
+            "fresh sequences continue past adopted entries"
+        );
+    }
+
+    #[test]
+    fn mutations_advance_the_revision() {
+        let mut history = History::default();
+        let mut revision = history.revision();
+        let generation = history.fork();
+        assert!(history.revision() > revision);
+        revision = history.revision();
+        assert!(history.register(generation, batch("a")));
+        assert!(history.revision() > revision);
+        revision = history.revision();
+        assert!(history.undo().is_some());
+        assert!(history.revision() > revision);
+        revision = history.revision();
+        history.adopt(super::HistorySnapshot::default());
+        assert!(history.revision() > revision);
     }
 }

@@ -507,6 +507,7 @@ impl StatusBarSettings {
             | ConfigChange::DualPane(_)
             | ConfigChange::RestoreSession(_)
             | ConfigChange::ResizeEdges(_)
+            | ConfigChange::PersistUndo(_)
             | ConfigChange::DebugOverlay(_)
             | ConfigChange::DebugOverlayCorner(_)
             | ConfigChange::WindowedRendering(_)

@@ -592,6 +592,8 @@ pub(crate) struct ShellState {
     dual_pane: bool,
     /// Whether the last session is restored on startup.
     restore_session: bool,
+    /// Whether undo and redo survive a restart.
+    persist_undo: bool,
     resize_edges: bool,
     status_bar: StatusBarSettings,
     overlay: OverlayState,

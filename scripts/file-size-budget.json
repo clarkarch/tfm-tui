@@ -2,11 +2,11 @@
   "default": 600,
   "files": {
     "src/config/loader.rs": 1019,
-    "src/config/schema/mod.rs": 1563,
-    "src/config/settings.rs": 644,
+    "src/config/schema/mod.rs": 1554,
+    "src/config/settings.rs": 640,
     "src/notify/model.rs": 631,
-    "src/ops/mod.rs": 711,
-    "src/shell/context_settings_view.rs": 750,
+    "src/ops/mod.rs": 609,
+    "src/shell/context_settings_view.rs": 744,
     "src/theme/assets.rs": 3595
   }
 }

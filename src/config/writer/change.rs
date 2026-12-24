@@ -191,6 +191,8 @@ pub enum ConfigChange {
     RestoreSession(bool),
     /// Change whether the region edges show their drag handles.
     ResizeEdges(bool),
+    /// Change whether undo and redo are persisted across restarts.
+    PersistUndo(bool),
     /// Change whether thumbnails are generated.
     Thumbnails(bool),
     /// Change the largest thumbnail source in MiB.
@@ -258,6 +260,7 @@ impl ConfigChange {
             Self::WheelStep(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::WheelStep),
             Self::RestoreSession(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::RestoreSession),
             Self::ResizeEdges(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::ResizeEdges),
+            Self::PersistUndo(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::PersistUndo),
             Self::PreviewWidth(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Width),
             Self::PreviewEnabled(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Enabled),
             Self::PreviewWrap(_) => ConfigKey::Preview(crate::config::schema::PreviewKey::Wrap),
@@ -417,6 +420,7 @@ impl ConfigChange {
             | Self::DualPane(_)
             | Self::RestoreSession(_)
             | Self::ResizeEdges(_)
+            | Self::PersistUndo(_)
             | Self::StatusBarEnabled(_)
             | Self::StatusBarPadding(_)
             | Self::StatusBarShowSize(_)
@@ -502,6 +506,7 @@ impl ConfigChange {
             | Self::DualPane(enabled)
             | Self::RestoreSession(enabled)
             | Self::ResizeEdges(enabled)
+            | Self::PersistUndo(enabled)
             | Self::StatusBarEnabled(enabled)
             | Self::StatusBarShowSize(enabled)
             | Self::StatusBarShowHidden(enabled)

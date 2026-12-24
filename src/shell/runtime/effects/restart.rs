@@ -118,6 +118,7 @@ fn flush(runtime: &mut ShellRuntime, app: &App) {
         pool.shutdown();
     }
     runtime.save_session_now();
+    runtime.journal_quit();
     runtime.save.flush();
 }
 

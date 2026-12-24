@@ -19,6 +19,7 @@ settings_getters! {
         tab_bar: bool,
         dual_pane: bool,
         restore_session: bool,
+        persist_undo: bool,
         resize_edges: bool,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
@@ -215,6 +216,7 @@ impl ShellState {
         .with_tab_bar(self.tab_bar)
         .with_dual_pane(self.dual_pane)
         .with_restore_session(self.restore_session)
+        .with_persist_undo(self.persist_undo)
     }
     /// The latest Settings save failure.
     #[must_use]
@@ -293,6 +295,7 @@ impl ShellState {
             ConfigChange::TabBar(enabled) => self.tab_bar = *enabled,
             ConfigChange::DualPane(enabled) => self.dual_pane = *enabled,
             ConfigChange::RestoreSession(enabled) => self.restore_session = *enabled,
+            ConfigChange::PersistUndo(enabled) => self.persist_undo = *enabled,
             ConfigChange::ResizeEdges(enabled) => self.resize_edges = *enabled,
             ConfigChange::StatusBarEnabled(_)
             | ConfigChange::StatusBarAlign(_)

@@ -357,6 +357,10 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "true" }
     }
 
+    pub(super) fn persist_undo() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
+
     pub(super) fn thumbnail_fit() -> Self {
         Self { expected: "one of fit, crop, stretch", fallback: "'fit'" }
     }

@@ -33,11 +33,12 @@ mod sidebar;
 
 pub use crate::config::fun::FunKey;
 pub use animation::AnimationKey;
+pub use behavior::BehaviorKey;
 pub use category::SettingsCategory;
 
 use behavior::{
-    DOUBLE_CLICK_MS_SPEC, DRAG_THRESHOLD_CELLS_SPEC, LOADING_DELAY_MS_SPEC, RESIZE_EDGES_SPEC, RESTORE_SESSION_SPEC,
-    SMOOTH_SCROLL_MS_SPEC, SMOOTH_SCROLLING_SPEC, WHEEL_STEP_SPEC,
+    DOUBLE_CLICK_MS_SPEC, DRAG_THRESHOLD_CELLS_SPEC, LOADING_DELAY_MS_SPEC, PERSIST_UNDO_SPEC, RESIZE_EDGES_SPEC,
+    RESTORE_SESSION_SPEC, SMOOTH_SCROLL_MS_SPEC, SMOOTH_SCROLLING_SPEC, WHEEL_STEP_SPEC,
 };
 pub use error::ValidationError;
 pub(crate) use legacy::{legacy_key, legacy_section_rank, legacy_value};
@@ -173,27 +174,6 @@ pub enum TerminalKey {
     OpenAtHome,
     /// The shell program override, empty for `$SHELL`.
     Shell,
-}
-
-/// One cross-surface interaction threshold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BehaviorKey {
-    /// The double-click window in milliseconds.
-    DoubleClickMs,
-    /// The movement in cells before a press becomes a drag.
-    DragThresholdCells,
-    /// The delay before the loading placeholder paints.
-    LoadingDelayMs,
-    /// The wheel step per notch.
-    WheelStep,
-    /// Whether wheel and focus scrolls glide.
-    SmoothScrolling,
-    /// The drain budget for one scroll burst in milliseconds.
-    SmoothScrollMs,
-    /// Whether the last session is restored on startup.
-    RestoreSession,
-    /// Whether the region edges show their drag handles.
-    ResizeEdges,
 }
 
 /// One status bar setting.
@@ -1279,6 +1259,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     SMOOTH_SCROLL_MS_SPEC,
     RESTORE_SESSION_SPEC,
     RESIZE_EDGES_SPEC,
+    PERSIST_UNDO_SPEC,
     NOTIFICATION_DURATION_SPEC,
     NOTIFICATION_VERBOSITY_SPEC,
     NOTIFICATION_DESKTOP_SPEC,
@@ -1903,7 +1884,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 314);
+        assert_eq!(rows.len(), 315);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1943,7 +1924,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // eight aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 197);
+        assert_eq!(rows.len(), 198);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2030,46 +2011,47 @@ mod tests {
         assert_eq!(rows[83].label, "Smooth scroll duration");
         assert_eq!(rows[84].label, "Restore session");
         assert_eq!(rows[85].label, "Mouse resize");
-        assert_eq!(rows[86].label, "Toast duration");
-        assert_eq!(rows[87].label, "Verbosity");
-        assert_eq!(rows[88].label, "Desktop notices");
-        assert_eq!(rows[89].label, "Toast position");
-        assert_eq!(rows[90].label, "Progress bar");
-        assert_eq!(rows[91].label, "Show icons");
-        assert_eq!(rows[93].label, "Keymap preset");
-        assert_eq!(rows[94].label, "Right-click menus");
-        assert_eq!(rows[95].label, "Show icons");
-        assert_eq!(rows[96].label, "Show shortcut hints");
-        assert_eq!(rows[97].label, "Count items in labels");
-        assert_eq!(rows[98].label, "Show target header");
-        assert_eq!(rows[99].label, "Show Customize row");
-        assert_eq!(rows[100].label, "Type-ahead");
-        assert_eq!(rows[101].label, "Animate reordering");
-        assert_eq!(rows[102].label, "Reorder length");
-        assert_eq!(rows[103].label, "Windowed rendering");
-        assert_eq!(rows[104].label, "Streamed loading");
-        assert_eq!(rows[105].label, "Thumbnails");
-        assert_eq!(rows[106].label, "Thumbnail file cap");
-        assert_eq!(rows[107].label, "Thumbnail cache");
-        assert_eq!(rows[108].label, "Icon cache");
-        assert_eq!(rows[109].label, "Archive index cache");
-        assert_eq!(rows[110].label, "Debug overlay");
-        assert_eq!(rows[111].label, "Corner");
+        assert_eq!(rows[86].label, "Persistent undo");
+        assert_eq!(rows[87].label, "Toast duration");
+        assert_eq!(rows[88].label, "Verbosity");
+        assert_eq!(rows[89].label, "Desktop notices");
+        assert_eq!(rows[90].label, "Toast position");
+        assert_eq!(rows[91].label, "Progress bar");
+        assert_eq!(rows[92].label, "Show icons");
+        assert_eq!(rows[94].label, "Keymap preset");
+        assert_eq!(rows[95].label, "Right-click menus");
+        assert_eq!(rows[96].label, "Show icons");
+        assert_eq!(rows[97].label, "Show shortcut hints");
+        assert_eq!(rows[98].label, "Count items in labels");
+        assert_eq!(rows[99].label, "Show target header");
+        assert_eq!(rows[100].label, "Show Customize row");
+        assert_eq!(rows[101].label, "Type-ahead");
+        assert_eq!(rows[102].label, "Animate reordering");
+        assert_eq!(rows[103].label, "Reorder length");
+        assert_eq!(rows[104].label, "Windowed rendering");
+        assert_eq!(rows[105].label, "Streamed loading");
+        assert_eq!(rows[106].label, "Thumbnails");
+        assert_eq!(rows[107].label, "Thumbnail file cap");
+        assert_eq!(rows[108].label, "Thumbnail cache");
+        assert_eq!(rows[109].label, "Icon cache");
+        assert_eq!(rows[110].label, "Archive index cache");
+        assert_eq!(rows[111].label, "Debug overlay");
+        assert_eq!(rows[112].label, "Corner");
         assert!(rows[..8].iter().all(|row| row.category == SettingsCategory::Appearance));
         assert!(rows[8..29].iter().all(|row| row.category == SettingsCategory::FileView));
         assert!(rows[29..41].iter().all(|row| row.category == SettingsCategory::Sidebar));
         assert!(rows[41..54].iter().all(|row| row.category == SettingsCategory::Preview));
         assert!(rows[54..62].iter().all(|row| row.category == SettingsCategory::Terminal));
         assert!(rows[62..78].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[78..86].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert!(rows[86..93].iter().all(|row| row.category == SettingsCategory::Notifications));
-        assert_eq!(rows[93].category, SettingsCategory::Keys);
-        assert!(rows[94..103].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[103..110].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[110..114].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert!(rows[114..117].iter().all(|row| row.category == SettingsCategory::Fun));
-        assert_eq!(rows[117..].len(), 80, "the directory-bar aliases are hidden");
-        assert!(rows[117..].iter().all(|row| row.category == SettingsCategory::Animations));
+        assert!(rows[78..87].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert!(rows[87..94].iter().all(|row| row.category == SettingsCategory::Notifications));
+        assert_eq!(rows[94].category, SettingsCategory::Keys);
+        assert!(rows[95..104].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[104..111].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[111..115].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[115..118].iter().all(|row| row.category == SettingsCategory::Fun));
+        assert_eq!(rows[118..].len(), 80, "the directory-bar aliases are hidden");
+        assert!(rows[118..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2088,38 +2070,37 @@ mod tests {
         assert_eq!(rows[25].help, "Dim dotfiles and their icons.");
         assert_eq!(rows[26].help, "Show identity, lock, and link artwork on folder tiles.");
         assert_eq!(rows[33].help, "Show the icon for each user folder.");
-        assert_eq!(rows[86].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[87].help, "Show every toast, results only, or errors only. Errors always show.");
-        assert_eq!(rows[88].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[89].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
-        assert_eq!(rows[90].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
-        assert_eq!(rows[91].help, "Show a level icon on each toast; off colors the sentence by level.");
-        assert_eq!(rows[94].help, "Open the menu on right click.");
-        assert_eq!(rows[103].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[104].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[87].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[88].help, "Show every toast, results only, or errors only. Errors always show.");
+        assert_eq!(rows[89].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[90].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
+        assert_eq!(rows[91].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
+        assert_eq!(rows[92].help, "Show a level icon on each toast; off colors the sentence by level.");
+        assert_eq!(rows[95].help, "Open the menu on right click.");
+        assert_eq!(rows[104].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[105].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
             rows[80].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
         assert_eq!(rows[82].help, "Glide wheel notches and focus reveals instead of jumping.");
         assert_eq!(rows[83].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[105].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[106].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[107].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[108].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[109].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[110].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[111].help, "Choose where the panel sits.");
+        assert_eq!(rows[106].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[107].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[108].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[109].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[110].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[111].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[112].help, "Choose where the panel sits.");
         assert!(rows[82].tradeoff.is_some());
         assert!(rows[83].tradeoff.is_some());
-        assert!(rows[86].tradeoff.is_some());
-        assert!(rows[87].tradeoff.is_none());
-        assert!(rows[88].tradeoff.is_some());
-        assert!(rows[89].tradeoff.is_none());
+        assert!(rows[87].tradeoff.is_some());
+        assert!(rows[88].tradeoff.is_none());
+        assert!(rows[89].tradeoff.is_some());
         assert!(rows[90].tradeoff.is_none());
         assert!(rows[91].tradeoff.is_none());
-        assert!(rows[93].tradeoff.is_some());
-        assert!(rows[103].tradeoff.is_some());
+        assert!(rows[92].tradeoff.is_none());
+        assert!(rows[94].tradeoff.is_some());
         assert!(rows[104].tradeoff.is_some());
         assert!(rows[105].tradeoff.is_some());
         assert!(rows[106].tradeoff.is_some());
@@ -2127,7 +2108,8 @@ mod tests {
         assert!(rows[108].tradeoff.is_some());
         assert!(rows[109].tradeoff.is_some());
         assert!(rows[110].tradeoff.is_some());
-        assert!(rows[111].tradeoff.is_none());
+        assert!(rows[111].tradeoff.is_some());
+        assert!(rows[112].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[7].tradeoff.is_some());
@@ -2573,6 +2555,16 @@ mod tests {
             super::legacy_key("ui", "restore-session"),
             Some(ConfigKey::Behavior(super::BehaviorKey::RestoreSession))
         );
+        assert_eq!(super::legacy_key("ui", "persist-undo"), Some(ConfigKey::Behavior(super::BehaviorKey::PersistUndo)));
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::PersistUndo), &Value::Boolean(true)),
+            Ok(super::SettingValue::Boolean(true))
+        );
+        assert_eq!(
+            validate(ConfigKey::Behavior(super::BehaviorKey::PersistUndo), &Value::String("yes".to_owned())),
+            Err(super::ValidationError::persist_undo())
+        );
+        assert_eq!(super::ValidationError::persist_undo().fallback, "false");
         assert_eq!(
             super::legacy_key("ui", "recursive-search"),
             Some(ConfigKey::FileView(FileViewKey::RecursiveSearch))

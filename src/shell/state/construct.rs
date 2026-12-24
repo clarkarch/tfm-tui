@@ -72,6 +72,7 @@ impl ShellState {
             tab_bar: browser.tab_bar(),
             dual_pane: browser.dual_pane(),
             restore_session: behavior.restore_session(),
+            persist_undo: behavior.persist_undo(),
             resize_edges: behavior.resize_edges(),
             status_bar,
             overlay: OverlayState::new(advanced.enabled(), advanced.corner()),

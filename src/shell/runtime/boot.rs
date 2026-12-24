@@ -262,6 +262,8 @@ impl ShellRuntime {
             clipboard: None,
             next_clipboard: 0,
             undo_history: crate::ops::History::default(),
+            clock: Arc::new(super::journal::epoch_ms),
+            journal: super::journal::JournalPersistence::new(proxy.clone()),
             command_jobs: std::collections::HashMap::new(),
             pending_dialog: None,
             pending_entries: None,
@@ -293,6 +295,7 @@ impl ShellRuntime {
         // override a configured single pane, and a configured split shows the
         // remembered second pane after a single-pane session.
         runtime.set_dual_pane(app, runtime.state.dual_pane());
+        runtime.journal_boot();
         if runtime.places_environment.is_none() {
             runtime.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
         }

@@ -70,6 +70,13 @@ pub(crate) enum RuntimeEvent {
         /// The failure text, when the write failed.
         result: Result<(), String>,
     },
+    /// One journal write or clear settled.
+    JournalSaved {
+        /// The stamped generation.
+        generation: u64,
+        /// The failure text, when the write or clear failed.
+        result: Result<(), String>,
+    },
     /// The folder watch should drain its fd.
     FolderPoll {
         /// The pane that owns the watch.

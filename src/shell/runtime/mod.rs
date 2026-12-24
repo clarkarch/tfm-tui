@@ -47,6 +47,7 @@ mod handle;
 mod icons;
 mod input;
 mod install;
+mod journal;
 mod listing;
 mod manage;
 mod memory;
@@ -313,6 +314,10 @@ struct ShellRuntime {
     clipboard: Option<notify_ops::Clipboard>,
     next_clipboard: u64,
     undo_history: crate::ops::History,
+    /// The wall clock for undo batch metadata and journal expiry.
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Persistent undo journal state and its bounded worker.
+    journal: journal::JournalPersistence,
     command_jobs: std::collections::HashMap<crate::ops::OpId, String>,
     pending_dialog: Option<dialogs::DialogFollowup>,
     pending_entries: Option<notify_ops::PendingConflict>,
@@ -405,6 +410,7 @@ impl ShellRuntime {
             pool.shutdown();
         }
         self.save_session_now();
+        self.journal_quit();
         dispatch::status::cancel_timer(self, app);
         if let Some(timer) = self.memory_timer.take() {
             app.cancel_timer(timer);
@@ -523,6 +529,14 @@ mod tests {
     }
 
     pub(super) fn thumbnail_runtime(app: &TestApp, tree: &TempTree) -> Rc<std::cell::RefCell<ShellRuntime>> {
+        behavior_runtime(app, tree, crate::config::BehaviorSettings::default())
+    }
+
+    pub(super) fn behavior_runtime(
+        app: &TestApp,
+        tree: &TempTree,
+        behavior: crate::config::BehaviorSettings,
+    ) -> Rc<std::cell::RefCell<ShellRuntime>> {
         let settings = ThemeSettings::default();
         let runtime = Rc::new(std::cell::RefCell::new(ShellRuntime::new(
             app,
@@ -534,7 +548,7 @@ mod tests {
                 sidebar: crate::config::SidebarSettings::default(),
                 icons: IconSettings::default(),
                 browser: BrowserSettings::default(),
-                behavior: crate::config::BehaviorSettings::default(),
+                behavior,
                 preview: crate::config::PreviewSettings::default(),
                 terminal: crate::config::TerminalSettings::default(),
                 status_bar: crate::config::StatusBarSettings::default(),

@@ -188,6 +188,9 @@ impl ShellRuntime {
         if self.state.restore_session() != config.behavior.restore_session() {
             changes.push(ConfigChange::RestoreSession(config.behavior.restore_session()));
         }
+        if self.state.persist_undo() != config.behavior.persist_undo() {
+            changes.push(ConfigChange::PersistUndo(config.behavior.persist_undo()));
+        }
 
         let terminal = self.state.terminal().clone();
         if terminal.enabled() != config.terminal.enabled() {
