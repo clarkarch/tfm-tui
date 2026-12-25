@@ -241,17 +241,22 @@ pub(super) fn member_self_drop(
     target: &Target,
     destination: &Path,
     payload: &Payload,
+    wire: bool,
 ) {
     let real_dir = !scheme::is_archive_address(destination)
         && sys::stat::stat(destination).is_ok_and(|metadata| sys::stat::is_dir(&metadata));
     if !payload.all_members() || target.is_trash() || !real_dir {
         runtime.dnd.log("member self drop refused");
         runtime.push_info(app, "Can't drop: archive items extract only into a folder.");
-        super::dnd::write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+        if wire {
+            super::dnd::write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+        }
         return;
     }
     runtime.dnd.log(&format!("member self drop into {}", destination.display()));
-    super::dnd::write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+    if wire {
+        super::dnd::write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+    }
     runtime.extract_member_groups(app, destination, payload);
 }
 

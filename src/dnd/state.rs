@@ -52,6 +52,9 @@
 //!   the sent count. A session that carried a self drop skips both, because the
 //!   drop's target already handled the payload inside the app.
 //! - `Shutdown` cancels the epilogue, clears the session, and is idempotent.
+//! - A tripped release writes no terminal frame itself: it emits the payload,
+//!   target, and copy flag so the runtime can route a local drop on a terminal
+//!   without OSC 72 or a ctrl+drag that declined the offer.
 //! - The incoming drop owns the pointer whenever it is live, and `Cancel` or
 //!   `Shutdown` also clears it through its own leave and shutdown endings. The
 //!   terminal's `End` feeds the same leave.
@@ -335,6 +338,15 @@ pub enum DndEvent {
     Fetch(remote::Event),
 }
 
+/// Which side finished a self-drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropSource {
+    /// A local pointer gesture: no OSC 72 session answered the offer.
+    Local,
+    /// An outgoing OSC 72 session answered by the terminal.
+    Session,
+}
+
 /// One effect the runtime applies after a transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DndEffect {
@@ -359,7 +371,16 @@ pub enum DndEffect {
     /// Serve the payload entry at one zero-based index.
     Serve(u32),
     /// Route a finished self-drop to a target, or reject it when absent.
-    SelfDrop(Option<Target>),
+    SelfDrop {
+        /// Whether the drop came from a local gesture or a terminal session.
+        source: DropSource,
+        /// The resolved drop target, if any.
+        target: Option<Target>,
+        /// The payload the gesture carried.
+        payload: Payload,
+        /// Whether the press asked for a copy instead of a move.
+        copy: bool,
+    },
     /// Trash these source paths.
     Trash(Vec<PathBuf>),
     /// Push one toast.
@@ -786,7 +807,7 @@ pub(super) fn count(payload: &Payload) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dnd, DndEffect, DndEvent, Op, Payload, PendingItem, PendingToggle, PressMods, Target};
+    use super::{Dnd, DndEffect, DndEvent, DropSource, Op, Payload, PendingItem, PendingToggle, PressMods, Target};
     use std::path::PathBuf;
 
     fn item(name: &str) -> PendingItem {
@@ -1123,7 +1144,10 @@ mod tests {
         let _ = press_plain(&mut machine, &["a"], None);
         let _ = machine.transition(DndEvent::Offer, 1);
         let effects = machine.transition(DndEvent::SelfDrop { target: Some(folder("dir")), at: Some((3, 4)) }, 1);
-        assert!(effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            DndEffect::SelfDrop { source: DropSource::Session, target: Some(target), .. } if *target == folder("dir")
+        )));
     }
 
     #[test]
@@ -1135,7 +1159,10 @@ mod tests {
             let _ = machine.transition(DndEvent::SelfHover { target: Some(folder("dir")), at: Some((3, 4)) }, 1);
             let effects = machine.transition(DndEvent::SelfDrop { target: None, at }, 1);
             assert!(
-                effects.contains(&DndEffect::SelfDrop(Some(folder("dir")))),
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    DndEffect::SelfDrop { source: DropSource::Session, target: Some(target), .. } if *target == folder("dir")
+                )),
                 "the stored hover names the identity even when the drop cell resolves nothing: {at:?}"
             );
         }
@@ -1199,6 +1226,49 @@ mod tests {
         );
         assert!(payload.items()[0].path.starts_with("archive://"));
         assert!(!Payload::new(vec![PendingItem::real("/t/a".into(), false)]).all_members());
+    }
+
+    #[test]
+    fn a_tripped_release_emits_its_payload_for_a_local_drop() {
+        for alt in [false, true] {
+            let mut machine = Dnd::new();
+            let _ = machine.transition(
+                DndEvent::PressEntry {
+                    payload: payload(&["a"]),
+                    collapse: None,
+                    pending: None,
+                    mods: PressMods { ctrl: false, shift: false, alt },
+                    at: (10, 10),
+                },
+                1,
+            );
+            let _ = machine.transition(DndEvent::Move((10, 12)), 1);
+            let _ = machine.transition(DndEvent::Hover(Some(folder("dir"))), 1);
+            let effects = machine.transition(DndEvent::Release((10, 12)), 1);
+            assert!(
+                effects.iter().any(|effect| matches!(
+                    effect,
+                    DndEffect::SelfDrop {
+                        source: DropSource::Local,
+                        target: Some(target),
+                        payload,
+                        copy,
+                    } if *target == folder("dir") && payload.len() == 1 && *copy == alt
+                )),
+                "the release carries the target, payload, and copy flag: alt={alt}"
+            );
+            assert!(!machine.is_live());
+        }
+    }
+
+    #[test]
+    fn a_release_over_a_gap_emits_no_local_drop() {
+        let mut machine = Dnd::new();
+        let _ = press_plain(&mut machine, &["a"], None);
+        let _ = machine.transition(DndEvent::Move((10, 12)), 1);
+        let effects = machine.transition(DndEvent::Release((10, 12)), 1);
+        assert!(!effects.iter().any(|effect| matches!(effect, DndEffect::SelfDrop { .. })));
+        assert!(!machine.is_live());
     }
 
     #[test]

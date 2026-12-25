@@ -290,7 +290,9 @@ impl ShellRuntime {
                 }
                 DndEffect::Write(frame) => super::dnd::write(self, app, &frame),
                 DndEffect::Serve(index) => super::dnd::serve(self, app, index),
-                DndEffect::SelfDrop(target) => super::dnd::self_drop(self, app, target),
+                DndEffect::SelfDrop { source, target, payload, copy } => {
+                    super::dnd::self_drop(self, app, source, target, &payload, copy);
+                }
                 DndEffect::Trash(paths) => {
                     let paths = super::dnd::real_paths(paths);
                     self.trash_paths(app, paths, None);
@@ -442,6 +444,10 @@ impl ShellRuntime {
     }
 
     /// The left button came up after a row press.
+    ///
+    /// The release cell is authoritative: it is fed as the final move and
+    /// resolves the target before the machine commits a local drop, so a last
+    /// drag cell that never arrived cannot drop on the previous hover.
     pub(super) fn release(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         if !self.dnd.is_live() {
             return;
@@ -450,6 +456,12 @@ impl ShellRuntime {
         self.dnd.log(&format!("release cell={column},{row}"));
         self.stop_edge_scroll(app);
         self.view.set_band(self.active_side(), None);
+        self.feed_dnd(app, DndEvent::Move((column, row)));
+        if self.dnd.is_tripped() {
+            self.dnd_hover_crumb = self.crumb_hover(column, row);
+            let target = self.drop_target(column, row);
+            self.feed_dnd(app, DndEvent::Hover(target));
+        }
         self.feed_dnd(app, DndEvent::Release((column, row)));
         if let Some(pending) = self.dnd.pending().cloned() {
             self.active_pane_mut().click_state = ClickState::None;

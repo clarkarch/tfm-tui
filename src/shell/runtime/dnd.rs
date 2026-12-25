@@ -25,7 +25,7 @@
 
 use super::ShellRuntime;
 use super::terminal::TerminalHost;
-use crate::dnd::{DndEvent, FetchEvent, IncomingEvent, Op, Target, protocol, remote};
+use crate::dnd::{DndEvent, DropSource, FetchEvent, IncomingEvent, Op, Payload, Target, protocol, remote};
 use crate::fs::location::Location;
 use crate::shell::state::ShellEffect;
 use crate::sys;
@@ -56,7 +56,7 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
         protocol::MetaKind::Landed => {
             if runtime.dnd.is_session_live() {
                 let target = cell(&meta).and_then(|(column, row)| runtime.drop_target(column, row));
-                let payload = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
+                let payload = runtime.dnd.session_payload().map(Payload::paths).unwrap_or_default();
                 runtime.dnd.log(&format!(
                     "self drop kind={:?} payload={payload:?} hovered={:?}",
                     target.as_ref().map(target_label),
@@ -384,26 +384,45 @@ pub(super) fn real_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Route one finished self-drop to its target.
-pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Target>) {
+///
+/// A terminal session answers the wire handshake; a local gesture writes no
+/// frames because the terminal never offered or started the drag.
+pub(super) fn self_drop(
+    runtime: &mut ShellRuntime,
+    app: &App,
+    source: DropSource,
+    target: Option<Target>,
+    payload: &Payload,
+    copy: bool,
+) {
+    let wire = source == DropSource::Session;
     match target {
         None => {
             runtime.dnd.log("self drop rejected");
-            write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
-        }
-        Some(Target::Terminal) => {
-            let paths = runtime.dnd.session_payload().map(crate::dnd::Payload::paths).unwrap_or_default();
-            runtime.dnd.log(&format!("self drop terminal {}", crate::terminal::paste::paste_text(&paths)));
-            if runtime.terminal.paste_paths(&paths) {
-                runtime.dnd.log("self drop pasted");
-                write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
-            } else {
-                runtime.dnd.log("self drop terminal refused");
-                runtime.push_info(app, "Can't drop: the terminal can't take it.");
+            if wire {
                 write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
             }
         }
+        Some(Target::Terminal) => {
+            let paths = payload.paths();
+            runtime.dnd.log(&format!("self drop terminal {}", crate::terminal::paste::paste_text(&paths)));
+            if runtime.terminal.paste_paths(&paths) {
+                runtime.dnd.log("self drop pasted");
+                if wire {
+                    write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+                }
+            } else {
+                runtime.dnd.log("self drop terminal refused");
+                runtime.push_info(app, "Can't drop: the terminal can't take it.");
+                if wire {
+                    write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+                }
+            }
+        }
         Some(Target::Tab { index, path }) => {
-            write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            if wire {
+                write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            }
             runtime.dnd.log(&format!("self drop on tab {index} opens {}", path.display()));
             runtime.select_tab(app, index);
             runtime.navigate_fresh(app, Location::Directory(path), None);
@@ -411,25 +430,28 @@ pub(super) fn self_drop(runtime: &mut ShellRuntime, app: &App, target: Option<Ta
         Some(target) => {
             let Some(destination) = super::gesture::resolve_drop_target(runtime, &target) else {
                 runtime.dnd.log("self drop target vanished");
-                write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+                if wire {
+                    write_frame(runtime, app, &protocol::cancel_drop(), "cancel drop");
+                }
                 return;
             };
             runtime.activate_for_destination(app, &destination);
-            let payload = runtime.dnd.session_payload().cloned().unwrap_or_default();
             if payload.any_member() {
-                super::archive::member_self_drop(runtime, app, &target, &destination, &payload);
+                super::archive::member_self_drop(runtime, app, &target, &destination, payload, wire);
                 return;
             }
-            write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            if wire {
+                write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
+            }
             if target.is_trash() {
                 runtime.dnd.log("self drop trashes");
                 runtime.trash_paths(app, payload.paths(), None);
-            } else if runtime.dnd.press_alt() {
+            } else if copy {
                 runtime.dnd.log(&format!("self drop copies into {}", destination.display()));
-                runtime.copy_into(app, destination, &payload);
+                runtime.copy_into(app, destination, payload);
             } else {
                 runtime.dnd.log(&format!("self drop into {}", destination.display()));
-                runtime.move_into(app, destination, &payload);
+                runtime.move_into(app, destination, payload);
             }
         }
     }

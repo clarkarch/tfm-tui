@@ -4,7 +4,7 @@
 //! the press, trip, hover, band, and release bodies. Exactly one of `Pressed`
 //! and `Band` can exist, and only `Pressed` can trip.
 
-use super::state::{Dnd, DndEffect, Local, Point, Target, count, past};
+use super::state::{Dnd, DndEffect, DropSource, Local, Point, Target, count, past};
 use std::path::PathBuf;
 
 impl Dnd {
@@ -84,12 +84,27 @@ impl Dnd {
         self.end_press()
     }
     /// End the gesture on a release, with the release cell as the last move.
+    ///
+    /// A tripped release carries its resolved target, payload, and copy flag as
+    /// one self-drop effect, so a terminal without OSC 72 and a ctrl+drag that
+    /// declined the offer both land through the same runtime route.
     pub(super) fn released(&mut self, at: Point, threshold: u16) -> Vec<DndEffect> {
         if let Local::Band { origin, current, tripped, hits } = &mut self.local {
             let moved = *tripped || past(*origin, at, threshold);
             *current = at;
             let hits = hits.clone();
             return self.end_band(moved, &hits);
+        }
+        if let Local::Tripped { payload, hover, .. } = &self.local {
+            let payload = payload.clone();
+            let target = hover.clone();
+            let copy = self.press_alt();
+            let mut effects = self.end_effects();
+            self.local = Local::Idle;
+            if let Some(target) = target {
+                effects.push(DndEffect::SelfDrop { source: DropSource::Local, target: Some(target), payload, copy });
+            }
+            return effects;
         }
         // A release past the threshold is a drag even when no move arrived:
         // it never clicks, toggles, or collapses.

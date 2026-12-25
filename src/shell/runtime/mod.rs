@@ -4960,6 +4960,68 @@ mod tests {
     }
 
     #[test]
+    fn a_ctrl_drag_release_moves_onto_a_folder_without_a_session() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::CTRL);
+        let folder = row_cell(&app, &runtime, 0);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::CTRL,
+        );
+        assert!(
+            matches!(
+                runtime.borrow().dnd_hover,
+                Some(crate::dnd::Target::Folder { ref path, .. }) if path == &tree.root.join("a-folder")
+            ),
+            "the drag hovers the folder tile"
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            folder,
+            Modifiers::CTRL,
+        );
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.root.join("a-folder/b.txt").is_file()),
+            "the local drop moves into the folder"
+        );
+        assert!(!tree.root.join("b.txt").exists(), "the source leaves");
+        assert!(dnd_frames(&app).is_empty(), "a local drop writes no OSC 72 frames");
+    }
+
+    #[test]
+    fn a_plain_drag_release_moves_onto_a_place_without_a_terminal_session() {
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = dnd_press(&app, &runtime, 1, Modifiers::NONE);
+        let place = place_cell(&app, &runtime, 0);
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Drag(opentui::prelude::MouseButton::Left),
+            place,
+            Modifiers::NONE,
+        );
+        pointer(
+            &app,
+            opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left),
+            place,
+            Modifiers::NONE,
+        );
+        assert!(
+            app.wait_until(Duration::from_secs(5), || tree.places_home.join("b.txt").is_file()),
+            "a terminal without OSC 72 still drops onto a place"
+        );
+        assert!(dnd_frames(&app).is_empty(), "a local drop writes no OSC 72 frames");
+    }
+
+    #[test]
     fn escape_cancels_without_toggling() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
@@ -5501,7 +5563,15 @@ mod tests {
             trip,
             Modifiers::CTRL,
         );
-        assert!(app.render().text().contains("Moving 1 item"), "the ghost follows the trip");
+        let frame = app.render();
+        assert!(frame.text().contains("Moving 1 item"), "the ghost follows the trip");
+        let accent = crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.accent);
+        let (ghost_x, ghost_y) = cell_at(trip.0.saturating_add(1), trip.1.saturating_add(1));
+        assert_eq!(
+            frame.cell(ghost_x, ghost_y).map(|cell| cell.bg),
+            Some(accent),
+            "the ghost fill takes the main accent"
+        );
         pointer(&app, opentui::prelude::MouseEventKind::Up(opentui::prelude::MouseButton::Left), trip, Modifiers::CTRL);
         assert!(!app.render().text().contains("Moving 1 item"), "the release hides it");
     }

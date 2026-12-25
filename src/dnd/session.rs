@@ -4,7 +4,9 @@
 //! the offer, the announced operation, the self hover and drop, serving, the
 //! tokenized end epilogue, and the shutdown.
 
-use super::state::{Dnd, DndEffect, END_EPILOGUE_MS, Live, Local, Op, Payload, Point, SelfDrop, Target, count};
+use super::state::{
+    Dnd, DndEffect, DropSource, END_EPILOGUE_MS, Live, Local, Op, Payload, Point, SelfDrop, Target, count,
+};
 use crate::notify::Level;
 use crate::notify::text::items;
 
@@ -81,6 +83,7 @@ impl Dnd {
     /// coordinate) while the hover still names the identity the user chose.
     pub(super) fn landed(&mut self, target: Option<Target>, _at: Option<Point>) -> Vec<DndEffect> {
         self.dragging();
+        let copy = self.press_alt();
         let Live::Dragging { payload, hover, self_drop, .. } = &mut self.live else {
             return Vec::new();
         };
@@ -88,7 +91,12 @@ impl Dnd {
         *hover = None;
         let target = target.or(stored).filter(|target| target.path().is_none_or(|path| !payload.contains(path)));
         *self_drop = if target.is_some() { SelfDrop::Done } else { SelfDrop::Rejected };
-        vec![DndEffect::Hover(None), DndEffect::Ghost(None), DndEffect::SelfDrop(target)]
+        let payload = payload.clone();
+        vec![
+            DndEffect::Hover(None),
+            DndEffect::Ghost(None),
+            DndEffect::SelfDrop { source: DropSource::Session, target, payload, copy },
+        ]
     }
     /// Ask the runtime to serve one payload entry.
     pub(super) fn serve(&mut self, index: u32) -> Vec<DndEffect> {
