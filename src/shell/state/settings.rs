@@ -545,12 +545,12 @@ mod tests {
     fn applying_size_units_and_free_space_updates_the_state_and_reset_restores_them() {
         let mut state = state();
         assert_eq!(state.size_units(), crate::config::SizeUnits::Compact);
-        assert!(state.sidebar().show_free_space());
+        assert!(!state.sidebar().show_free_space());
 
         let _ = state.apply_config_change(ConfigChange::SizeUnits(crate::config::SizeUnits::Binary));
-        let _ = state.apply_config_change(ConfigChange::SidebarShowFreeSpace(false));
+        let _ = state.apply_config_change(ConfigChange::SidebarShowFreeSpace(true));
         assert_eq!(state.size_units(), crate::config::SizeUnits::Binary);
-        assert!(!state.sidebar().show_free_space());
+        assert!(state.sidebar().show_free_space());
         assert_eq!(
             state.settings_context().size_units(),
             crate::config::SizeUnits::Binary,
@@ -559,9 +559,9 @@ mod tests {
 
         let changes = state.reset_to_defaults();
         assert_eq!(state.size_units(), crate::config::SizeUnits::Compact);
-        assert!(state.sidebar().show_free_space());
+        assert!(!state.sidebar().show_free_space());
         assert!(changes.contains(&ConfigChange::SizeUnits(crate::config::SizeUnits::Compact)));
-        assert!(changes.contains(&ConfigChange::SidebarShowFreeSpace(true)));
+        assert!(changes.contains(&ConfigChange::SidebarShowFreeSpace(false)));
     }
 
     #[test]

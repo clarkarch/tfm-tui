@@ -213,7 +213,7 @@ pub(super) const SIDEBAR_SHOW_FREE_SPACE_SPEC: SettingSpec = SettingSpec {
     kind: SettingKind::Boolean,
     label: "Free space",
     category: SettingsCategory::Sidebar,
-    default_text: "true",
+    default_text: "false",
     help: "Show free space beside each drive in the sidebar.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,

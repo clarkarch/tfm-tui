@@ -867,10 +867,10 @@ fn a_reload_keeps_the_cursor_on_its_place_identity() -> TestResult {
 }
 
 #[test]
-fn show_free_space_false_hides_the_sidebar_label() -> TestResult {
+fn show_free_space_defaults_off_and_hides_the_sidebar_label() -> TestResult {
     let tree = TempTree::new("hide-free")?;
     tree.write_sources()?;
-    let config = tree.config("[sidebar]\nsidebar-width = 40\nshow-free-space = false\n")?;
+    let config = tree.config("[sidebar]\nsidebar-width = 40\n")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     support::no_open();
     let app = TestApp::new(120, 24);

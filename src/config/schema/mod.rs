@@ -2530,7 +2530,7 @@ mod tests {
 
         let example = include_str!("../../../config.example.toml");
         assert!(example.contains("\nsize-units = \"compact\""), "the example carries the size-units default");
-        assert!(example.contains("\nshow-free-space = true"), "the example carries the free-space default");
+        assert!(example.contains("\nshow-free-space = false"), "the example carries the free-space default");
         assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
         assert!(example.contains("\nstreamed-loading = true"), "the example carries the streaming default");
         assert!(example.contains("\nsmooth-scrolling = false"), "the example carries the smooth default");

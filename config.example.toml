@@ -98,7 +98,7 @@ show-trash = true                          # Show Trash in the sidebar when it e
 show-user-dirs = true                      # Show folders like Documents and Downloads.
 show-bookmarks = true                      # Show your saved bookmarks.
 show-devices = true                        # Show drives in the sidebar.
-show-free-space = true                     # Show free space beside each drive in the sidebar.
+show-free-space = false                    # Show free space beside each drive in the sidebar.
 
 [preview]
 # Preview pane settings.

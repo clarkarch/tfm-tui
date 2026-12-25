@@ -486,7 +486,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 ),
                 sidebar.folder_icons.unwrap_or(true),
                 sidebar.enabled.unwrap_or(true),
-                sidebar.show_free_space.unwrap_or(true),
+                sidebar.show_free_space.unwrap_or(false),
             ),
             icons: IconSettings::new(
                 ui.icon_style.unwrap_or_default(),

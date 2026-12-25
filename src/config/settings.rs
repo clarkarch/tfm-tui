@@ -1675,7 +1675,7 @@ mod tests {
         let adjustment = model
             .adjust(SettingsRowId::ShowFreeSpace, SettingDirection::Next, &context)
             .expect("the free-space flag should adjust");
-        assert_eq!(adjustment.change, ConfigChange::SidebarShowFreeSpace(false));
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowFreeSpace(true));
 
         let adjustment = model
             .adjust(SettingsRowId::ShowRecent, SettingDirection::Next, &context)
@@ -1707,7 +1707,7 @@ mod tests {
         let devices = rows.iter().find(|row| row.id == SettingsRowId::ShowDevices).expect("the row exists");
         assert_eq!(devices.value, "On");
         let free_space = rows.iter().find(|row| row.id == SettingsRowId::ShowFreeSpace).expect("the row exists");
-        assert_eq!(free_space.value, "On");
+        assert_eq!(free_space.value, "Off");
         let icons = rows.iter().find(|row| row.id == SettingsRowId::SidebarFolderIcons).expect("the row exists");
         assert_eq!(icons.value, "On");
     }

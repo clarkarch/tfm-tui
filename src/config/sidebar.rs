@@ -166,7 +166,7 @@ impl Default for SidebarSettings {
             title_position: TitlePosition::default(),
             visibility: SectionVisibility::default(),
             folder_icons: true,
-            show_free_space: true,
+            show_free_space: false,
         }
     }
 }
@@ -307,7 +307,7 @@ mod tests {
         assert!(settings.visibility().bookmarks());
         assert!(settings.visibility().devices());
         assert!(settings.folder_icons(), "folder icons start on");
-        assert!(settings.show_free_space(), "free space starts on");
+        assert!(!settings.show_free_space(), "free space starts off");
     }
 
     #[test]

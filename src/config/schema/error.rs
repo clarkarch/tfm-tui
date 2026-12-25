@@ -223,7 +223,7 @@ impl ValidationError {
     }
 
     pub(super) fn sidebar_show_free_space() -> Self {
-        Self { expected: "true or false", fallback: "true" }
+        Self { expected: "true or false", fallback: "false" }
     }
 
     pub(super) fn double_click_ms() -> Self {
