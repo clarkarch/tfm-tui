@@ -819,7 +819,7 @@ dependencies = [
 [[package]]
 name = "opentui"
 version = "0.9.13"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.7#8e5f9c56cf2957e5d8390b10a8bf059b26e72076"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.8#fca160946823f895f07280cbc10034a2f1bb598b"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -835,7 +835,7 @@ dependencies = [
 [[package]]
 name = "opentui-sys"
 version = "0.9.13"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.7#8e5f9c56cf2957e5d8390b10a8bf059b26e72076"
+source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.8#fca160946823f895f07280cbc10034a2f1bb598b"
 
 [[package]]
 name = "pico-args"

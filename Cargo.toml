@@ -13,7 +13,7 @@ lowlevel-benchmark = ["rustix/time"]
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
-opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.13-fork.7", features = ["tree-sitter"] }
+opentui = { git = "https://github.com/clarkarch/opentui-fork", tag = "v0.9.13-fork.8", features = ["tree-sitter"] }
 # Preview syntax grammars, registered lazily in `src/preview/syntax.rs`. Each
 # depends only on `tree-sitter-language`, so they share the fork's tree-sitter
 # runtime, and each parser ABI is compatible with it. The binary-size cost is
