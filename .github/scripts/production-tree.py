@@ -22,7 +22,7 @@ import shutil
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = next(path for path in Path(__file__).resolve().parent.parents if (path / "Cargo.toml").is_file())
 
 # Item keywords whose declarations may contain a comma (generics, where
 # clauses) before the item really ends. For those, only a `;` or the closing

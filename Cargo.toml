@@ -5,10 +5,6 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[features]
-# The low-level comparison harness needs rustix's clock API; off by default.
-lowlevel-benchmark = ["rustix/time"]
-
 [dependencies]
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
@@ -58,55 +54,6 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 sevenz-rust2 = { version = "0.24.2", default-features = false, features = ["aes256", "bzip2", "ppmd", "util", "compress"] }
 rar-reader = "0.1.0"
 resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
-
-[[example]]
-name = "icon-benchmark"
-path = ".scripts/icon-benchmark.rs"
-
-[[example]]
-name = "screenshot"
-path = ".scripts/screenshot.rs"
-
-[[example]]
-name = "context-shot"
-path = ".scripts/context-shot.rs"
-
-[[example]]
-name = "ram-probe"
-path = ".scripts/ram-probe.rs"
-
-[[example]]
-name = "device-probe-compare"
-path = ".scripts/device-probe-compare.rs"
-
-[[example]]
-name = "dump-grid"
-path = ".scripts/dump-grid.rs"
-
-[[example]]
-name = "filter-benchmark"
-path = ".scripts/filter-benchmark.rs"
-
-[[example]]
-name = "listing-timing"
-path = ".scripts/listing-timing.rs"
-
-[[example]]
-name = "thumb-benchmark"
-path = ".scripts/thumb-benchmark.rs"
-
-[[example]]
-name = "ui-budget"
-path = ".scripts/ui-budget.rs"
-
-[[example]]
-name = "hash-probe"
-path = ".scripts/hash-probe.rs"
-
-[[example]]
-name = "lowlevel-benchmark"
-path = ".scripts/lowlevel-benchmark.rs"
-required-features = ["lowlevel-benchmark"]
 
 [lints.rust]
 warnings = "deny"
