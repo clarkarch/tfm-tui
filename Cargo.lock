@@ -817,12 +817,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "opentui"
-version = "0.9.13"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.8#fca160946823f895f07280cbc10034a2f1bb598b"
+name = "opentui-fork"
+version = "0.9.13-fork.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20be5397e58b537ab7675707605e8e9d27a84546da1c9ed1687c0d224cd79bb3"
 dependencies = [
  "libc",
- "opentui-sys",
+ "opentui-sys-fork",
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-md",
@@ -833,9 +834,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "opentui-sys"
-version = "0.9.13"
-source = "git+https://github.com/clarkarch/opentui-fork?tag=v0.9.13-fork.8#fca160946823f895f07280cbc10034a2f1bb598b"
+name = "opentui-sys-fork"
+version = "0.9.13-fork.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "782fddea4cb2a99164d43dbb17a8932bc86ef82267629d0bdd64b9a6304b3058"
 
 [[package]]
 name = "pico-args"
@@ -1228,7 +1230,7 @@ dependencies = [
  "image",
  "jiff",
  "jpeg-decoder",
- "opentui",
+ "opentui-fork",
  "rar-reader",
  "rayon",
  "resvg",
