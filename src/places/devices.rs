@@ -2,7 +2,7 @@
 //!
 //! [`places_from`] is the shipped derivation: pure filters over the sysfs rows
 //! from [`crate::sys::block`] and the already parsed [`MountTable`]. The old
-//! `lsblk --pairs` parser is kept only for its tests; `scripts/device-probe-compare.rs`
+//! `lsblk --pairs` parser is kept only for its tests; `.scripts/device-probe-compare.rs`
 //! carries its own copy for the hardware comparison.
 //!
 //! ## States

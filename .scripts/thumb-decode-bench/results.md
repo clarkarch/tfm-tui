@@ -76,6 +76,6 @@ to skip, while a long one saves most of the forward decode.
 ## Reproduce
 
 ```sh
-cd scripts/thumb-decode-bench
+cd .scripts/thumb-decode-bench
 cargo run --release -- /path/to/file.png 15 144 48
 ```

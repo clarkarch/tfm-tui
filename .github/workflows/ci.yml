@@ -68,10 +68,10 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check duplicated code
-        run: scripts/check-dupes.sh
+        run: .scripts/check-dupes.sh
 
       - name: Check file size budgets
-        run: scripts/check-file-size.py
+        run: .scripts/check-file-size.py
 
       - name: Build documentation
         env:

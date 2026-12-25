@@ -7,7 +7,7 @@
 # uncomment one to pin it.
 # This file is kept in sync with the schema by a test: any config change
 # must update it in the same commit. Regenerate with
-# python3 scripts/gen-config-example.py
+# python3 .scripts/gen-config-example.py
 
 [appearance]
 # Palette and interface appearance settings.

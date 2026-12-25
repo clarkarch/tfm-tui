@@ -3,24 +3,24 @@
 #
 # Two ratchets run together:
 #
-# - `scripts/jscpd-baseline.json` records the tolerated clones by token
+# - `.scripts/jscpd-baseline.json` records the tolerated clones by token
 #   fingerprint. A clone missing from it fails, so no new duplication lands.
-# - `scripts/dupe-cap.json` caps the total clone count. Every burn-down batch
+# - `.scripts/dupe-cap.json` caps the total clone count. Every burn-down batch
 #   lowers the cap, so the tolerated set must keep shrinking.
 #
-# Only production code is scanned. `scripts/production-tree.py` mirrors `src/`
+# Only production code is scanned. `.scripts/production-tree.py` mirrors `src/`
 # with every `#[cfg(test)]` module truncated, and generated or test-only files
 # are ignored by name.
 #
-# `scripts/check-dupes.sh --update` rewrites the baseline and resets the cap to
+# `.scripts/check-dupes.sh --update` rewrites the baseline and resets the cap to
 # the current count. Do that only when a batch is fully verified.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-baseline="scripts/jscpd-baseline.json"
-cap_file="scripts/dupe-cap.json"
+baseline=".scripts/jscpd-baseline.json"
+cap_file=".scripts/dupe-cap.json"
 work="target/dupes"
 
 jscpd=$(command -v jscpd || true)
@@ -34,7 +34,7 @@ fi
 
 rm -rf "$work"
 mkdir -p "$work/report"
-python3 scripts/production-tree.py "$work/src"
+python3 .scripts/production-tree.py "$work/src"
 
 # 12 lines and 80 tokens skip getters and short parallel arms. Keep these in
 # step with the baseline and the cap.
@@ -54,7 +54,7 @@ if [ "${1:-}" = "--update" ]; then
 fi
 
 if [ ! -f "$baseline" ] || [ ! -f "$cap_file" ]; then
-    echo "Missing $baseline or $cap_file. Generate both with 'scripts/check-dupes.sh --update'." >&2
+    echo "Missing $baseline or $cap_file. Generate both with '.scripts/check-dupes.sh --update'." >&2
     exit 2
 fi
 

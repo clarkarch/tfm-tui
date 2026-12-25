@@ -164,7 +164,7 @@ The benchmark keeps the 32 KiB buffer.
 
 ## Streamed pages, cold cache (2026-12-11)
 
-Measured with `scripts/listing-timing.rs` (Cargo example `listing-timing`) on
+Measured with `.scripts/listing-timing.rs` (Cargo example `listing-timing`) on
 `/usr/bin`, 3,811 entries, 536 symlinks. Protocol: `sync; echo 3 > /proc/sys/vm/drop_caches`
 before every sample, a `noop` lane first so no lane pays for its own binary, one
 sample per process, release build, medians of three.
@@ -190,6 +190,6 @@ What the numbers say:
 - A page is 29x to first paint and a streamed hit is 17x. Whole-directory totals
   barely move, so streaming is a latency change, never a throughput one.
 - Cold-launch timings swing 2x to 4x run to run on the same directory. One sample
-  is not a result; `scripts/listing-timing.rs` and the pty probes need
+  is not a result; `.scripts/listing-timing.rs` and the pty probes need
   `drop_caches` before every sample.
 - Warm numbers are useless here: the same read is 3 ms warm.

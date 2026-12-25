@@ -225,7 +225,7 @@ fn mask(text: &str) -> String {
 ///
 /// Only a bare `test` or an `all(...)` that names `test` and holds neither
 /// `any(` nor `not(test)` counts. `#[cfg(any(test, feature = "x"))]` also
-/// compiles in production, so it stays, matching `scripts/production-tree.py`.
+/// compiles in production, so it stays, matching `.scripts/production-tree.py`.
 fn is_test_predicate(predicate: &str) -> bool {
     let compact: String = predicate.chars().filter(|c| !c.is_whitespace()).collect();
     if compact == "test" {

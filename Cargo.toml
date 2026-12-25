@@ -61,51 +61,51 @@ resvg = { version = "0.51.0", default-features = false, features = ["raster-imag
 
 [[example]]
 name = "icon-benchmark"
-path = "scripts/icon-benchmark.rs"
+path = ".scripts/icon-benchmark.rs"
 
 [[example]]
 name = "screenshot"
-path = "scripts/screenshot.rs"
+path = ".scripts/screenshot.rs"
 
 [[example]]
 name = "context-shot"
-path = "scripts/context-shot.rs"
+path = ".scripts/context-shot.rs"
 
 [[example]]
 name = "ram-probe"
-path = "scripts/ram-probe.rs"
+path = ".scripts/ram-probe.rs"
 
 [[example]]
 name = "device-probe-compare"
-path = "scripts/device-probe-compare.rs"
+path = ".scripts/device-probe-compare.rs"
 
 [[example]]
 name = "dump-grid"
-path = "scripts/dump-grid.rs"
+path = ".scripts/dump-grid.rs"
 
 [[example]]
 name = "filter-benchmark"
-path = "scripts/filter-benchmark.rs"
+path = ".scripts/filter-benchmark.rs"
 
 [[example]]
 name = "listing-timing"
-path = "scripts/listing-timing.rs"
+path = ".scripts/listing-timing.rs"
 
 [[example]]
 name = "thumb-benchmark"
-path = "scripts/thumb-benchmark.rs"
+path = ".scripts/thumb-benchmark.rs"
 
 [[example]]
 name = "ui-budget"
-path = "scripts/ui-budget.rs"
+path = ".scripts/ui-budget.rs"
 
 [[example]]
 name = "hash-probe"
-path = "scripts/hash-probe.rs"
+path = ".scripts/hash-probe.rs"
 
 [[example]]
 name = "lowlevel-benchmark"
-path = "scripts/lowlevel-benchmark.rs"
+path = ".scripts/lowlevel-benchmark.rs"
 required-features = ["lowlevel-benchmark"]
 
 [lints.rust]

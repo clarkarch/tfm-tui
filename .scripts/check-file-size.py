@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Fail when a source file grows past its size budget.
 
-This is the file-level companion to `scripts/check-dupes.sh`. Duplication says
+This is the file-level companion to `.scripts/check-dupes.sh`. Duplication says
 nothing about one 3000-line file, so size needs its own ratchet. Every entry in
-`scripts/file-size-budget.json` is the current ceiling for that file. A split
+`.scripts/file-size-budget.json` is the current ceiling for that file. A split
 lowers the ceiling; touching a file without splitting it must not raise it. New
 files over the default ceiling fail outright.
 
 Counted lines are production lines only: blank lines, comment-only lines, and
 every `#[cfg(test)]` item are skipped. Tests are allowed to be long; production
 code is what we are budgeting. Test items are stripped by
-`scripts/production-tree.py`, which shares this count with the duplication gate,
+`.scripts/production-tree.py`, which shares this count with the duplication gate,
 so the two ratchets never disagree about what is production.
 
-Run `scripts/check-file-size.py --update` after a split to lower the ceilings.
+Run `.scripts/check-file-size.py --update` after a split to lower the ceilings.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUDGET = ROOT / "scripts" / "file-size-budget.json"
+BUDGET = ROOT / ".scripts" / "file-size-budget.json"
 DEFAULT_CEILING = 600
 
 

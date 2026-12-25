@@ -1,6 +1,6 @@
 // Throwaway diagnostic: cost of the in-process replacement for `lsblk --pairs`.
 // Build and run with:
-//   rustc -O scripts/lsblk-sysfs-probe.rs -o /tmp/lsblk-sysfs-probe && /tmp/lsblk-sysfs-probe
+//   rustc -O .scripts/lsblk-sysfs-probe.rs -o /tmp/lsblk-sysfs-probe && /tmp/lsblk-sysfs-probe
 
 use std::collections::HashMap;
 use std::fs;

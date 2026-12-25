@@ -1,5 +1,5 @@
 /target
-/scripts/listing-benchmark/target
+/.scripts/listing-benchmark/target
 *.cast
 *.mp4
 __pycache__/
@@ -8,5 +8,5 @@ __pycache__/
 .*
 !.github/
 !.gitignore
-/scripts/async-benchmark/target
-/scripts/thumb-decode-bench/target
+/.scripts/async-benchmark/target
+/.scripts/thumb-decode-bench/target

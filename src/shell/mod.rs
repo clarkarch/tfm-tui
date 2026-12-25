@@ -201,7 +201,7 @@ pub fn build(app: &App, target: &Target, options: ShellOptions<'_>) -> ShellHand
 /// Build the persistent app shell from a loaded config and an optional
 /// injected places environment.
 ///
-/// The example programs under `scripts/` still call this; the application and
+/// The example programs under `.scripts/` still call this; the application and
 /// the tests build [`ShellOptions`] directly.
 #[must_use]
 pub fn build_with_loaded_config_and_places(
@@ -215,7 +215,7 @@ pub fn build_with_loaded_config_and_places(
 
 /// Build the persistent app shell with an injected places environment.
 ///
-/// The example programs under `scripts/` still call this; the application and
+/// The example programs under `.scripts/` still call this; the application and
 /// the tests build [`ShellOptions`] directly. The root crumb keeps its `Root`
 /// label.
 #[must_use]

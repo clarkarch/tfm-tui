@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render every manifest icon with its role name into one contact sheet.
 
-Usage: python3 scripts/icon-contact-sheet.py [output.png]
+Usage: python3 .scripts/icon-contact-sheet.py [output.png]
 """
 
 import subprocess

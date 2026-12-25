@@ -466,7 +466,7 @@ def main() -> None:
     output = [
         "//! Generated built-in theme data. Do not edit by hand.",
         "//!",
-        "//! Run `python3 scripts/gen-themes.py` after changing the pinned assets.",
+        "//! Run `python3 .scripts/gen-themes.py` after changing the pinned assets.",
         "",
         "use super::color::Color;",
         "use super::model::{ResolvedMode, ResolvedTheme};",

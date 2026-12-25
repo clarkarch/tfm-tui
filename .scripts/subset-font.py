@@ -111,7 +111,7 @@ def main():
 
         if options.check:
             if subset_sha256 != digest(SUBSET):
-                fail("the checked-in subset is stale; run scripts/subset-font.py")
+                fail("the checked-in subset is stale; run .scripts/subset-font.py")
             print("the checked-in subset matches")
         else:
             SUBSET.write_bytes(output.read_bytes())

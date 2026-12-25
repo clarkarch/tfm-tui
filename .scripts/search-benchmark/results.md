@@ -20,7 +20,7 @@ Medians in milliseconds, relative to `std::fs::read_dir` in the same row.
 
 All three lanes returned the same match counts on every verified case.
 
-The earlier full-tree benchmark in `scripts/listing-benchmark/results.md` points
+The earlier full-tree benchmark in `.scripts/listing-benchmark/results.md` points
 the same way at real scale: on `/usr` (542k entries) `rustix::fs::RawDir` took
 499.6 ms against `fd` at 1,165.5 ms.
 
@@ -46,7 +46,7 @@ the same way at real scale: on `/usr` (542k entries) `rustix::fs::RawDir` took
 - Run the harness on the target machine before changing the decision:
 
 ```sh
-python3 scripts/search-benchmark/generate.py target/search-benchmark
-cargo build --release --manifest-path scripts/search-benchmark/Cargo.toml
-scripts/search-benchmark/target/release/tfm-search-benchmark target/search-benchmark
+python3 .scripts/search-benchmark/generate.py target/search-benchmark
+cargo build --release --manifest-path .scripts/search-benchmark/Cargo.toml
+.scripts/search-benchmark/target/release/tfm-search-benchmark target/search-benchmark
 ```

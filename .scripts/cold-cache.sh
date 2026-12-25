@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Cold-cache repro helper: drop kernel caches, then start tfm on one path.
 #
-#   scripts/cold-cache.sh /bin            # dentry + inode caches (the listing cost)
-#   MODE=3 scripts/cold-cache.sh /bin     # also drop page cache (fully cold)
-#   time scripts/cold-cache.sh /bin       # timed, quit as soon as it paints
+#   .scripts/cold-cache.sh /bin            # dentry + inode caches (the listing cost)
+#   MODE=3 .scripts/cold-cache.sh /bin     # also drop page cache (fully cold)
+#   time .scripts/cold-cache.sh /bin       # timed, quit as soon as it paints
 #
 # Run it as your normal user; it asks sudo only for the cache drop.
 # A warm control is the same command again without the drop:

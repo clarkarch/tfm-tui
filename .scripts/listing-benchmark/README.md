@@ -20,7 +20,7 @@ The benchmark measures enumeration and optional metadata reads. It does not incl
 The generated tree lives on the same ext4 filesystem as the repository:
 
 ```sh
-python3 scripts/listing-benchmark/generate.py target/listing-benchmark
+python3 .scripts/listing-benchmark/generate.py target/listing-benchmark
 ```
 
 It creates:
@@ -34,16 +34,16 @@ It creates:
 Build once in release mode:
 
 ```sh
-cargo build --release --manifest-path scripts/listing-benchmark/Cargo.toml
+cargo build --release --manifest-path .scripts/listing-benchmark/Cargo.toml
 ```
 
 Then choose a workload. The last two arguments are sample count and warmup count.
 
 ```sh
-scripts/listing-benchmark/target/release/tfm-listing-benchmark direct target/listing-benchmark/wide 9 2
-scripts/listing-benchmark/target/release/tfm-listing-benchmark direct-metadata target/listing-benchmark/wide 9 2
-scripts/listing-benchmark/target/release/tfm-listing-benchmark tree target/listing-benchmark/balanced 9 2
-scripts/listing-benchmark/target/release/tfm-listing-benchmark tree-metadata target/listing-benchmark/balanced 5 1
+.scripts/listing-benchmark/target/release/tfm-listing-benchmark direct target/listing-benchmark/wide 9 2
+.scripts/listing-benchmark/target/release/tfm-listing-benchmark direct-metadata target/listing-benchmark/wide 9 2
+.scripts/listing-benchmark/target/release/tfm-listing-benchmark tree target/listing-benchmark/balanced 9 2
+.scripts/listing-benchmark/target/release/tfm-listing-benchmark tree-metadata target/listing-benchmark/balanced 5 1
 ```
 
 The output includes the median, minimum, maximum, and relative median for every candidate.

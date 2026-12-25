@@ -17,7 +17,7 @@ Every method is verified against the others for entry count and byte total. Each
 Run it against both filesystems, because a warm ext4 stat is slower than tmpfs and therefore flatters tokio and smol:
 
 ```sh
-cargo build --release --manifest-path scripts/async-benchmark/Cargo.toml
+cargo build --release --manifest-path .scripts/async-benchmark/Cargo.toml
 target/release/tfm-async-benchmark listing target/async-benchmark 20000 on 9 3
 target/release/tfm-async-benchmark listing /tmp/opencode/async-benchmark 20000 on 9 3
 target/release/tfm-async-benchmark decode /tmp/opencode/async-benchmark-assets 4 4000 3000 5 1

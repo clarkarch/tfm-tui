@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate config.example.toml from the schema, action table, and palette.
 
-Run from the repo root after any config change: python3 scripts/gen-config-example.py
+Run from the repo root after any config change: python3 .scripts/gen-config-example.py
 The schema drift tests in src/config/schema/ fail when a setting, default, or
 preset-owned key is missing from the result; they do not check formatting, so
 regenerate rather than hand-edit.
@@ -181,7 +181,7 @@ out = ["# tfm example configuration.",
        "# uncomment one to pin it.",
        "# This file is kept in sync with the schema by a test: any config change",
        "# must update it in the same commit. Regenerate with",
-       "# python3 scripts/gen-config-example.py",
+       "# python3 .scripts/gen-config-example.py",
        ""]
 for code, description in lines:
     if code is None:

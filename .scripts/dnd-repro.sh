@@ -19,10 +19,10 @@
 # On other WMs the focus dispatch is skipped and plain focus is used.
 #
 # Usage:
-#   scripts/dnd-repro.sh                  # every scenario in kitty
-#   scripts/dnd-repro.sh dir              # one scenario
-#   scripts/dnd-repro.sh --term ghostty bg
-#   scripts/dnd-repro.sh --no-build ghost # reuse the existing binary
+#   .scripts/dnd-repro.sh                  # every scenario in kitty
+#   .scripts/dnd-repro.sh dir              # one scenario
+#   .scripts/dnd-repro.sh --term ghostty bg
+#   .scripts/dnd-repro.sh --no-build ghost # reuse the existing binary
 #
 # Scenarios:
 #   dir     drag a file onto a folder row: the file moves into the folder
