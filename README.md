@@ -25,7 +25,7 @@ Terminal file manager for Linux, written in Rust on a patched
 ## Requirements
 
 - Linux.
-- A modern terminal with image support.
+- Modern terminal with image support.
 
 ## Build
 
