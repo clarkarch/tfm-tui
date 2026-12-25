@@ -1,9 +1,19 @@
 [package]
-name = "tfm"
+name = "tfm-tui"
 version = "2.0.0"
 edition = "2024"
 license = "MIT"
-publish = false
+description = "Terminal file manager for Linux, written in Rust."
+repository = "https://github.com/clarkarch/tfm-tui"
+readme = "README.md"
+
+[lib]
+name = "tfm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tfm"
+path = "src/main.rs"
 
 [dependencies]
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping

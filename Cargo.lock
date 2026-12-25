@@ -1217,7 +1217,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tfm"
+name = "tfm-tui"
 version = "2.0.0"
 dependencies = [
  "base64",

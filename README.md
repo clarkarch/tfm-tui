@@ -36,6 +36,12 @@ Terminal file manager for Linux, written in Rust.
 - Linux.
 - Modern terminal with image support.
 
+## Install
+
+```sh
+cargo install tfm-tui
+```
+
 ## Build
 
 Needs Rust 1.99.1 (pinned by `rust-toolchain.toml`).
