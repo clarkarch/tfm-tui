@@ -185,6 +185,7 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
     found
         .into_iter()
         .map(|(_, label, icon, target)| Place {
+            free_space: None,
             label: (*label).to_owned(),
             target: PlaceTarget::Openable(Location::Directory(target)),
             icon,
@@ -254,6 +255,7 @@ pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
             label.to_owned()
         };
         places.push(Place {
+            free_space: None,
             label,
             target: PlaceTarget::Openable(Location::Directory(target)),
             icon: PlaceIcon::Bookmark,

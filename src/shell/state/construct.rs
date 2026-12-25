@@ -37,6 +37,7 @@ impl ShellState {
             notice: None,
             ui_style: ui.style(),
             transparent_bg: ui.transparent_bg(),
+            size_units: ui.size_units(),
             scrim: ui.scrim(),
             thumbnail_fit: browser.thumbnail_fit(),
             icons,

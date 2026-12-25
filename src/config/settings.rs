@@ -16,6 +16,7 @@ use crate::keys::presets::KeymapPreset;
 use crate::theme::{ThemeMode, ThemeName, ThemeSettings, builtin_themes};
 
 mod actions;
+mod appearance;
 mod context;
 mod gate;
 mod labels;
@@ -173,6 +174,8 @@ settings_context! {
     ui_style: UiStyle,
     /// The transparent background mode.
     transparent_bg: TransparentBg,
+    /// The global byte-size display units.
+    size_units: crate::config::SizeUnits,
     /// How thumbnails fit their cell.
     thumbnail_fit: ThumbnailFit,
     /// The icon settings.
@@ -276,6 +279,7 @@ settings_getters! {
         hidden_muted: bool,
         folder_icons: bool,
         resize_edges: bool,
+        size_units: crate::config::SizeUnits,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         streamed_loading: bool,
@@ -453,6 +457,7 @@ impl SettingsModel {
                 let style = *choices.get(next_index)?;
                 Some(SettingsAdjustment { settings: self.settings.clone(), change: ConfigChange::UiStyle(style) })
             }
+            SettingsRowId::SizeUnits => self.adjust_size_units(direction, context),
             SettingsRowId::TransparentBg => {
                 let choices = [TransparentBg::Off, TransparentBg::Force];
                 let current_index = choices.iter().position(|choice| *choice == context.transparent_bg)?;
@@ -514,6 +519,7 @@ impl SettingsModel {
             | SettingsRowId::ShowUserDirs
             | SettingsRowId::ShowBookmarks
             | SettingsRowId::ShowDevices
+            | SettingsRowId::ShowFreeSpace
             | SettingsRowId::DoubleClickMs
             | SettingsRowId::DragThresholdCells
             | SettingsRowId::LoadingDelayMs
@@ -548,7 +554,6 @@ impl SettingsModel {
             | SettingsRowId::StatusSurface
             | SettingsRowId::StatusCount
             | SettingsRowId::StatusShowSize
-            | SettingsRowId::StatusSizeFormat
             | SettingsRowId::StatusShowHidden
             | SettingsRowId::StatusShowBreakdown
             | SettingsRowId::StatusShowSort
@@ -779,6 +784,7 @@ mod tests {
         SettingsInputs {
             ui_style: UiStyle::Solid,
             transparent_bg: TransparentBg::Off,
+            size_units: crate::config::SizeUnits::Compact,
             thumbnail_fit: ThumbnailFit::Fit,
             icons: IconSettings::default(),
             layout: BrowserLayout::default(),
@@ -893,9 +899,9 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 190);
+        assert_eq!(rows.len(), 191);
         // Appearance leads, and the file-view preferences follow the theme rows.
-        let leading: Vec<SettingsRowId> = rows.iter().take(13).map(|row| row.id).collect();
+        let leading: Vec<SettingsRowId> = rows.iter().take(14).map(|row| row.id).collect();
         assert_eq!(
             leading,
             vec![
@@ -907,6 +913,7 @@ mod tests {
                 SettingsRowId::IconMode,
                 SettingsRowId::ScrimStyle,
                 SettingsRowId::ScrimStrength,
+                SettingsRowId::SizeUnits,
                 SettingsRowId::FileView,
                 SettingsRowId::ShowHidden,
                 SettingsRowId::Sort,
@@ -965,6 +972,7 @@ mod tests {
                 crate::places::SectionVisibility::default(),
                 true,
                 false,
+                true,
             ),
             ..inputs()
         });
@@ -1557,7 +1565,6 @@ mod tests {
         let rows = model.rows("", &base, Some(super::SettingsCategory::StatusBar));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusCount));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
-        assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
         assert!(rows.iter().any(|row| row.id == SettingsRowId::StatusTransientMs));
 
         let off = SettingsContext::new(SettingsInputs {
@@ -1569,7 +1576,6 @@ mod tests {
         });
         let rows = model.rows("", &off, Some(super::SettingsCategory::StatusBar));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusShowBreakdown));
-        assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusSizeFormat));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusTransientMs));
         assert!(!rows.iter().any(|row| row.id == SettingsRowId::StatusTransientNavigation));
 
@@ -1604,6 +1610,7 @@ mod tests {
                 true,
                 crate::config::TitlePosition::Left,
                 crate::places::SectionVisibility::default(),
+                true,
                 true,
                 true,
             ),
@@ -1666,6 +1673,11 @@ mod tests {
         assert_eq!(adjustment.change, ConfigChange::SidebarShowDevices(false));
 
         let adjustment = model
+            .adjust(SettingsRowId::ShowFreeSpace, SettingDirection::Next, &context)
+            .expect("the free-space flag should adjust");
+        assert_eq!(adjustment.change, ConfigChange::SidebarShowFreeSpace(false));
+
+        let adjustment = model
             .adjust(SettingsRowId::ShowRecent, SettingDirection::Next, &context)
             .expect("the recent flag should adjust");
         assert_eq!(adjustment.change, ConfigChange::SidebarShowRecent(false));
@@ -1694,6 +1706,8 @@ mod tests {
         assert_eq!(titles.value, "Off");
         let devices = rows.iter().find(|row| row.id == SettingsRowId::ShowDevices).expect("the row exists");
         assert_eq!(devices.value, "On");
+        let free_space = rows.iter().find(|row| row.id == SettingsRowId::ShowFreeSpace).expect("the row exists");
+        assert_eq!(free_space.value, "On");
         let icons = rows.iter().find(|row| row.id == SettingsRowId::SidebarFolderIcons).expect("the row exists");
         assert_eq!(icons.value, "On");
     }
@@ -1929,6 +1943,26 @@ mod tests {
         let forced = model.rows("", &context_with_bg(UiStyle::Solid, TransparentBg::Force), None);
         let row = forced.iter().find(|row| row.id == SettingsRowId::TransparentBg).expect("the row should exist");
         assert_eq!(row.value, "Force");
+    }
+
+    #[test]
+    fn size_units_cycles_in_the_documented_order() {
+        use crate::config::SizeUnits;
+
+        let model = model();
+        let rows = model.rows("", &context(UiStyle::Solid), Some(super::SettingsCategory::Appearance));
+        let row = rows.iter().find(|row| row.id == SettingsRowId::SizeUnits).expect("the size row exists");
+        assert_eq!(row.label, "Size units");
+        assert_eq!(row.value, "Compact");
+        let changed = |current, direction| {
+            let live = SettingsContext::new(SettingsInputs { size_units: current, ..inputs() });
+            model.adjust(SettingsRowId::SizeUnits, direction, &live).expect("the size row adjusts").change
+        };
+        assert_eq!(changed(SizeUnits::Compact, SettingDirection::Next), ConfigChange::SizeUnits(SizeUnits::Binary));
+        assert_eq!(changed(SizeUnits::Binary, SettingDirection::Next), ConfigChange::SizeUnits(SizeUnits::Decimal));
+        assert_eq!(changed(SizeUnits::Decimal, SettingDirection::Next), ConfigChange::SizeUnits(SizeUnits::Bytes));
+        assert_eq!(changed(SizeUnits::Bytes, SettingDirection::Next), ConfigChange::SizeUnits(SizeUnits::Compact));
+        assert_eq!(changed(SizeUnits::Compact, SettingDirection::Previous), ConfigChange::SizeUnits(SizeUnits::Bytes));
     }
 
     #[test]

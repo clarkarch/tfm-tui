@@ -47,8 +47,8 @@ use crate::icons::view::IconView;
 use crate::places::{Cursor, Place, PlacesState, Section, opens_directory};
 use crate::theme::{Color, ResolvedTheme};
 use opentui::prelude::{
-    Align, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox, Text, Theme,
-    View, Widget,
+    Align, Alignment, App, AppProxy, Color as OpenColor, Container, FlexDirection, Justify, MousePointer, ScrollBox,
+    Text, Theme, View, Widget,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -57,6 +57,8 @@ use std::rc::Rc;
 const ICON_SLOT: IconSlotSize = IconSlotSize::new(2, 1);
 /// Row chrome: left and right padding, the icon slot, and one gap cell.
 const ROW_CHROME: u16 = 5;
+/// The fewest label cells kept before the free-space text is hidden.
+const MIN_LABEL_WIDTH: u16 = 4;
 
 /// The framework inputs for one sidebar sync pass.
 #[allow(clippy::struct_excessive_bools, reason = "the title and folder-icon flags are independent")]
@@ -89,6 +91,10 @@ pub(crate) struct SidebarPaint<'a> {
     pub(crate) current_location: &'a Location,
     /// The place under a live drop, painted like a selection.
     pub(crate) drop_index: Option<usize>,
+    /// The global byte-size display units.
+    pub(crate) size_units: crate::config::SizeUnits,
+    /// Whether mounted drives show their available free space.
+    pub(crate) show_free_space: bool,
 }
 
 /// One display row in the sidebar body.
@@ -131,6 +137,7 @@ fn display_rows(sections: &[Section], titles: bool) -> Vec<Display> {
 }
 
 /// The shared presentation inputs for one place-row sync.
+#[allow(clippy::struct_excessive_bools, reason = "the folder-icon and free-space flags are independent")]
 struct PlaceContext<'a> {
     app: &'a App,
     icon_runtime: &'a mut IconRuntime,
@@ -142,6 +149,8 @@ struct PlaceContext<'a> {
     selected_text: Color,
     generation: u64,
     folder_icons: bool,
+    size_units: crate::config::SizeUnits,
+    show_free_space: bool,
 }
 
 /// What one place row was last mounted with.
@@ -152,6 +161,10 @@ struct Mounted {
     flatten: Color,
     tint: Color,
     label_fg: OpenColor,
+    free_text: String,
+    free_width: u16,
+    free_fg: OpenColor,
+    free_shown: bool,
     generation: u64,
 }
 
@@ -170,6 +183,7 @@ struct PlaceRow {
     root: View,
     icon: IconView,
     label: Text,
+    free: Text,
     mounted: Option<Mounted>,
 }
 
@@ -360,6 +374,8 @@ impl SidebarView {
             selected_text,
             generation,
             folder_icons: paint.folder_icons,
+            size_units: paint.size_units,
+            show_free_space: paint.show_free_space,
         };
         for (index, place) in flat.iter().enumerate() {
             let emphasis = if opens_directory(place, paint.current_location) || paint.drop_index == Some(index) {
@@ -484,15 +500,18 @@ impl SidebarView {
     fn push_place_row(&mut self, app: &App, index: usize, flat: &[Place]) -> (View, Rc<std::cell::Cell<PlaceTarget>>) {
         let icon = IconView::new(app, ICON_SLOT.width(), ICON_SLOT.height());
         let label = Text::new(app, "").height(1).selectable(false);
+        let left =
+            View::new(app).row().height(1).grow(1.0).gap(1).align_items(Align::Center).child(icon.slot()).child(&label);
+        let free = Text::new(app, "").height(1).selectable(false).align(Alignment::Right);
         let root = View::new(app)
             .row()
             .height(1)
             .padding_x(1)
-            .gap(1)
+            .gap(0)
             .align_items(Align::Center)
             .mouse_pointer(MousePointer::POINTER)
-            .child(icon.slot())
-            .child(&label);
+            .child(&left)
+            .child(&free);
 
         let target = Rc::new(std::cell::Cell::new(PlaceTarget::Place(index)));
         let proxy = self.proxy.clone();
@@ -527,7 +546,7 @@ impl SidebarView {
         });
 
         self.scroll.add(&root);
-        self.place_rows.push(PlaceRow { index, root: root.clone(), icon, label, mounted: None });
+        self.place_rows.push(PlaceRow { index, root: root.clone(), icon, label, free, mounted: None });
         (root, target)
     }
 
@@ -536,7 +555,8 @@ impl SidebarView {
         let Some(row) = self.place_rows.get_mut(index) else {
             return;
         };
-        let rendered = label::truncate_right(context.app, &place.label, context.label_width);
+        let (label_width, free_text, free_width, free_shown) = plan_row_text(place, context);
+        let rendered = label::truncate_right(context.app, &place.label, label_width);
         let colors = surfaces::surfaces(
             emphasis,
             context.resolved,
@@ -553,6 +573,11 @@ impl SidebarView {
         } else {
             (context.resolved.text_sidebar, super::theme_adapter::to_open_color(context.resolved.text_sidebar))
         };
+        let free_fg = if emphasis == Emphasis::Selected {
+            colors.text_fg
+        } else {
+            super::theme_adapter::to_open_color(context.resolved.text_sidebar_muted)
+        };
 
         let mounted = row.mounted.as_ref();
         if mounted.is_none_or(|m| m.label != rendered) {
@@ -563,6 +588,14 @@ impl SidebarView {
         }
         if mounted.is_none_or(|m| m.label_fg != label_fg) {
             row.label.fg(label_fg);
+        }
+        if mounted.is_none_or(|m| {
+            m.free_text != free_text || m.free_width != free_width || m.free_fg != free_fg || m.free_shown != free_shown
+        }) {
+            row.free.set_text(free_text.clone());
+            row.free.width(free_width);
+            row.free.fg(free_fg);
+            row.root.gap(i32::from(free_shown));
         }
         let role =
             if !context.folder_icons && place.icon.folder_kind().is_some() { "folder" } else { place.icon.role_id() };
@@ -580,6 +613,10 @@ impl SidebarView {
                     flatten,
                     tint,
                     label_fg,
+                    free_text,
+                    free_width,
+                    free_fg,
+                    free_shown,
                     generation: context.generation,
                 });
             } else {
@@ -590,8 +627,30 @@ impl SidebarView {
             mounted.label = rendered;
             mounted.background = background;
             mounted.label_fg = label_fg;
+            mounted.free_text = free_text;
+            mounted.free_width = free_width;
+            mounted.free_fg = free_fg;
+            mounted.free_shown = free_shown;
         }
     }
+}
+
+/// Plan one place row's label width and trailing free-space text.
+///
+/// The trailing text width is reserved before the label truncates; when the
+/// row cannot also keep [`MIN_LABEL_WIDTH`] label cells, the trailing text is
+/// hidden and the label keeps the whole budget.
+fn plan_row_text(place: &Place, context: &PlaceContext<'_>) -> (u16, String, u16, bool) {
+    let Some(bytes) = place.free_space.filter(|_| context.show_free_space) else {
+        return (context.label_width, String::new(), 0, false);
+    };
+    let text = format!("{} free", crate::text::format_size(bytes, context.size_units));
+    let measured = u16::try_from(label::width_of(context.app, &text)).unwrap_or(u16::MAX);
+    let needed = measured.saturating_add(1).saturating_add(MIN_LABEL_WIDTH);
+    if needed > context.label_width {
+        return (context.label_width, String::new(), 0, false);
+    }
+    (context.label_width.saturating_sub(measured.saturating_add(1)), text, measured, true)
 }
 
 /// One identity per display row, for the entrance. The order is the paint
@@ -631,17 +690,19 @@ fn row_signature(display: &[Display], flat: &[Place], titles: bool, width: u16) 
 #[cfg(test)]
 mod tests {
     use super::{SidebarPaint, SidebarView};
+    use crate::config::SizeUnits;
     use crate::config::animation::{AnimationSettings, AnimationSurface, AnimationValue};
     use crate::fs::location::Location;
     use crate::icons::IconSettings;
     use crate::icons::runtime::IconRuntime;
     use crate::places::{
-        Event, HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, PlacesState, SectionVisibility, TrashPlace,
+        Event, GroupVisibility, HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, PlacesState, SectionVisibility,
+        TrashPlace,
     };
     use crate::shell::runtime::RuntimeEvent;
     use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::{Container, Widget};
-    use opentui::testing::TestApp;
+    use opentui::testing::{Capture, TestApp};
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -651,6 +712,7 @@ mod tests {
             label: label.to_owned(),
             target: PlaceTarget::Openable(Location::Directory(PathBuf::from(format!("/{label}")))),
             icon: PlaceIcon::Folder,
+            free_space: None,
         }
     }
 
@@ -697,6 +759,17 @@ mod tests {
     }
 
     fn sync(sidebar: &mut SidebarView, app: &TestApp, places: &PlacesState, width: u16) {
+        sync_with(sidebar, app, places, width, SizeUnits::Compact, true);
+    }
+
+    fn sync_with(
+        sidebar: &mut SidebarView,
+        app: &TestApp,
+        places: &PlacesState,
+        width: u16,
+        size_units: SizeUnits,
+        show_free_space: bool,
+    ) {
         let resolved = resolved();
         let mut runtime = settled_runtime();
         let location = Location::Directory(PathBuf::from("/nowhere"));
@@ -714,8 +787,55 @@ mod tests {
             area: (width, 24),
             current_location: &location,
             drop_index: None,
+            size_units,
+            show_free_space,
         };
         sidebar.sync(places, &mut paint);
+    }
+
+    /// The mounted devices document with fixed free-space values for tests.
+    fn device_places(root_free_space: Option<u64>, stick_free_space: Option<u64>) -> PlacesState {
+        let devices_only = SectionVisibility::new(
+            GroupVisibility::Hidden,
+            GroupVisibility::Hidden,
+            GroupVisibility::Hidden,
+            GroupVisibility::Hidden,
+            GroupVisibility::Hidden,
+            GroupVisibility::Shown,
+        );
+        let data = PlacesData::new(HomePlace::NotSet, Vec::new(), Vec::new(), TrashPlace::Absent)
+            .with_devices(vec![Place {
+                label: "USB Stick".to_owned(),
+                target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/stick"))),
+                icon: PlaceIcon::Usb,
+                free_space: stick_free_space,
+            }])
+            .with_root_free_space(root_free_space);
+        PlacesState::new(data, devices_only)
+    }
+
+    fn sized_sidebar(app: &TestApp, width: u16) -> SidebarView {
+        let sidebar = sidebar(app);
+        sidebar.widget().width(width).height(24);
+        sidebar
+    }
+
+    /// Locate one text's first cell, mapping bytes to columns.
+    fn cell_of(frame: &Capture, needle: &str) -> Option<(u32, u32)> {
+        for row in 0..frame.height {
+            if let Some(byte) = frame.row(row).find(needle) {
+                let mut start = 0;
+                for column in 0..frame.width {
+                    let cell = frame.cell(column, row)?;
+                    let end = start + cell.symbol.len();
+                    if byte >= start && byte < end {
+                        return Some((column, row));
+                    }
+                    start = end;
+                }
+            }
+        }
+        None
     }
 
     fn settle(sidebar: &SidebarView) {
@@ -850,5 +970,144 @@ mod tests {
         // With one entering item the spread clamps to zero, so its first frame
         // is the start of the run, never a negative or late offset.
         assert!(sidebar.animation.borrow().is_running());
+    }
+
+    #[test]
+    fn free_space_renders_in_the_global_units_and_stays_muted() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 40);
+        let document = device_places(Some(46_413_340_672), Some(46_413_340_672));
+
+        for (units, expected) in [
+            (SizeUnits::Compact, "43.2G free"),
+            (SizeUnits::Binary, "43.2 GiB free"),
+            (SizeUnits::Decimal, "46.4 GB free"),
+            (SizeUnits::Bytes, "46413340672 B free"),
+        ] {
+            sync_with(&mut sidebar, &app, &document, 40, units, true);
+            settle(&sidebar);
+            let frame = app.render();
+            let text = frame.text();
+            assert!(text.contains(expected), "{units:?} renders {expected}:\n{text}");
+            assert_eq!(text.matches(expected).count(), 2, "both This Device and the USB drive carry the trailing text");
+            let (column, row) = cell_of(&frame, expected).expect("the free-space text is painted");
+            let cell = frame.cell(column, row).expect("the free-space cell exists");
+            let expected_fg = crate::shell::theme_adapter::to_open_color(resolved().text_sidebar_muted);
+            assert_eq!(cell.fg, expected_fg, "{units:?} keeps the muted sidebar role");
+        }
+    }
+
+    #[test]
+    fn free_space_hides_when_the_setting_is_off_and_keeps_the_full_label() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 40);
+        let document = device_places(Some(46_413_340_672), None);
+        sync_with(&mut sidebar, &app, &document, 40, SizeUnits::Compact, false);
+        settle(&sidebar);
+        let frame = app.render();
+        let text = frame.text();
+        assert!(!text.contains(" free"), "the setting hides the trailing text:\n{text}");
+        assert!(text.contains("This Device"), "the label keeps the freed width:\n{text}");
+        assert!(text.contains("USB Stick"));
+    }
+
+    #[test]
+    fn free_space_reserves_trailing_width_and_truncates_the_label_first() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 24);
+        let document = device_places(Some(46_413_340_672), Some(46_413_340_672));
+        sync(&mut sidebar, &app, &document, 24);
+        settle(&sidebar);
+        let frame = app.render();
+        let text = frame.text();
+        assert!(text.contains("43.2G free"), "the trailing text stays whole:\n{text}");
+        assert!(!text.contains("43.2G…"), "the trailing text is never clipped:\n{text}");
+        assert!(text.contains("This D…"), "the label truncates first:\n{text}");
+        assert!(text.contains("USB St…"), "the drive label also truncates:\n{text}");
+        let (column, _) = cell_of(&frame, "43.2G free").expect("the trailing text is painted");
+        assert_eq!(column, 24 - 1 - 10, "the trailing text is right-aligned at the inner edge");
+    }
+
+    #[test]
+    fn free_space_hides_on_a_narrow_sidebar() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 12);
+        let document = device_places(Some(46_413_340_672), Some(46_413_340_672));
+        sync(&mut sidebar, &app, &document, 12);
+        settle(&sidebar);
+        let frame = app.render();
+        let text = frame.text();
+        assert!(!text.contains("free"), "fewer than four label cells hides the value:\n{text}");
+        assert!(!text.contains("43.2G"), "no clipped trailing text remains:\n{text}");
+        assert!(text.contains("This …"), "the label gets the whole narrow budget:\n{text}");
+    }
+
+    #[test]
+    fn free_space_updates_in_place_without_starting_the_entrance() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 40);
+        let first = device_places(Some(46_413_340_672), Some(46_413_340_672));
+        sync_with(&mut sidebar, &app, &first, 40, SizeUnits::Compact, true);
+        settle(&sidebar);
+        assert!(!sidebar.animation.borrow().is_running(), "the first document settled");
+
+        let second = device_places(Some(107_374_182_400), Some(46_413_340_672));
+        sync_with(&mut sidebar, &app, &second, 40, SizeUnits::Compact, true);
+        assert!(!sidebar.animation.borrow().is_running(), "a free-space change paints in place");
+        let frame = app.render();
+        let text = frame.text();
+        assert!(text.contains("100.0G free"), "the new free space is painted:\n{text}");
+        assert_eq!(text.matches("100.0G free").count(), 1, "only the root row carries the new value:\n{text}");
+        assert_eq!(text.matches("43.2G free").count(), 1, "the unchanged drive keeps its value:\n{text}");
+    }
+
+    #[test]
+    fn a_free_space_change_does_not_restart_a_running_entrance() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 40);
+        let first = device_places(Some(46_413_340_672), Some(46_413_340_672));
+        sync(&mut sidebar, &app, &first, 40);
+        let token = sidebar.animation.borrow().token().expect("the entrance is running");
+        let second = device_places(Some(107_374_182_400), Some(46_413_340_672));
+        sync(&mut sidebar, &app, &second, 40);
+        assert_eq!(sidebar.animation.borrow().token(), Some(token), "the running token is untouched");
+    }
+
+    #[test]
+    fn selected_free_space_uses_the_selected_text_color() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sized_sidebar(&app, 40);
+        let document = device_places(Some(46_413_340_672), None);
+        let resolved = resolved();
+        let (_, selected_text) = crate::shell::surfaces::selected_colors(&resolved, resolved.surface_base);
+        let mut runtime = settled_runtime();
+        let location = Location::Directory(PathBuf::from("/"));
+        let mut paint = SidebarPaint {
+            app: &app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            wheel_step: 1,
+            section_titles: false,
+            title_position: crate::config::TitlePosition::Left,
+            folder_icons: false,
+            resting_base: resolved.surface_base.bumped(),
+            selection_base: resolved.surface_base,
+            area: (40, 24),
+            current_location: &location,
+            drop_index: None,
+            size_units: SizeUnits::Compact,
+            show_free_space: true,
+        };
+        sidebar.sync(&document, &mut paint);
+        settle(&sidebar);
+        let frame = app.render();
+        let (column, row) = cell_of(&frame, "43.2G free").expect("the selected row paints its free space");
+        let cell = frame.cell(column, row).expect("the selected cell exists");
+        assert_eq!(
+            cell.fg,
+            crate::shell::theme_adapter::to_open_color(selected_text),
+            "the selected row uses its contrast text color for the trailing value"
+        );
     }
 }

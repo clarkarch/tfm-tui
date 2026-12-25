@@ -33,6 +33,7 @@
 //! - Truncation uses a right ellipsis and drops alignment to left first.
 
 use super::label;
+use crate::config::SizeUnits;
 use crate::config::status_bar::{Alignment, CountStyle, StatusBarSettings};
 use crate::text::{format_size, plural};
 use opentui::prelude::App;
@@ -297,11 +298,12 @@ impl StatusModel {
         app: &App,
         summary: &StatusSummary<'_>,
         settings: StatusBarSettings,
+        size_units: SizeUnits,
         width: u16,
     ) -> (String, Alignment, StatusTone) {
         let (text, tone) = match self.content() {
             StatusContent::Transient { message, .. } => (message.text(), StatusTone::Transient),
-            StatusContent::Summary => (format_summary(summary, settings), StatusTone::Summary),
+            StatusContent::Summary => (format_summary(summary, settings, size_units), StatusTone::Summary),
         };
         if width == 0 {
             return (String::new(), Alignment::Left, tone);
@@ -343,7 +345,11 @@ pub(crate) struct StatusSummary<'a> {
 /// The content toggles append in a fixed order. An empty result falls back to
 /// the location name so the bar is never a blank row.
 #[must_use]
-pub(crate) fn format_summary(summary: &StatusSummary<'_>, settings: StatusBarSettings) -> String {
+pub(crate) fn format_summary(
+    summary: &StatusSummary<'_>,
+    settings: StatusBarSettings,
+    size_units: SizeUnits,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     match settings.count() {
         CountStyle::None => {}
@@ -357,7 +363,7 @@ pub(crate) fn format_summary(summary: &StatusSummary<'_>, settings: StatusBarSet
         }
     }
     if settings.show_size() && summary.selected > 0 {
-        parts.push(format!("({})", format_size(summary.selected_bytes, settings.size_format())));
+        parts.push(format!("({})", format_size(summary.selected_bytes, size_units)));
     }
     if settings.show_hidden()
         && let Some(hidden) = summary.hidden
@@ -379,7 +385,8 @@ mod tests {
         ProgressStage, StatusContent, StatusEffect, StatusEvent, StatusMessage, StatusModel, StatusSummary, StatusTone,
         format_summary,
     };
-    use crate::config::status_bar::{CountStyle, SizeFormat, StatusBarSettings, StatusClick, StatusSurface};
+    use crate::config::SizeUnits;
+    use crate::config::status_bar::{CountStyle, StatusBarSettings, StatusClick, StatusSurface};
     use crate::config::writer::ConfigChange;
     use opentui::testing::TestApp;
 
@@ -412,41 +419,46 @@ mod tests {
 
     #[test]
     fn the_default_line_keeps_the_selection_summary() {
-        assert_eq!(format_summary(&summary(), StatusBarSettings::default()), "3 selected (5.0 KiB)");
+        let compact = SizeUnits::Compact;
+        assert_eq!(format_summary(&summary(), StatusBarSettings::default(), compact), "3 selected (5.0K)");
         assert_eq!(
             format_summary(
                 &summary(),
-                StatusBarSettings::default().apply(&ConfigChange::StatusBarCount(CountStyle::SelectedOfTotal))
+                StatusBarSettings::default().apply(&ConfigChange::StatusBarCount(CountStyle::SelectedOfTotal)),
+                compact
             ),
-            "3 selected of 12 (5.0 KiB)"
+            "3 selected of 12 (5.0K)"
         );
         assert_eq!(
             format_summary(
                 &summary(),
-                StatusBarSettings::default().apply(&ConfigChange::StatusBarCount(CountStyle::None))
+                StatusBarSettings::default().apply(&ConfigChange::StatusBarCount(CountStyle::None)),
+                compact
             ),
-            "(5.0 KiB)"
+            "(5.0K)"
         );
     }
 
     #[test]
     fn every_information_toggle_appends_its_own_part() {
         assert_eq!(
-            format_summary(&summary(), enabled()),
-            "3 selected, 2 folders, 1 file (5.0 KiB) 4 hidden name ↑ Grid"
+            format_summary(&summary(), enabled(), SizeUnits::Compact),
+            "3 selected, 2 folders, 1 file (5.0K) 4 hidden name ↑ Grid"
         );
     }
 
     #[test]
     fn bytes_print_the_exact_sum() {
-        let settings = StatusBarSettings::default().apply(&ConfigChange::StatusBarSizeFormat(SizeFormat::Bytes));
-        assert_eq!(format_summary(&summary(), settings), "3 selected (5120 B)");
+        let settings = StatusBarSettings::default();
+        assert_eq!(format_summary(&summary(), settings, SizeUnits::Bytes), "3 selected (5120 B)");
+        assert_eq!(format_summary(&summary(), settings, SizeUnits::Binary), "3 selected (5.0 KiB)");
+        assert_eq!(format_summary(&summary(), settings, SizeUnits::Decimal), "3 selected (5.1 KB)");
     }
 
     #[test]
     fn an_empty_selection_formats_zero_counts_without_a_size() {
         let empty = StatusSummary { selected: 0, selected_bytes: 0, ..summary() };
-        assert_eq!(format_summary(&empty, StatusBarSettings::default()), "0 selected");
+        assert_eq!(format_summary(&empty, StatusBarSettings::default(), SizeUnits::Compact), "0 selected");
     }
 
     #[test]
@@ -455,7 +467,7 @@ mod tests {
             .apply(&ConfigChange::StatusBarCount(CountStyle::None))
             .apply(&ConfigChange::StatusBarShowSize(false));
         assert!(!settings.has_content());
-        assert_eq!(format_summary(&summary(), settings), "Projects");
+        assert_eq!(format_summary(&summary(), settings, SizeUnits::Compact), "Projects");
     }
 
     #[test]
@@ -503,7 +515,7 @@ mod tests {
         let model = StatusModel::new();
         let settings =
             StatusBarSettings::default().apply(&ConfigChange::StatusBarAlign(crate::config::Alignment::Center));
-        let (text, align, tone) = model.line(&app, &summary(), settings, 8);
+        let (text, align, tone) = model.line(&app, &summary(), settings, SizeUnits::Compact, 8);
         assert_eq!(text, "3 selec…");
         assert_eq!(align, crate::config::Alignment::Left);
         assert_eq!(tone, StatusTone::Summary);
@@ -666,7 +678,7 @@ mod tests {
         );
         let settings =
             StatusBarSettings::default().apply(&ConfigChange::StatusBarAlign(crate::config::Alignment::Center));
-        let (text, align, tone) = model.line(&app, &summary(), settings, 24);
+        let (text, align, tone) = model.line(&app, &summary(), settings, SizeUnits::Compact, 24);
         assert!(crate::shell::label::width_of(&app, &text) <= 24);
         assert!(text.ends_with('…'));
         assert_eq!(align, crate::config::Alignment::Left);

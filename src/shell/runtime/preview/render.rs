@@ -69,6 +69,7 @@ pub(super) fn details_text(
     folder: bool,
     facts: Option<crate::preview::HeaderFacts>,
     content: Option<&crate::preview::PreviewContent>,
+    size_units: crate::config::SizeUnits,
 ) -> String {
     if folder {
         let count = match content {
@@ -78,7 +79,7 @@ pub(super) fn details_text(
         return format!("Folder · {count} items");
     }
     let kind = crate::preview::kind_label(path, folder);
-    let size = facts.map_or_else(String::new, |facts| crate::text::human_size(facts.size));
+    let size = facts.map_or_else(String::new, |facts| crate::text::format_size(facts.size, size_units));
     let modified = facts.and_then(|facts| facts.modified).map_or_else(String::new, |modified| {
         crate::shell::list::format_modified(Some(modified), std::time::SystemTime::now())
     });

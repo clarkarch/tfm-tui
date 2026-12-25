@@ -34,6 +34,8 @@ pub enum SidebarKey {
     ShowBookmarks,
     /// Whether devices are shown.
     ShowDevices,
+    /// Whether mounted drives show their available free space.
+    ShowFreeSpace,
 }
 
 pub(super) const SIDEBAR_ENABLED_SPEC: SettingSpec = SettingSpec {
@@ -204,6 +206,20 @@ pub(super) const SIDEBAR_SHOW_DEVICES_SPEC: SettingSpec = SettingSpec {
     gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
 };
 
+pub(super) const SIDEBAR_SHOW_FREE_SPACE_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::Sidebar(SidebarKey::ShowFreeSpace),
+    section: "sidebar",
+    toml_key: "show-free-space",
+    kind: SettingKind::Boolean,
+    label: "Free space",
+    category: SettingsCategory::Sidebar,
+    default_text: "true",
+    help: "Show free space beside each drive in the sidebar.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] }),
+};
+
 pub(super) fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<SettingValue, ValidationError> {
     match key {
         SidebarKey::Enabled => {
@@ -283,6 +299,12 @@ pub(super) fn validate_sidebar(key: SidebarKey, value: &Value) -> Result<Setting
         SidebarKey::ShowDevices => {
             let Some(enabled) = value.as_bool() else {
                 return Err(ValidationError::sidebar_show_devices());
+            };
+            Ok(SettingValue::Boolean(enabled))
+        }
+        SidebarKey::ShowFreeSpace => {
+            let Some(enabled) = value.as_bool() else {
+                return Err(ValidationError::sidebar_show_free_space());
             };
             Ok(SettingValue::Boolean(enabled))
         }

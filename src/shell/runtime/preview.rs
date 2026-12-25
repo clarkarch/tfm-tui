@@ -697,8 +697,15 @@ impl ShellRuntime {
             InfoMode::Both => path.parent().map(|parent| parent.display().to_string()),
             InfoMode::Name | InfoMode::None => None,
         };
-        let details_line = details
-            .then(|| details_text(&path, folder, facts, self.preview.content.as_ref().map(|(_, content)| content)));
+        let details_line = details.then(|| {
+            details_text(
+                &path,
+                folder,
+                facts,
+                self.preview.content.as_ref().map(|(_, content)| content),
+                self.state.size_units(),
+            )
+        });
         self.view.preview_mut().show_info(&crate::shell::preview_view::InfoPaint {
             name: name_line.as_deref(),
             path: path_line.as_deref(),

@@ -125,6 +125,8 @@ pub struct Place {
     pub target: PlaceTarget,
     /// The semantic icon beside the label.
     pub icon: PlaceIcon,
+    /// Available bytes for a mounted device, or `None` for other rows.
+    pub free_space: Option<u64>,
 }
 
 impl Place {
@@ -178,6 +180,7 @@ pub struct PlacesData {
     user_dirs: Vec<Place>,
     bookmarks: Vec<Place>,
     devices: Vec<Place>,
+    root_free_space: Option<u64>,
     trash: TrashPlace,
 }
 
@@ -187,13 +190,20 @@ impl PlacesData {
     /// Devices start empty; the device probe fills them in later.
     #[must_use]
     pub fn new(home: HomePlace, user_dirs: Vec<Place>, bookmarks: Vec<Place>, trash: TrashPlace) -> Self {
-        Self { home, user_dirs, bookmarks, devices: Vec::new(), trash }
+        Self { home, user_dirs, bookmarks, devices: Vec::new(), root_free_space: None, trash }
     }
 
     /// Replace the device list, keeping every other source.
     #[must_use]
     pub fn with_devices(mut self, devices: Vec<Place>) -> Self {
         self.devices = devices;
+        self
+    }
+
+    /// Replace the root filesystem's free space, keeping every other source.
+    #[must_use]
+    pub const fn with_root_free_space(mut self, root_free_space: Option<u64>) -> Self {
+        self.root_free_space = root_free_space;
         self
     }
 
@@ -219,6 +229,12 @@ impl PlacesData {
     #[must_use]
     pub fn devices(&self) -> &[Place] {
         &self.devices
+    }
+
+    /// The root filesystem's free space for `This Device`.
+    #[must_use]
+    pub const fn root_free_space(&self) -> Option<u64> {
+        self.root_free_space
     }
 
     /// The trash phase.
@@ -383,6 +399,7 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
             label: "Home".to_owned(),
             target: PlaceTarget::Openable(Location::Directory(home.clone())),
             icon: PlaceIcon::Home,
+            free_space: None,
         });
     }
     if visibility.recent() {
@@ -390,6 +407,7 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
             label: "Recent".to_owned(),
             target: PlaceTarget::Openable(Location::Recent),
             icon: PlaceIcon::Clock,
+            free_space: None,
         });
     }
     if visibility.starred() {
@@ -397,6 +415,7 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
             label: "Starred".to_owned(),
             target: PlaceTarget::Openable(Location::Starred),
             icon: PlaceIcon::Star,
+            free_space: None,
         });
     }
     if visibility.trash()
@@ -406,6 +425,7 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
             label: "Trash".to_owned(),
             target: PlaceTarget::Openable(Location::Directory(trash.clone())),
             icon: PlaceIcon::TrashCan,
+            free_space: None,
         });
     }
     if !places.is_empty() {
@@ -423,6 +443,7 @@ pub fn build_sections(data: &PlacesData, visibility: SectionVisibility) -> Vec<S
             label: "This Device".to_owned(),
             target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/"))),
             icon: PlaceIcon::HardDisk,
+            free_space: data.root_free_space(),
         }];
         devices.extend(data.devices().iter().cloned());
         sections.push(Section { title: "Devices", places: devices });
@@ -467,6 +488,7 @@ mod tests {
             label: label.to_owned(),
             target: PlaceTarget::Openable(Location::Directory(PathBuf::from(target))),
             icon: PlaceIcon::Folder,
+            free_space: None,
         }
     }
 
@@ -517,16 +539,21 @@ mod tests {
 
     #[test]
     fn devices_extend_after_this_device() {
-        let with_drive = data().with_devices(vec![Place {
-            label: "USB Stick".to_owned(),
-            target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/test/USB"))),
-            icon: PlaceIcon::Usb,
-        }]);
+        let with_drive = data()
+            .with_devices(vec![Place {
+                label: "USB Stick".to_owned(),
+                target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/test/USB"))),
+                icon: PlaceIcon::Usb,
+                free_space: Some(42),
+            }])
+            .with_root_free_space(Some(43));
         let sections = build_sections(&with_drive, SectionVisibility::default());
         let devices = &sections[3].places;
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[1].label, "USB Stick");
         assert_eq!(devices[1].icon, PlaceIcon::Usb);
+        assert_eq!(devices[0].free_space, Some(43), "This Device carries the root free space");
+        assert_eq!(devices[1].free_space, Some(42), "a drive keeps its own free space");
     }
 
     #[test]
@@ -543,6 +570,7 @@ mod tests {
             label: "Home".to_owned(),
             target: PlaceTarget::Openable(Location::Directory(PathBuf::from("/home/test"))),
             icon: PlaceIcon::Home,
+            free_space: None,
         };
         assert!(opens_directory(&home, &Location::Directory(PathBuf::from("/home/test"))));
         assert!(!opens_directory(&home, &Location::Directory(PathBuf::from("/home/test/Documents"))));

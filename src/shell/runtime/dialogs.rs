@@ -84,6 +84,7 @@ impl ShellRuntime {
             viewport,
             &mut self.icon_runtime,
             icon_settings,
+            self.state.size_units(),
             &self.dialog_gate,
         );
     }

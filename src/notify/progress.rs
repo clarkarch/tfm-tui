@@ -11,6 +11,7 @@
 
 use super::model::{ProgressControl, ProgressStatus, ProgressUnit};
 use super::text::items;
+use crate::config::SizeUnits;
 use crate::config::notification::BarStyle;
 
 use std::fmt::Write as _;
@@ -22,6 +23,8 @@ pub struct ProgressStart<'a> {
     pub verb: String,
     /// The progress unit.
     pub unit: ProgressUnit,
+    /// The global byte-size display units.
+    pub size_units: SizeUnits,
     /// The expected total, when known.
     pub total: Option<u64>,
     /// The operation control handle.
@@ -40,6 +43,7 @@ impl std::fmt::Debug for ProgressStart<'_> {
             .debug_struct("ProgressStart")
             .field("verb", &self.verb)
             .field("unit", &self.unit)
+            .field("size_units", &self.size_units)
             .field("total", &self.total)
             .field("control", &self.control)
             .field("width", &self.width)
@@ -57,6 +61,8 @@ pub struct ProgressSnapshot {
     pub total: Option<u64>,
     /// What is counted.
     pub unit: ProgressUnit,
+    /// The global byte-size display units.
+    pub size_units: SizeUnits,
 }
 
 impl ProgressSnapshot {
@@ -66,7 +72,7 @@ impl ProgressSnapshot {
         percent_of(self.done, self.total)
     }
 
-    /// The count line, such as `1.2 MB / 3.4 MB` or `3 / 10 items`.
+    /// The count line, such as `1.2M / 3.4M` or `3 / 10 items`.
     #[must_use]
     pub fn count_line(self) -> String {
         let done = self.amount(self.done);
@@ -95,8 +101,8 @@ impl ProgressSnapshot {
     fn count_phrase(self) -> String {
         match self.unit {
             ProgressUnit::Bytes => match self.total {
-                Some(total) => format!("{} of {}", crate::text::human_size(self.done), crate::text::human_size(total)),
-                None => crate::text::human_size(self.done),
+                Some(total) => format!("{} of {}", self.bytes(self.done), self.bytes(total)),
+                None => self.bytes(self.done),
             },
             ProgressUnit::Members => match self.total {
                 Some(total) => format!("{} of {}", self.done, members(total)),
@@ -107,9 +113,13 @@ impl ProgressSnapshot {
 
     fn amount(self, value: u64) -> String {
         match self.unit {
-            ProgressUnit::Bytes => crate::text::human_size(value),
+            ProgressUnit::Bytes => self.bytes(value),
             ProgressUnit::Members => members(value),
         }
+    }
+
+    fn bytes(self, value: u64) -> String {
+        crate::text::format_size(value, self.size_units)
     }
 }
 
@@ -260,6 +270,7 @@ impl BarStyle {
 #[cfg(test)]
 mod tests {
     use super::{ProgressSnapshot, bar, bar_width, progress_bar};
+    use crate::config::SizeUnits;
     use crate::config::notification::BarStyle;
     use crate::notify::model::{ProgressStatus, ProgressUnit, plain_width};
 
@@ -268,7 +279,12 @@ mod tests {
 
     #[test]
     fn counters_and_bars_follow_the_known_total() {
-        let snapshot = ProgressSnapshot { done: 25, total: Some(100), unit: ProgressUnit::Members };
+        let snapshot = ProgressSnapshot {
+            done: 25,
+            total: Some(100),
+            unit: ProgressUnit::Members,
+            size_units: SizeUnits::Compact,
+        };
         assert_eq!(snapshot.percent(), Some(25));
         assert_eq!(snapshot.count_line(), "25 items / 100 items");
         assert_eq!(bar(BarStyle::Blocks, 25, Some(100), 8), "██░░░░░░");
@@ -327,22 +343,40 @@ mod tests {
 
     #[test]
     fn sentences_follow_the_grammar() {
-        let members = ProgressSnapshot { done: 2, total: Some(5), unit: ProgressUnit::Members };
+        let compact = SizeUnits::Compact;
+        let members = ProgressSnapshot { done: 2, total: Some(5), unit: ProgressUnit::Members, size_units: compact };
         assert_eq!(members.sentence("Copying", ProgressStatus::Running), "Copying 2 of 5 items.");
         assert_eq!(members.sentence("Copying", ProgressStatus::Paused), "Copying 2 of 5 items, paused.");
         assert_eq!(members.sentence("Copying", ProgressStatus::Done), "Copied 2 items.");
         assert_eq!(members.sentence("Copying", ProgressStatus::Failed), "Couldn't copy 2 of 5 items.");
         assert_eq!(members.sentence("Copying", ProgressStatus::Cancelled), "Cancelled copying 2 of 5 items.");
-        let unknown = ProgressSnapshot { done: 5, total: None, unit: ProgressUnit::Members };
+        let unknown = ProgressSnapshot { done: 5, total: None, unit: ProgressUnit::Members, size_units: compact };
         assert_eq!(unknown.sentence("Moving", ProgressStatus::Running), "Moving 5 items.");
-        let bytes = ProgressSnapshot { done: 1024, total: Some(3 * 1024 * 1024), unit: ProgressUnit::Bytes };
-        assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1.0 KiB of 3.0 MiB.");
+        let bytes = ProgressSnapshot {
+            done: 1024,
+            total: Some(3 * 1024 * 1024),
+            unit: ProgressUnit::Bytes,
+            size_units: compact,
+        };
+        assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1.0K of 3.0M.");
     }
 
     #[test]
-    fn bytes_use_the_shared_binary_units() {
-        assert_eq!(crate::text::human_size(0), "0 B");
-        assert_eq!(crate::text::human_size(1536), "1.5 KiB");
-        assert_eq!(crate::text::human_size(3 * 1024 * 1024), "3.0 MiB");
+    fn bytes_follow_the_global_size_units() {
+        let bytes = |size_units| ProgressSnapshot {
+            done: 1536,
+            total: Some(3 * 1024 * 1024),
+            unit: ProgressUnit::Bytes,
+            size_units,
+        };
+        assert_eq!(
+            bytes(SizeUnits::Binary).sentence("Copying", ProgressStatus::Running),
+            "Copying 1.5 KiB of 3.0 MiB."
+        );
+        assert_eq!(bytes(SizeUnits::Decimal).sentence("Copying", ProgressStatus::Running), "Copying 1.5 KB of 3.1 MB.");
+        assert_eq!(
+            bytes(SizeUnits::Bytes).sentence("Copying", ProgressStatus::Running),
+            "Copying 1536 B of 3145728 B."
+        );
     }
 }

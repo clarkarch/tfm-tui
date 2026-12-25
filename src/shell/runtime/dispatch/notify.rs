@@ -28,6 +28,7 @@ pub(crate) fn progress_start(
     let (_, effects) = runtime.notify.progress_started(crate::notify::ProgressStart {
         verb,
         unit,
+        size_units: runtime.state.size_units(),
         total,
         control,
         width,

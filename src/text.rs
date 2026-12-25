@@ -4,10 +4,14 @@
 //! The measuring helpers take a `measure` callback so the caller decides
 //! whether a width is a character count or the terminal's native cell width.
 
-use crate::config::status_bar::SizeFormat;
+use crate::config::SizeUnits;
 
-/// The binary size units, from bytes to exbibytes.
-const BINARY_UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+/// The compact binary suffixes, from bytes to exbibytes.
+const COMPACT_SUFFIXES: [&str; 7] = ["B", "K", "M", "G", "T", "P", "E"];
+/// The IEC binary suffixes, from bytes to exbibytes.
+const BINARY_SUFFIXES: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+/// The decimal SI suffixes, from bytes to exabytes.
+const DECIMAL_SUFFIXES: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
 
 /// The character count as a width, for callers without a native measure.
 #[must_use]
@@ -41,30 +45,33 @@ pub fn plural(count: usize, word: &str) -> String {
     if count == 1 { format!("{count} {word}") } else { format!("{count} {word}s") }
 }
 
-/// One byte count in the chosen format.
+/// One byte count in the chosen display format.
+///
+/// Compact, binary, and decimal share one scaling and one-decimal rule; only
+/// the base and suffix table differ. Zero and values below the first unit stay
+/// as `N B`, and the exact-byte format never scales.
 #[must_use]
-pub fn format_size(bytes: u64, format: SizeFormat) -> String {
-    match format {
-        SizeFormat::Bytes => format!("{bytes} B"),
-        SizeFormat::Human => human_size(bytes),
-    }
-}
-
-/// One byte count in compact binary units with one decimal place.
-#[must_use]
-pub fn human_size(bytes: u64) -> String {
+pub fn format_size(bytes: u64, units: SizeUnits) -> String {
+    let (base, suffixes) = match units {
+        SizeUnits::Bytes => return format!("{bytes} B"),
+        SizeUnits::Compact => (1024_u64, &COMPACT_SUFFIXES),
+        SizeUnits::Binary => (1024_u64, &BINARY_SUFFIXES),
+        SizeUnits::Decimal => (1000_u64, &DECIMAL_SUFFIXES),
+    };
     let mut scaled = bytes;
     let mut unit = 0;
-    while scaled >= 1024 && unit + 1 < BINARY_UNITS.len() {
-        scaled /= 1024;
+    while scaled >= base && unit + 1 < suffixes.len() {
+        scaled /= base;
         unit += 1;
     }
     if unit == 0 {
         return format!("{scaled} B");
     }
-    let place = 1024_u64.pow(u32::try_from(unit).unwrap_or(0));
-    let tenths = (bytes % place).saturating_mul(10) / place;
-    format!("{scaled}.{tenths} {}", BINARY_UNITS.get(unit).copied().unwrap_or("B"))
+    let place = base.pow(u32::try_from(unit).unwrap_or(0));
+    let remainder = u128::from(bytes % place);
+    let tenths = remainder.saturating_mul(10) / u128::from(place);
+    let separator = if matches!(units, SizeUnits::Compact) { "" } else { " " };
+    format!("{scaled}.{tenths}{separator}{}", suffixes.get(unit).copied().unwrap_or("B"))
 }
 
 /// The longest prefix of `text` whose measured width fits `budget`.
@@ -199,10 +206,9 @@ pub fn wrap(text: &str, budget: usize, measure: &dyn Fn(&str) -> u32) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::{
-        ellipsize, format_size, hex_nibble, human_size, plural, prefix_within, suffix_within, truncate, truncate_chars,
-        wrap,
+        ellipsize, format_size, hex_nibble, plural, prefix_within, suffix_within, truncate, truncate_chars, wrap,
     };
-    use crate::config::status_bar::SizeFormat;
+    use crate::config::SizeUnits;
 
     fn width(text: &str) -> u32 {
         u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
@@ -271,28 +277,52 @@ mod tests {
     }
 
     #[test]
-    fn human_sizes_use_binary_units_with_one_decimal() {
-        assert_eq!(human_size(0), "0 B");
-        assert_eq!(human_size(999), "999 B");
-        assert_eq!(human_size(1024), "1.0 KiB");
-        assert_eq!(human_size(1536), "1.5 KiB");
-        assert_eq!(human_size(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_size(3 * 1024 * 1024 * 1024), "3.0 GiB");
+    fn compact_sizes_use_one_letter_binary_units() {
+        assert_eq!(format_size(0, SizeUnits::Compact), "0 B");
+        assert_eq!(format_size(999, SizeUnits::Compact), "999 B");
+        assert_eq!(format_size(1024, SizeUnits::Compact), "1.0K");
+        assert_eq!(format_size(1536, SizeUnits::Compact), "1.5K");
+        assert_eq!(format_size(1024 * 1024, SizeUnits::Compact), "1.0M");
+        assert_eq!(format_size(43 * 1024_u64.pow(3), SizeUnits::Compact), "43.0G");
+        assert_eq!(format_size(46_413_340_672, SizeUnits::Compact), "43.2G");
     }
 
     #[test]
-    fn human_sizes_reach_exbibytes_without_overflow() {
-        let pebibyte = 1024_u64.pow(5);
-        assert_eq!(human_size(pebibyte), "1.0 PiB");
-        assert_eq!(human_size(pebibyte + pebibyte / 2), "1.5 PiB");
-        assert_eq!(human_size(1024_u64.pow(6)), "1.0 EiB");
-        assert_eq!(human_size(u64::MAX), "15.9 EiB");
+    fn binary_sizes_use_iec_suffixes() {
+        assert_eq!(format_size(0, SizeUnits::Binary), "0 B");
+        assert_eq!(format_size(999, SizeUnits::Binary), "999 B");
+        assert_eq!(format_size(1024, SizeUnits::Binary), "1.0 KiB");
+        assert_eq!(format_size(1536, SizeUnits::Binary), "1.5 KiB");
+        assert_eq!(format_size(1024 * 1024, SizeUnits::Binary), "1.0 MiB");
+        assert_eq!(format_size(46_413_340_672, SizeUnits::Binary), "43.2 GiB");
+    }
+
+    #[test]
+    fn decimal_sizes_use_si_suffixes_and_base_1000() {
+        assert_eq!(format_size(0, SizeUnits::Decimal), "0 B");
+        assert_eq!(format_size(999, SizeUnits::Decimal), "999 B");
+        assert_eq!(format_size(1000, SizeUnits::Decimal), "1.0 KB");
+        assert_eq!(format_size(1536, SizeUnits::Decimal), "1.5 KB");
+        assert_eq!(format_size(1_000_000, SizeUnits::Decimal), "1.0 MB");
+        assert_eq!(format_size(43_200_000_000, SizeUnits::Decimal), "43.2 GB");
     }
 
     #[test]
     fn the_exact_byte_format_never_scales() {
-        assert_eq!(format_size(0, SizeFormat::Bytes), "0 B");
-        assert_eq!(format_size(1536, SizeFormat::Bytes), "1536 B");
-        assert_eq!(format_size(1536, SizeFormat::Human), "1.5 KiB");
+        assert_eq!(format_size(0, SizeUnits::Bytes), "0 B");
+        assert_eq!(format_size(1536, SizeUnits::Bytes), "1536 B");
+        assert_eq!(format_size(46_413_340_672, SizeUnits::Bytes), "46413340672 B");
+    }
+
+    #[test]
+    fn large_sizes_reach_exa_units_without_overflow() {
+        let pebibyte = 1024_u64.pow(5);
+        assert_eq!(format_size(pebibyte, SizeUnits::Binary), "1.0 PiB");
+        assert_eq!(format_size(pebibyte + pebibyte / 2, SizeUnits::Binary), "1.5 PiB");
+        assert_eq!(format_size(1024_u64.pow(6), SizeUnits::Binary), "1.0 EiB");
+        assert_eq!(format_size(u64::MAX, SizeUnits::Binary), "15.9 EiB");
+        assert_eq!(format_size(u64::MAX, SizeUnits::Compact), "15.9E");
+        assert_eq!(format_size(u64::MAX, SizeUnits::Decimal), "18.4 EB");
+        assert_eq!(format_size(u64::MAX, SizeUnits::Bytes), "18446744073709551615 B");
     }
 }

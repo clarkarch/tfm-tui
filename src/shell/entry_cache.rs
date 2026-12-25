@@ -157,6 +157,7 @@ mod tests {
                 label: "Documents".to_owned(),
                 target: PlaceTarget::Openable(Location::Directory(PathBuf::from(path))),
                 icon,
+                free_space: None,
             }],
             Vec::new(),
             TrashPlace::Absent,

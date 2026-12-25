@@ -561,6 +561,7 @@ pub(crate) struct ShellState {
     notice: Option<ShellNotice>,
     ui_style: UiStyle,
     transparent_bg: TransparentBg,
+    size_units: crate::config::SizeUnits,
     scrim: crate::config::ScrimSettings,
     thumbnail_fit: crate::config::ThumbnailFit,
     icons: IconSettings,

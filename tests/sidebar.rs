@@ -706,7 +706,7 @@ fn the_title_position_changes_live_from_settings() -> TestResult {
     app.press("down");
     app.press("down");
     app.press("enter");
-    for _ in 0..11 {
+    for _ in 0..12 {
         app.press("down");
     }
     app.press("right");
@@ -863,6 +863,98 @@ fn a_reload_keeps_the_cursor_on_its_place_identity() -> TestResult {
     assert!(frame.text().contains("later"), "the reload picked up the bookmark:\n{}", frame.text());
     assert_eq!(background(&frame, "This Device")?, device_cursor, "the cursor followed the place identity");
     assert_ne!(background(&frame, "Home")?, device_cursor, "the cursor did not fall back to the first row");
+    Ok(())
+}
+
+#[test]
+fn show_free_space_false_hides_the_sidebar_label() -> TestResult {
+    let tree = TempTree::new("hide-free")?;
+    tree.write_sources()?;
+    let config = tree.config("[sidebar]\nsidebar-width = 40\nshow-free-space = false\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    support::no_open();
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            loaded: Some(&loaded),
+            places: Some(tree.places()),
+            devices_probe: Some(true),
+            ..Default::default()
+        },
+    );
+    settle_listing(&app, &shell);
+    // Give the device probe worker time to settle so a stray free-space label
+    // would show here if the setting failed to gate it.
+    for _ in 0..40 {
+        app.advance(Duration::from_millis(5));
+        let _ = app.render();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let frame = app.render();
+    let text = frame.text();
+    assert!(text.contains("This Device"), "the device row stays:\n{text}");
+    assert!(!text.contains(" free"), "no free-space label paints:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn switching_size_units_repaints_sidebar_and_list_sizes_live() -> TestResult {
+    let tree = TempTree::new("size-units-live")?;
+    tree.write_sources()?;
+    fs::write(tree.root.join("sample.bin"), vec![b'x'; 2048])?;
+    let config = tree.config(
+        "[appearance]\nsize-units = \"compact\"\n[file-view]\nview = \"list\"\n[sidebar]\nsidebar-width = 40\nshow-free-space = true\n",
+    )?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let root_free = tfm::sys::stat::free_space(std::path::Path::new("/"))?;
+    let compact_free = format!("{} free", tfm::text::format_size(root_free, tfm::config::SizeUnits::Compact));
+    let binary_free = format!("{} free", tfm::text::format_size(root_free, tfm::config::SizeUnits::Binary));
+    support::no_open();
+    let app = TestApp::new(120, 24);
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions {
+            loaded: Some(&loaded),
+            places: Some(tree.places()),
+            devices_probe: Some(true),
+            ..Default::default()
+        },
+    );
+    settle_listing(&app, &shell);
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            let text = app.render().text();
+            text.contains("2.0K") && (text.contains(" free") || text.contains(&compact_free))
+        }),
+        "the compact list size and free space render:\n{}",
+        app.render().text()
+    );
+    let compact_frame = app.render();
+    assert!(compact_frame.text().contains("2.0K"), "the list uses compact units:\n{}", compact_frame.text());
+
+    fs::write(
+        &config,
+        "[appearance]\nsize-units = \"binary\"\n[file-view]\nview = \"list\"\n[sidebar]\nsidebar-width = 40\nshow-free-space = true\n",
+    )?;
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(200));
+            let text = app.render().text();
+            text.contains("2.0 KiB") && text.contains(&binary_free)
+        }),
+        "the binary size and free space repaint live:\n{}",
+        app.render().text()
+    );
+    let binary_frame = app.render();
+    let text = binary_frame.text();
+    assert!(text.contains("2.0 KiB"), "the list uses binary units:\n{text}");
+    assert!(text.contains(&binary_free), "the sidebar uses binary free space:\n{text}");
+    if compact_free != binary_free {
+        assert!(!text.contains(&compact_free), "the old sidebar free-space format is gone:\n{text}");
+    }
     Ok(())
 }
 

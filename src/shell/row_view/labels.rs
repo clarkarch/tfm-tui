@@ -81,7 +81,7 @@ impl Rows {
                 self.folder_icons,
                 settings,
             );
-            let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &[], muted, now);
+            let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &[], muted, now, self.size_units);
             self.labels.insert(
                 index,
                 SlotLabels { cells: cell_plan.cells, fgs: cell_plan.fgs, background: cell_plan.background },
@@ -100,13 +100,16 @@ impl Rows {
         ranges: &[std::ops::Range<usize>],
         muted: bool,
         now: SystemTime,
+        size_units: crate::config::SizeUnits,
     ) -> CellPlan {
         let signature: Vec<(usize, usize)> = ranges.iter().map(|range| (range.start, range.end)).collect();
         let primary =
             if muted { crate::shell::theme_adapter::to_open_color(self.resolved.text_muted) } else { text_fg };
         match self.style {
             super::RowStyle::Grid => grid_cells(label, primary, paint.background, signature),
-            super::RowStyle::List => list_cells(entry, label, primary, paint.meta_fg, paint.background, now, signature),
+            super::RowStyle::List => {
+                list_cells(entry, label, primary, paint.meta_fg, paint.background, now, signature, size_units)
+            }
         }
     }
 }
@@ -117,6 +120,7 @@ fn grid_cells(label: String, fg: OpenColor, background: OpenColor, match_ranges:
 }
 
 /// The cells of one list row: name and the modified-and-size metadata.
+#[allow(clippy::too_many_arguments, reason = "one list row plan, and every argument describes the same row")]
 fn list_cells(
     entry: &Entry,
     label: String,
@@ -125,9 +129,10 @@ fn list_cells(
     background: OpenColor,
     now: SystemTime,
     match_ranges: Vec<(usize, usize)>,
+    size_units: crate::config::SizeUnits,
 ) -> CellPlan {
     let age = format_modified(entry.modified, now);
-    let size = format_size(entry);
+    let size = format_size(entry, size_units);
     let meta = match (age.is_empty(), size.is_empty()) {
         (true, true) => String::new(),
         (true, false) => size,

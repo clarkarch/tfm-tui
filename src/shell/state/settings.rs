@@ -21,6 +21,7 @@ settings_getters! {
         restore_session: bool,
         persist_undo: bool,
         resize_edges: bool,
+        size_units: crate::config::SizeUnits,
         status_bar: StatusBarSettings,
         windowed_rendering: bool,
         log_level: crate::log::Level,
@@ -192,6 +193,7 @@ impl ShellState {
             hidden_muted: self.hidden_muted,
             folder_icons: self.folder_icons,
             resize_edges: self.resize_edges,
+            size_units: self.size_units,
             status_bar: self.status_bar,
             overlay_visible: self.overlay.visible(),
             overlay_corner: self.overlay.corner(),
@@ -237,6 +239,7 @@ impl ShellState {
         match &change {
             ConfigChange::UiStyle(style) => self.ui_style = *style,
             ConfigChange::TransparentBg(mode) => self.transparent_bg = *mode,
+            ConfigChange::SizeUnits(units) => self.size_units = *units,
             ConfigChange::ScrimStyle(style) => self.scrim = self.scrim.with_style(*style),
             ConfigChange::ScrimStrength(strength) => self.scrim = self.scrim.with_strength(*strength),
             ConfigChange::ThumbnailFit(fit) => self.thumbnail_fit = *fit,
@@ -254,7 +257,8 @@ impl ShellState {
             | ConfigChange::SidebarShowTrash(_)
             | ConfigChange::SidebarShowUserDirs(_)
             | ConfigChange::SidebarShowBookmarks(_)
-            | ConfigChange::SidebarShowDevices(_) => self.apply_sidebar_change(&change),
+            | ConfigChange::SidebarShowDevices(_)
+            | ConfigChange::SidebarShowFreeSpace(_) => self.apply_sidebar_change(&change),
             ConfigChange::DoubleClickMs(ms) => self.double_click_ms = *ms,
             ConfigChange::DragThresholdCells(cells) => self.drag_threshold_cells = *cells,
             ConfigChange::LoadingDelayMs(ms) => self.loading_delay_ms = *ms,
@@ -303,7 +307,6 @@ impl ShellState {
             | ConfigChange::StatusBarSurface(_)
             | ConfigChange::StatusBarCount(_)
             | ConfigChange::StatusBarShowSize(_)
-            | ConfigChange::StatusBarSizeFormat(_)
             | ConfigChange::StatusBarShowHidden(_)
             | ConfigChange::StatusBarShowBreakdown(_)
             | ConfigChange::StatusBarShowSort(_)
@@ -536,6 +539,29 @@ mod tests {
         let effects = state.save_succeeded();
         assert_eq!(effects, vec![ShellEffect::Notice(None)]);
         assert_eq!(state.notice(), None, "the successful retry clears the failure");
+    }
+
+    #[test]
+    fn applying_size_units_and_free_space_updates_the_state_and_reset_restores_them() {
+        let mut state = state();
+        assert_eq!(state.size_units(), crate::config::SizeUnits::Compact);
+        assert!(state.sidebar().show_free_space());
+
+        let _ = state.apply_config_change(ConfigChange::SizeUnits(crate::config::SizeUnits::Binary));
+        let _ = state.apply_config_change(ConfigChange::SidebarShowFreeSpace(false));
+        assert_eq!(state.size_units(), crate::config::SizeUnits::Binary);
+        assert!(!state.sidebar().show_free_space());
+        assert_eq!(
+            state.settings_context().size_units(),
+            crate::config::SizeUnits::Binary,
+            "the Settings context mirrors the running size units"
+        );
+
+        let changes = state.reset_to_defaults();
+        assert_eq!(state.size_units(), crate::config::SizeUnits::Compact);
+        assert!(state.sidebar().show_free_space());
+        assert!(changes.contains(&ConfigChange::SizeUnits(crate::config::SizeUnits::Compact)));
+        assert!(changes.contains(&ConfigChange::SidebarShowFreeSpace(true)));
     }
 
     #[test]

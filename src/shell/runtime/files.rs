@@ -260,6 +260,7 @@ impl ShellRuntime {
             resolved: &resolved,
             wheel_step: self.state.wheel_step(),
             resting_base,
+            size_units: self.state.size_units(),
             match_highlight: self.state.match_highlight(),
             hidden_muted: self.state.hidden_muted(),
             folder_icons: self.state.folder_icons(),
@@ -443,7 +444,7 @@ impl ShellRuntime {
         };
         let width =
             shell_layout.pane_status_content_width(viewport, split, side, self.state.ui_style(), settings.padding());
-        let (label, align, tone) = pane.status.line(app, &summary, settings, width);
+        let (label, align, tone) = pane.status.line(app, &summary, settings, self.state.size_units(), width);
         // Progress lines tick their spinner and counts continuously, so they
         // update at rest. A summary or a navigation/drag transient is a real
         // document change and enters with the live spec.

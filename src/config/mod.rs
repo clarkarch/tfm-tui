@@ -45,6 +45,7 @@ pub mod schema;
 pub mod scrim;
 pub(crate) mod settings;
 pub mod sidebar;
+pub mod size_units;
 pub mod status_bar;
 pub mod terminal;
 mod ui;
@@ -87,9 +88,10 @@ pub use scrim::{
     SCRIM_STRENGTH_DEFAULT, SCRIM_STRENGTH_RANGE, ScrimPlan, ScrimSettings, ScrimShade, ScrimStyle, UnknownScrimStyle,
 };
 pub use sidebar::{SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_RANGE, SidebarSettings, SidebarTitle, TitlePosition};
+pub use size_units::SizeUnits;
 pub use status_bar::{
-    Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings,
-    StatusClick, StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
+    Alignment, BarPosition, CountStyle, STATUS_PADDING_DEFAULT, STATUS_PADDING_RANGE, StatusBarSettings, StatusClick,
+    StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
 };
 pub use terminal::{
     TERMINAL_HEIGHT_DEFAULT, TERMINAL_HEIGHT_RANGE, TERMINAL_SCROLLBACK_MB_DEFAULT, TERMINAL_SCROLLBACK_MB_RANGE,

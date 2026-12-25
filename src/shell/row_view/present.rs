@@ -90,7 +90,8 @@ impl Rows {
         let label_fg =
             if muted { crate::shell::theme_adapter::to_open_color(context.resolved.text_muted) } else { paint.text_fg };
         let match_fg = paint.match_fg;
-        let cell_plan = self.plan_cells(entry, label, paint.text_fg, &paint, &ranges, muted, context.now);
+        let cell_plan =
+            self.plan_cells(entry, label, paint.text_fg, &paint, &ranges, muted, context.now, context.size_units);
         let signature = cell_plan.match_ranges.clone();
         let thumb_cells = self.geometry.thumb_cells();
         let priority = if self.visible_rows.contains(&self.geometry.row_of(index)) {

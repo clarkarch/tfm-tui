@@ -40,7 +40,7 @@ pub(super) fn setting_value_to_toml(value: &SettingValue) -> Value {
         SettingValue::SidebarTitle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::StatusAlign(value) => Value::String(value.as_str().to_owned()),
         SettingValue::StatusSurface(value) => Value::String(value.as_str().to_owned()),
-        SettingValue::StatusSizeFormat(value) => Value::String(value.as_str().to_owned()),
+        SettingValue::SizeUnits(value) => Value::String(value.as_str().to_owned()),
         SettingValue::StatusClick(value) => Value::String(value.as_str().to_owned()),
         SettingValue::CountStyle(value) => Value::String(value.as_str().to_owned()),
         SettingValue::StatusPosition(value) => Value::String(value.as_str().to_owned()),

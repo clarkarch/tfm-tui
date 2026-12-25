@@ -306,6 +306,7 @@ impl DialogView {
         viewport: (u16, u16),
         icons: &mut IconRuntime,
         icon_settings: IconSettings,
+        size_units: crate::config::SizeUnits,
         gate: &DialogGate,
     ) {
         self.scrim.visible(true);
@@ -478,6 +479,7 @@ impl DialogView {
                 icon_settings,
                 width,
                 self.ui_style,
+                size_units,
             );
         } else if let Some(prompt) = password {
             let prompt_surface = crate::shell::theme_adapter::to_open_color(surface);
@@ -671,7 +673,17 @@ mod tests {
         dialog.set_bulk_stem("renamed-cap".to_owned());
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 18), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 18),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert_eq!(bulk_preview_cap(18, UiStyle::Solid), 7);
         let text = app.render().text();
         let painted = text.lines().filter(|line| line.contains('→')).count();
@@ -694,7 +706,17 @@ mod tests {
             let dialog = Dialog::conflict("a.txt", true);
             let mut icons = IconRuntime::new();
             let gate = DialogGate::new();
-            view.sync(&app, &dialog, &resolved, &proxy, (vw, vh), &mut icons, IconSettings::default(), &gate);
+            view.sync(
+                &app,
+                &dialog,
+                &resolved,
+                &proxy,
+                (vw, vh),
+                &mut icons,
+                IconSettings::default(),
+                crate::config::SizeUnits::Compact,
+                &gate,
+            );
             let frame = app.render();
             let text = frame.text();
             let (panel_left, _panel_top, panel_width, _panel_height) = view.panel_rect;
@@ -739,7 +761,17 @@ mod tests {
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
         let dialog = Dialog::confirm("Delete", "Permanent?", "Confirm");
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let frame = app.render();
         let text = frame.text();
         let locate = |needle: &str| {
@@ -774,7 +806,17 @@ mod tests {
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
         let dialog = Dialog::confirm("Delete", "Permanent?", "Confirm");
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
 
         let captured = Rc::new(Cell::new(None));
         let sink = Rc::clone(&captured);
@@ -808,7 +850,17 @@ mod tests {
         let gate = DialogGate::new();
         // An empty stem makes the bulk plan invalid, so Rename is disabled.
         let dialog = Dialog::bulk(vec![std::path::PathBuf::from("/tmp/a.txt")]);
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let frame = app.render();
         let text = frame.text();
         let line =
@@ -883,7 +935,17 @@ mod tests {
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
         let dialog = Dialog::confirm("Delete", body, "Delete");
-        view.sync(&app, &dialog, &resolved, &proxy, (60, 20), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (60, 20),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let rows = super::body_rows(&dialog);
         assert_eq!(rows.len(), 1, "a confirm body is exactly one description row");
         assert_eq!(rows[0].role, super::RowRole::Normal, "the description keeps the body color");
@@ -938,7 +1000,17 @@ mod tests {
             Dialog::archive_format(vec![path], crate::fs::archive::write::CompressChoice::default_choice()),
         ];
         for dialog in dialogs {
-            view.sync(&app, &dialog, &resolved, &proxy, (40, 12), &mut icons, IconSettings::default(), &gate);
+            view.sync(
+                &app,
+                &dialog,
+                &resolved,
+                &proxy,
+                (40, 12),
+                &mut icons,
+                IconSettings::default(),
+                crate::config::SizeUnits::Compact,
+                &gate,
+            );
             let frame = app.render();
             let (left, top, width, height) = view.panel_rect;
             for (index, cell) in frame.cells.iter().enumerate() {
@@ -993,7 +1065,17 @@ mod tests {
             ]),
         );
         let dialog = Dialog::with_picker(picker);
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let frame = app.render();
         let text = frame.text();
         let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
@@ -1023,7 +1105,17 @@ mod tests {
         let gate = DialogGate::new();
         let mut dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
         dialog.editor_mut().expect("editor").focus = EditorField::Timeout;
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let frame = app.render();
         let text = frame.text();
         let cell_at = |line_index: usize, needle: &str| {
@@ -1072,10 +1164,30 @@ mod tests {
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
         let mut dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert!(view.editor.label_focused(), "the first field is the Label input");
         dialog.editor_mut().expect("editor").focus = EditorField::Shell;
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert!(!view.editor.label_focused(), "a non-text field hands the keyboard to the panel");
     }
 
@@ -1093,7 +1205,17 @@ mod tests {
         let mut icons = IconRuntime::new();
         let gate = DialogGate::new();
         let dialog = Dialog::command(crate::shell::command_editor::CommandEditor::new());
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let checks = view.editor.surface_checks();
         assert_eq!(checks.len(), 4, "every surface has a checkbox");
         for (field, role, slot, presentation) in checks {
@@ -1141,7 +1263,17 @@ mod tests {
         });
         let settings = IconSettings::default();
         for _ in 0..50 {
-            view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, settings, &gate);
+            view.sync(
+                &app,
+                &dialog,
+                &resolved,
+                &proxy,
+                (100, 30),
+                &mut icons,
+                settings,
+                crate::config::SizeUnits::Compact,
+                &gate,
+            );
         }
         let frame = app.render();
         let header = frame
@@ -1190,7 +1322,17 @@ mod tests {
         );
         prompt.set_draft("secret".to_owned());
         let dialog = Dialog::password(prompt);
-        view.sync(&app, &dialog, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &dialog,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         let text = app.render().text();
         assert!(text.contains("Copy 2 items"), "{text}");
         assert!(text.contains("••••••"), "the password is masked with bullets:\n{text}");
@@ -1228,13 +1370,33 @@ mod tests {
         let mut picker =
             Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
         picker.choice_filter("zip".to_owned());
-        view.sync(&app, &picker, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &picker,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert_eq!(view.choice.filter_value(), "zip", "the picker filter reaches the shared field");
 
         view.hide();
         let palette =
             Dialog::with_palette(crate::shell::palette::Palette::new(&crate::keys::presets::BindingTable::defaults()));
-        view.sync(&app, &palette, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &palette,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert_eq!(view.choice.filter_value(), "", "the new palette starts from an empty filter");
     }
 
@@ -1254,7 +1416,17 @@ mod tests {
         let mut picker =
             Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
         picker.choice_filter("zip".to_owned());
-        view.sync(&app, &picker, &resolved, &proxy, (100, 30), &mut icons, IconSettings::default(), &gate);
+        view.sync(
+            &app,
+            &picker,
+            &resolved,
+            &proxy,
+            (100, 30),
+            &mut icons,
+            IconSettings::default(),
+            crate::config::SizeUnits::Compact,
+            &gate,
+        );
         assert!(view.choice.filter_focused(), "the shared field owns typing");
         assert_eq!(view.choice.filter_value(), "zip");
 

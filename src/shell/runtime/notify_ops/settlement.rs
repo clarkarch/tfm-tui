@@ -115,6 +115,7 @@ impl ShellRuntime {
         let (toast, effects) = self.notify.progress_started(ProgressStart {
             verb: batch.verb.clone(),
             unit: batch.unit,
+            size_units: self.state.size_units(),
             total,
             control: {
                 #[allow(

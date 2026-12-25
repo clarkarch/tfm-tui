@@ -222,6 +222,10 @@ impl ValidationError {
         Self { expected: "true or false", fallback: "true" }
     }
 
+    pub(super) fn sidebar_show_free_space() -> Self {
+        Self { expected: "true or false", fallback: "true" }
+    }
+
     pub(super) fn double_click_ms() -> Self {
         Self { expected: "an integer from 100 to 2000", fallback: "300" }
     }
@@ -286,8 +290,8 @@ impl ValidationError {
         Self { expected: "one of file, raised, transparent", fallback: "'transparent'" }
     }
 
-    pub(super) fn status_size_format() -> Self {
-        Self { expected: "one of human, bytes", fallback: "'human'" }
+    pub(super) fn size_units() -> Self {
+        Self { expected: "one of compact, binary, decimal, bytes", fallback: "'compact'" }
     }
 
     pub(super) fn status_click() -> Self {

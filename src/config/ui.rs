@@ -98,13 +98,19 @@ pub struct UiSettings {
     style: UiStyle,
     transparent_bg: TransparentBg,
     scrim: super::scrim::ScrimSettings,
+    size_units: super::size_units::SizeUnits,
 }
 
 impl UiSettings {
     /// Create interface settings from one validated value for each setting.
     #[must_use]
     pub fn new(style: UiStyle, transparent_bg: TransparentBg) -> Self {
-        Self { style, transparent_bg, scrim: super::scrim::ScrimSettings::default() }
+        Self {
+            style,
+            transparent_bg,
+            scrim: super::scrim::ScrimSettings::default(),
+            size_units: super::size_units::SizeUnits::default(),
+        }
     }
 
     /// The selected interface style.
@@ -136,6 +142,18 @@ impl UiSettings {
     #[must_use]
     pub const fn with_scrim(self, scrim: super::scrim::ScrimSettings) -> Self {
         Self { scrim, ..self }
+    }
+
+    /// The global byte-size display units.
+    #[must_use]
+    pub const fn size_units(self) -> super::size_units::SizeUnits {
+        self.size_units
+    }
+
+    /// Return these settings with one byte-size display format.
+    #[must_use]
+    pub const fn with_size_units(self, size_units: super::size_units::SizeUnits) -> Self {
+        Self { size_units, ..self }
     }
 }
 

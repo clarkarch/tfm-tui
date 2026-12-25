@@ -90,10 +90,10 @@ pub enum ProgressOutcome {
 impl ToastModel {
     /// Start one progress toast.
     pub fn progress_started(&mut self, start: ProgressStart<'_>) -> (ToastId, Vec<Effect>) {
-        let ProgressStart { verb, unit, total, control, width, height, measure } = start;
+        let ProgressStart { verb, unit, size_units, total, control, width, height, measure } = start;
         self.width = width;
         self.height = height;
-        let message = ProgressSnapshot { done: 0, total, unit }.sentence(&verb, ProgressStatus::Running);
+        let message = ProgressSnapshot { done: 0, total, unit, size_units }.sentence(&verb, ProgressStatus::Running);
         let body = self.body(&message, 6, measure);
         let incoming =
             u16::try_from(body.compact_rows()).unwrap_or(u16::MAX).saturating_add(6).saturating_add(self.border);
@@ -108,7 +108,15 @@ impl ToastModel {
             body,
             count: 1,
             phase: Phase::Visible { lifetime: Lifetime::Sticky, holds: std::collections::BTreeSet::new() },
-            kind: ToastKind::Progress { verb, done: 0, total, unit, status: ProgressStatus::Running, control },
+            kind: ToastKind::Progress {
+                verb,
+                done: 0,
+                total,
+                unit,
+                size_units,
+                status: ProgressStatus::Running,
+                control,
+            },
             collapse_generation: 0,
         });
         (id, {
@@ -177,9 +185,10 @@ impl ToastModel {
             }
         }
         let sentence = self.toasts.get(index).and_then(|toast| match &toast.kind {
-            ToastKind::Progress { verb, done, total, unit, status, .. } => {
-                Some(ProgressSnapshot { done: *done, total: *total, unit: *unit }.sentence(verb, *status))
-            }
+            ToastKind::Progress { verb, done, total, unit, size_units, status, .. } => Some(
+                ProgressSnapshot { done: *done, total: *total, unit: *unit, size_units: *size_units }
+                    .sentence(verb, *status),
+            ),
             ToastKind::Plain => None,
         });
         if let Some(sentence) = sentence {

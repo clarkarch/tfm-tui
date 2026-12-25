@@ -127,52 +127,6 @@ impl fmt::Display for StatusSurface {
     }
 }
 
-/// How the selected byte sum is printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SizeFormat {
-    /// Compact units such as `KiB` and `MiB`.
-    #[default]
-    Human,
-    /// The exact byte count.
-    Bytes,
-}
-
-impl SizeFormat {
-    /// Parse a stable size format name.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "human" => Some(Self::Human),
-            "bytes" => Some(Self::Bytes),
-            _ => None,
-        }
-    }
-
-    /// The stable config name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Human => "human",
-            Self::Bytes => "bytes",
-        }
-    }
-
-    /// The human-readable name shown in Settings.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Human => "Human",
-            Self::Bytes => "Bytes",
-        }
-    }
-}
-
-impl fmt::Display for SizeFormat {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
 /// What a status bar click does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatusClick {
@@ -340,7 +294,6 @@ pub struct StatusBarSettings {
     surface: StatusSurface,
     count: CountStyle,
     show_size: bool,
-    size_format: SizeFormat,
     show_hidden: bool,
     show_breakdown: bool,
     show_sort: bool,
@@ -361,7 +314,6 @@ impl Default for StatusBarSettings {
             surface: StatusSurface::default(),
             count: CountStyle::default(),
             show_size: true,
-            size_format: SizeFormat::default(),
             show_hidden: false,
             show_breakdown: false,
             show_sort: false,
@@ -390,7 +342,6 @@ impl StatusBarSettings {
         surface: StatusSurface,
         count: CountStyle,
         show_size: bool,
-        size_format: SizeFormat,
         show_hidden: bool,
         show_breakdown: bool,
         show_sort: bool,
@@ -408,7 +359,6 @@ impl StatusBarSettings {
             surface,
             count,
             show_size,
-            size_format,
             show_hidden,
             show_breakdown,
             show_sort,
@@ -437,7 +387,6 @@ impl StatusBarSettings {
             ConfigChange::StatusBarSurface(value) => self.surface = *value,
             ConfigChange::StatusBarCount(value) => self.count = *value,
             ConfigChange::StatusBarShowSize(value) => self.show_size = *value,
-            ConfigChange::StatusBarSizeFormat(value) => self.size_format = *value,
             ConfigChange::StatusBarShowHidden(value) => self.show_hidden = *value,
             ConfigChange::StatusBarShowBreakdown(value) => self.show_breakdown = *value,
             ConfigChange::StatusBarShowSort(value) => self.show_sort = *value,
@@ -478,6 +427,8 @@ impl StatusBarSettings {
             | ConfigChange::SidebarShowUserDirs(_)
             | ConfigChange::SidebarShowBookmarks(_)
             | ConfigChange::SidebarShowDevices(_)
+            | ConfigChange::SidebarShowFreeSpace(_)
+            | ConfigChange::SizeUnits(_)
             | ConfigChange::DoubleClickMs(_)
             | ConfigChange::DragThresholdCells(_)
             | ConfigChange::LoadingDelayMs(_)
@@ -574,12 +525,6 @@ impl StatusBarSettings {
         self.show_size
     }
 
-    /// How the size is printed.
-    #[must_use]
-    pub const fn size_format(self) -> SizeFormat {
-        self.size_format
-    }
-
     /// Whether hidden entries are counted.
     #[must_use]
     pub const fn show_hidden(self) -> bool {
@@ -650,8 +595,8 @@ impl StatusBarSettings {
 #[cfg(test)]
 mod tests {
     use super::{
-        Alignment, BarPosition, CountStyle, STATUS_PADDING_RANGE, SizeFormat, StatusBarSettings, StatusClick,
-        StatusSurface, TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
+        Alignment, BarPosition, CountStyle, STATUS_PADDING_RANGE, StatusBarSettings, StatusClick, StatusSurface,
+        TRANSIENT_MS_DEFAULT, TRANSIENT_MS_RANGE,
     };
     use crate::config::writer::ConfigChange;
 
@@ -664,7 +609,6 @@ mod tests {
         assert_eq!(settings.surface(), StatusSurface::Transparent);
         assert_eq!(settings.count(), CountStyle::Selected);
         assert!(settings.show_size());
-        assert_eq!(settings.size_format(), SizeFormat::Human);
         assert!(!settings.show_hidden());
         assert!(!settings.show_breakdown());
         assert!(!settings.show_sort());
@@ -686,7 +630,6 @@ mod tests {
             StatusSurface::File,
             CountStyle::SelectedOfTotal,
             true,
-            SizeFormat::Human,
             false,
             false,
             false,
@@ -728,10 +671,6 @@ mod tests {
             assert_eq!(StatusSurface::parse(text), Some(value));
             assert_eq!(value.as_str(), text);
         }
-        for (text, value) in [("human", SizeFormat::Human), ("bytes", SizeFormat::Bytes)] {
-            assert_eq!(SizeFormat::parse(text), Some(value));
-            assert_eq!(value.as_str(), text);
-        }
         for (text, value) in [
             ("none", StatusClick::None),
             ("invert-selection", StatusClick::InvertSelection),
@@ -765,7 +704,6 @@ mod tests {
             .apply(&ConfigChange::StatusBarSurface(StatusSurface::Raised))
             .apply(&ConfigChange::StatusBarCount(CountStyle::Selected))
             .apply(&ConfigChange::StatusBarShowSize(false))
-            .apply(&ConfigChange::StatusBarSizeFormat(SizeFormat::Bytes))
             .apply(&ConfigChange::StatusBarShowHidden(true))
             .apply(&ConfigChange::StatusBarShowBreakdown(true))
             .apply(&ConfigChange::StatusBarShowSort(true))
@@ -782,7 +720,6 @@ mod tests {
         assert_eq!(settings.surface(), StatusSurface::Raised);
         assert_eq!(settings.count(), CountStyle::Selected);
         assert!(!settings.show_size());
-        assert_eq!(settings.size_format(), SizeFormat::Bytes);
         assert!(settings.show_hidden());
         assert!(settings.show_breakdown());
         assert!(settings.show_sort());

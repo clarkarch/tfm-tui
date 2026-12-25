@@ -1,7 +1,7 @@
 //! Metadata queries and effective access probes.
 //!
 //! APIs: [`stat`], [`lstat`], [`stat_at`], [`stat_at_following`], [`statx_at`],
-//! [`device_number`], [`writable_at`], [`writable`], [`is_dir`], [`is_file`].
+//! [`device_number`], [`free_space`], [`writable_at`], [`writable`], [`is_dir`], [`is_file`].
 //!
 //! [`stat_at`] uses `AtFlags::SYMLINK_NOFOLLOW`, because the listing already
 //! knows the entry name and must not follow a link by accident. [`statx_at`]
@@ -145,6 +145,19 @@ pub fn device_number(_path: &Path) -> Result<(u32, u32), Errno> {
     Err(Errno::NOTSUP)
 }
 
+/// The filesystem space available to the current user at `path`.
+///
+/// Uses `statvfs` and multiplies the available blocks by the fragment size, so
+/// reserved root blocks are excluded from the answer.
+///
+/// # Errors
+///
+/// The error of the failing `statvfs`.
+pub fn free_space(path: &Path) -> Result<u64, Errno> {
+    let stats = rustix::fs::statvfs(path)?;
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
 /// Converts a stat modification time to [`SystemTime`], including times before
 /// the epoch.
 ///
@@ -242,7 +255,8 @@ fn access_or_denied(result: Result<(), Errno>) -> Result<bool, Errno> {
 #[cfg(test)]
 mod tests {
     use super::{
-        device_number, is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following, writable, writable_at,
+        device_number, free_space, is_dir, is_file, lstat, modified_time, stat, stat_at, stat_at_following, writable,
+        writable_at,
     };
     use rustix::fs::StatxFlags;
     use std::path::Path;
@@ -358,6 +372,13 @@ mod tests {
     fn a_missing_name_fails() {
         let tree = TempTree::new();
         assert!(stat(&tree.join("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn free_space_reads_the_available_blocks_and_rejects_a_missing_path() {
+        let tree = TempTree::new();
+        assert!(free_space(&tree.root).expect("the temporary directory should report free space") > 0);
+        assert!(free_space(&tree.join("missing")).is_err());
     }
 
     #[test]

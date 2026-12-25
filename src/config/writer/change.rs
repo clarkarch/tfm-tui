@@ -32,6 +32,8 @@ pub enum ConfigChange {
     IconStyle(IconStyle),
     /// Change the selected icon presentation mode.
     IconMode(IconMode),
+    /// Change the global byte-size display units.
+    SizeUnits(crate::config::SizeUnits),
     /// Change the thumbnail fit.
     ThumbnailFit(crate::config::browser::ThumbnailFit),
     /// Change the keymap preset.
@@ -71,6 +73,8 @@ pub enum ConfigChange {
     SidebarShowBookmarks(bool),
     /// Change whether devices are shown.
     SidebarShowDevices(bool),
+    /// Change whether mounted drives show their available free space.
+    SidebarShowFreeSpace(bool),
     /// Change the double-click window.
     DoubleClickMs(u16),
     /// Change the drag threshold in cells.
@@ -151,8 +155,6 @@ pub enum ConfigChange {
     StatusBarCount(crate::config::status_bar::CountStyle),
     /// Change whether the status bar prints the selected size.
     StatusBarShowSize(bool),
-    /// Change the selected-size format.
-    StatusBarSizeFormat(crate::config::status_bar::SizeFormat),
     /// Change whether the status bar counts hidden entries.
     StatusBarShowHidden(bool),
     /// Change whether the status bar prints a folder and file breakdown.
@@ -237,6 +239,7 @@ impl ConfigChange {
             Self::ScrimStrength(_) => ConfigKey::ScrimStrength,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::IconMode(_) => ConfigKey::IconMode,
+            Self::SizeUnits(_) => ConfigKey::SizeUnits,
             Self::ThumbnailFit(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::ThumbnailFit),
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
             Self::Binding { action, .. } => ConfigKey::Binding(*action),
@@ -254,6 +257,7 @@ impl ConfigChange {
             Self::SidebarShowUserDirs(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowUserDirs),
             Self::SidebarShowBookmarks(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowBookmarks),
             Self::SidebarShowDevices(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowDevices),
+            Self::SidebarShowFreeSpace(_) => ConfigKey::Sidebar(crate::config::schema::SidebarKey::ShowFreeSpace),
             Self::DoubleClickMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::DoubleClickMs),
             Self::DragThresholdCells(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::DragThresholdCells),
             Self::LoadingDelayMs(_) => ConfigKey::Behavior(crate::config::schema::BehaviorKey::LoadingDelayMs),
@@ -301,7 +305,6 @@ impl ConfigChange {
             Self::StatusBarSurface(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Surface),
             Self::StatusBarCount(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::Count),
             Self::StatusBarShowSize(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowSize),
-            Self::StatusBarSizeFormat(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::SizeFormat),
             Self::StatusBarShowHidden(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowHidden),
             Self::StatusBarShowBreakdown(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowBreakdown),
             Self::StatusBarShowSort(_) => ConfigKey::StatusBar(crate::config::schema::StatusBarKey::ShowSort),
@@ -359,7 +362,7 @@ impl ConfigChange {
             Self::StatusBarAlign(value) => Some(value.as_str()),
             Self::StatusBarCount(value) => Some(value.as_str()),
             Self::StatusBarSurface(value) => Some(value.as_str()),
-            Self::StatusBarSizeFormat(value) => Some(value.as_str()),
+            Self::SizeUnits(value) => Some(value.as_str()),
             Self::StatusBarClick(value) => Some(value.as_str()),
             Self::StatusBarPosition(value) => Some(value.as_str()),
             Self::NotificationDesktop(value) => Some(value.as_str()),
@@ -398,6 +401,7 @@ impl ConfigChange {
             | Self::SidebarShowUserDirs(_)
             | Self::SidebarShowBookmarks(_)
             | Self::SidebarShowDevices(_)
+            | Self::SidebarShowFreeSpace(_)
             | Self::DoubleClickMs(_)
             | Self::DragThresholdCells(_)
             | Self::LoadingDelayMs(_)
@@ -496,6 +500,7 @@ impl ConfigChange {
             | Self::SidebarShowUserDirs(enabled)
             | Self::SidebarShowBookmarks(enabled)
             | Self::SidebarShowDevices(enabled)
+            | Self::SidebarShowFreeSpace(enabled)
             | Self::TypeToSearch(enabled)
             | Self::SearchArrowNavigation(enabled)
             | Self::RecursiveSearch(enabled)
@@ -550,7 +555,7 @@ impl ConfigChange {
             Self::StatusBarAlign(_)
             | Self::StatusBarSurface(_)
             | Self::StatusBarCount(_)
-            | Self::StatusBarSizeFormat(_)
+            | Self::SizeUnits(_)
             | Self::StatusBarClick(_)
             | Self::StatusBarPosition(_)
             | Self::NotificationDesktop(_)

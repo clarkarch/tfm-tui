@@ -32,6 +32,7 @@ pub(crate) fn legacy_key(section: &str, toml_key: &str) -> Option<ConfigKey> {
         ("ui", "toast-duration-ms") => return key("notifications", "duration-ms"),
         ("ui", "terminal-height") => return key("terminal", "height"),
         ("preview", "folder-style") => return key("preview", "entry-style"),
+        ("status-bar", "size-format") => return key("appearance", "size-units"),
         ("ui", "tab-bar") => return key("file-view", "tab-bar"),
         ("ui", "dual-pane") => return key("file-view", "dual-pane"),
         ("ui", "restore-session") => return key("behavior", "restore-session"),
@@ -77,6 +78,11 @@ pub(crate) fn legacy_value(config_key: ConfigKey, value: &Value) -> Value {
     {
         let name = if follow { "system".to_owned() } else { ThemeName::default().as_str().to_owned() };
         return Value::String(name);
+    }
+    if config_key == ConfigKey::SizeUnits
+        && let Some("human") = value.as_str()
+    {
+        return Value::String("compact".to_owned());
     }
     value.clone()
 }

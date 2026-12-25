@@ -293,6 +293,7 @@ mod tests {
         let (_, effects) = api.progress_started(ProgressStart {
             verb: "Copying".to_owned(),
             unit: ProgressUnit::Members,
+            size_units: crate::config::SizeUnits::Compact,
             total: Some(3),
             control,
             width: 80,

@@ -177,7 +177,8 @@ impl ShellRuntime {
             ConfigChange::SidebarSectionTitles(_)
             | ConfigChange::SidebarTitlePosition(_)
             | ConfigChange::SidebarFolderIcons(_)
-            | ConfigChange::SidebarEnabled(_) => {
+            | ConfigChange::SidebarEnabled(_)
+            | ConfigChange::SidebarShowFreeSpace(_) => {
                 self.sync_sidebar(cx.app());
                 self.sync_menu();
             }
@@ -198,6 +199,16 @@ impl ShellRuntime {
                 let effects =
                     self.places.transition(places::Event::VisibilityChanged(self.state.sidebar().visibility()));
                 self.apply_places_effects(cx.app(), effects);
+                self.sync_menu();
+            }
+            ConfigChange::SizeUnits(_) => {
+                // Every byte count shares the global formatter, so one repaint pass
+                // refreshes the file rows, status bar, preview, sidebar, and any open
+                // properties dialog without restarting work or touching listings.
+                self.sync_file_area(cx.app());
+                if self.state.dialog().is_some() {
+                    self.sync_dialog(cx.app());
+                }
                 self.sync_menu();
             }
             ConfigChange::DoubleClickMs(_)
@@ -291,7 +302,6 @@ impl ShellRuntime {
             ConfigChange::StatusBarAlign(_)
             | ConfigChange::StatusBarCount(_)
             | ConfigChange::StatusBarShowSize(_)
-            | ConfigChange::StatusBarSizeFormat(_)
             | ConfigChange::StatusBarShowHidden(_)
             | ConfigChange::StatusBarShowBreakdown(_)
             | ConfigChange::StatusBarShowSort(_)

@@ -50,6 +50,7 @@ impl SettingsModel {
             SettingsRowId::ShowUserDirs => (visibility.user_dirs(), ConfigChange::SidebarShowUserDirs),
             SettingsRowId::ShowBookmarks => (visibility.bookmarks(), ConfigChange::SidebarShowBookmarks),
             SettingsRowId::ShowDevices => (visibility.devices(), ConfigChange::SidebarShowDevices),
+            SettingsRowId::ShowFreeSpace => (context.sidebar().show_free_space(), ConfigChange::SidebarShowFreeSpace),
             _ => return None,
         };
         Some(SettingsAdjustment { settings: self.settings.clone(), change: change(!current) })

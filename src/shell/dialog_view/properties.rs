@@ -119,6 +119,7 @@ impl PropertiesBody {
         icon_settings: IconSettings,
         width: u16,
         ui_style: crate::config::UiStyle,
+        size_units: crate::config::SizeUnits,
     ) {
         let multi = properties.target().multi();
         let (title, role) = match (multi, properties.target().single()) {
@@ -150,7 +151,7 @@ impl PropertiesBody {
                 Some(stats) => {
                     format!(
                         "{} · {} files · {} folders",
-                        crate::text::human_size(stats.bytes),
+                        crate::text::format_size(stats.bytes, size_units),
                         stats.files,
                         stats.folders
                     )
@@ -166,18 +167,17 @@ impl PropertiesBody {
                     Some(stats) if properties.target_is_dir() => {
                         format!(
                             "{} · {} files · {} folders",
-                            crate::text::human_size(stats.bytes),
+                            crate::text::format_size(stats.bytes, size_units),
                             stats.files,
                             stats.folders
                         )
                     }
-                    Some(stats) => format!("{} ({} bytes)", crate::text::human_size(stats.bytes), stats.bytes),
+                    Some(stats) => size_with_bytes(stats.bytes, size_units),
                     None if properties.capped() => "200k+ items · too large to scan".to_owned(),
                     None if properties.target_is_dir() => "Finding size…".to_owned(),
-                    None => properties.facts().map_or_else(
-                        || "—".to_owned(),
-                        |facts| format!("{} ({} bytes)", crate::text::human_size(facts.size), facts.size),
-                    ),
+                    None => properties
+                        .facts()
+                        .map_or_else(|| "—".to_owned(), |facts| size_with_bytes(facts.size, size_units)),
                 },
             }
         };
@@ -439,4 +439,12 @@ impl PropertiesBody {
 
 fn take_action(actions: &mut [PropAction], wanted: PropAction) -> Option<usize> {
     actions.iter().enumerate().find(|(_, action)| **action == wanted).map(|(index, _)| index)
+}
+
+/// One file size with the exact byte count when the global format is not bytes.
+fn size_with_bytes(bytes: u64, size_units: crate::config::SizeUnits) -> String {
+    match size_units {
+        crate::config::SizeUnits::Bytes => crate::text::format_size(bytes, size_units),
+        _ => format!("{} ({} bytes)", crate::text::format_size(bytes, size_units), bytes),
+    }
 }

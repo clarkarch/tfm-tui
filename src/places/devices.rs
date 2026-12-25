@@ -28,8 +28,10 @@ use super::model::{Place, PlaceIcon, PlaceTarget};
 use crate::fs::location::Location;
 use crate::sys::block::BlockDevice;
 use crate::sys::mounts::MountTable;
+use rustix::io::Errno;
 #[cfg(test)]
 use std::collections::BTreeMap;
+use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
 
@@ -37,9 +39,33 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceProbe {
     /// The probe succeeded. An empty list means there are no drives.
-    Found(Vec<Place>),
+    Found {
+        /// The mounted and unmounted device places.
+        places: Vec<Place>,
+        /// The root filesystem's available space for `This Device`.
+        root_free_space: Option<u64>,
+    },
     /// The probe failed; the previous list stays.
     Failed,
+}
+
+/// Attach available free space to mounted device places and the root filesystem.
+///
+/// `lookup` runs once per mounted mount point and once for `/`; a failed query
+/// leaves only that value `None` and never fails the probe. Unmounted rows and
+/// non-device places stay `None`.
+#[must_use]
+pub fn attach_free_space<F>(mut places: Vec<Place>, lookup: F) -> (Vec<Place>, Option<u64>)
+where
+    F: Fn(&Path) -> Result<u64, Errno>,
+{
+    for place in &mut places {
+        if let PlaceTarget::Openable(Location::Directory(path)) = &place.target {
+            place.free_space = lookup(path).ok();
+        }
+    }
+    let root_free_space = lookup(Path::new("/")).ok();
+    (places, root_free_space)
 }
 
 /// The pseudo filesystems that never name a user drive.
@@ -92,7 +118,7 @@ pub fn places_from(devices: &[BlockDevice], mounts: &MountTable) -> Vec<Place> {
             } else {
                 device.label.clone()
             };
-            places.push(Place { label, target: wanted, icon });
+            places.push(Place { label, target: wanted, icon, free_space: None });
         }
         if mounted {
             continue;
@@ -102,7 +128,12 @@ pub fn places_from(devices: &[BlockDevice], mounts: &MountTable) -> Vec<Place> {
             && !NON_FILESYSTEM_FSTYPES.contains(&device.fstype.as_str())
         {
             let label = if device.label.is_empty() { device.name.clone() } else { device.label.clone() };
-            places.push(Place { label, target: PlaceTarget::Unmounted { device: device.device.clone() }, icon });
+            places.push(Place {
+                label,
+                target: PlaceTarget::Unmounted { device: device.device.clone() },
+                icon,
+                free_space: None,
+            });
         }
     }
     places
@@ -146,7 +177,7 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
             {
                 let device = if node.path.is_empty() { format!("/dev/{}", node.name) } else { node.path.clone() };
                 let label = if node.label.is_empty() { node.name.clone() } else { node.label.clone() };
-                places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon });
+                places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon, free_space: None });
             }
             continue;
         }
@@ -171,7 +202,7 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<Place> {
             } else {
                 node.label.clone()
             };
-            places.push(Place { label, target: wanted, icon });
+            places.push(Place { label, target: wanted, icon, free_space: None });
         }
     }
     places
@@ -288,7 +319,7 @@ fn parse_pairs(line: &str) -> Option<Vec<(String, String)>> {
 mod tests {
     use super::{DeviceProbe, parse_lsblk_pairs, places_from};
     use crate::fs::location::Location;
-    use crate::places::model::{PlaceIcon, PlaceTarget};
+    use crate::places::model::{Place, PlaceIcon, PlaceTarget};
     use crate::sys::block::BlockDevice;
     use crate::sys::mounts::MountTable;
     use std::path::PathBuf;
@@ -362,8 +393,58 @@ mod tests {
     fn an_empty_probe_is_a_list_not_a_failure() {
         let places = parse_lsblk_pairs("");
         assert_eq!(places, Vec::new());
-        let outcome = DeviceProbe::Found(places);
+        let outcome = DeviceProbe::Found { places, root_free_space: None };
         assert_ne!(outcome, DeviceProbe::Failed);
+    }
+
+    #[test]
+    fn free_space_attaches_to_mounted_places_and_the_root() {
+        let mounted_place = Place {
+            label: "Stick".to_owned(),
+            target: mounted("/media/stick"),
+            icon: PlaceIcon::Usb,
+            free_space: None,
+        };
+        let unmounted_place = Place {
+            label: "Windows".to_owned(),
+            target: PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
+            icon: PlaceIcon::HardDisk,
+            free_space: None,
+        };
+        let (places, root) = super::attach_free_space(vec![mounted_place, unmounted_place], |path| {
+            if path == std::path::Path::new("/media/stick") {
+                Ok(46_413_340_672)
+            } else if path == std::path::Path::new("/") {
+                Ok(100)
+            } else {
+                Err(rustix::io::Errno::NOENT)
+            }
+        });
+        assert_eq!(places[0].free_space, Some(46_413_340_672));
+        assert_eq!(places[1].free_space, None, "an unmounted row has no free space");
+        assert_eq!(root, Some(100));
+    }
+
+    #[test]
+    fn one_failed_free_space_lookup_leaves_only_that_value_none() {
+        let stick = Place {
+            label: "Stick".to_owned(),
+            target: mounted("/media/stick"),
+            icon: PlaceIcon::Usb,
+            free_space: None,
+        };
+        let card = Place {
+            label: "Card".to_owned(),
+            target: mounted("/mnt/card"),
+            icon: PlaceIcon::HardDisk,
+            free_space: None,
+        };
+        let (places, root) = super::attach_free_space(vec![stick, card], |path| {
+            if path == std::path::Path::new("/mnt/card") { Err(rustix::io::Errno::IO) } else { Ok(7) }
+        });
+        assert_eq!(places[0].free_space, Some(7));
+        assert_eq!(places[1].free_space, None);
+        assert_eq!(root, Some(7));
     }
 
     #[test]

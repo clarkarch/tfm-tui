@@ -176,6 +176,8 @@ pub(crate) struct RowPaint<'a> {
     pub(crate) icons: IconSettings,
     /// The published theme.
     pub(crate) resolved: &'a ResolvedTheme,
+    /// The global byte-size display units.
+    pub(crate) size_units: crate::config::SizeUnits,
     /// The wheel step in cells per notch.
     pub(crate) wheel_step: u16,
     /// The surface behind resting rows: the canvas base, or the detected
@@ -209,6 +211,7 @@ struct RowContext<'a> {
     icon_runtime: &'a mut IconRuntime,
     icons: IconSettings,
     resolved: &'a ResolvedTheme,
+    size_units: crate::config::SizeUnits,
     now: SystemTime,
     generation: u64,
     selection: &'a BTreeSet<PathBuf>,
@@ -293,6 +296,7 @@ struct Rows {
     cache: EntryCache,
     folder_hints: FolderHints,
     folder_icons: bool,
+    size_units: crate::config::SizeUnits,
     catalog: Option<Catalog>,
     focused: Option<u32>,
     hovered: Option<u32>,
@@ -487,6 +491,7 @@ impl RowView {
                 cache: EntryCache::default(),
                 folder_hints: FolderHints::default(),
                 folder_icons: true,
+                size_units: crate::config::SizeUnits::default(),
                 catalog: Catalog::embedded().ok(),
                 focused: None,
                 hovered: None,
@@ -944,6 +949,7 @@ mod tests {
             &[],
             false,
             SystemTime::UNIX_EPOCH,
+            crate::config::SizeUnits::Compact,
         )
     }
 
@@ -1007,7 +1013,7 @@ mod tests {
         assert_eq!(geometry.thumb_cells(), (2, 1));
 
         let plan = plan_for(&view, &theme);
-        assert_eq!(plan.cells, ["example.txt", "just now · 2.0 KiB"]);
+        assert_eq!(plan.cells, ["example.txt", "just now · 2.0K"]);
         assert_eq!(plan.fgs.len(), 2);
         drop(app);
     }

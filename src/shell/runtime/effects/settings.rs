@@ -79,7 +79,7 @@ pub(crate) fn clear_cache(runtime: &mut ShellRuntime, app: &App) {
             app,
             &format!(
                 "Cleared the cache: freed {} from {}.",
-                crate::text::human_size(bytes),
+                crate::text::format_size(bytes, runtime.state.size_units()),
                 items(usize::try_from(entries).unwrap_or(usize::MAX))
             ),
         ),

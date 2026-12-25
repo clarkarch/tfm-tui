@@ -236,7 +236,7 @@ fn every_count_mode_and_content_toggle_shape_the_line() -> TestResult {
     assert!(frame.text().contains("1 selected "), "the plain count shows:\n{}", frame.text());
     assert!(!frame.text().contains("of 2"), "the total drops:\n{}", frame.text());
 
-    let bytes = tree.config("[status-bar]\nsize-format = \"bytes\"\n")?;
+    let bytes = tree.config("[appearance]\nsize-units = \"bytes\"\n")?;
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &bytes)?;
     app.press("down");

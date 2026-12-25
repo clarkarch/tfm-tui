@@ -73,7 +73,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn place(icon: PlaceIcon, path: &str) -> Place {
-        Place { label: path.to_owned(), target: PlaceTarget::Openable(Location::Directory(PathBuf::from(path))), icon }
+        Place {
+            label: path.to_owned(),
+            target: PlaceTarget::Openable(Location::Directory(PathBuf::from(path))),
+            icon,
+            free_space: None,
+        }
     }
 
     #[test]

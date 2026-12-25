@@ -871,6 +871,26 @@ mod tests {
     }
 
     #[test]
+    fn size_units_saves_under_appearance_and_migrates_the_old_status_format() {
+        use crate::config::SizeUnits;
+
+        let directory = TestDirectory::new("size-units");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[status-bar]\nsize-format = \"human\"\n").expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer.save(&ConfigChange::SizeUnits(SizeUnits::Binary)).expect("the units save");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["appearance"]["size-units"].as_str(), Some("binary"));
+        assert!(
+            table.get("status-bar").and_then(toml::Value::as_table).is_none_or(|bar| !bar.contains_key("size-format")),
+            "the old key moved"
+        );
+    }
+
+    #[test]
     fn the_ui_style_saves_under_the_appearance_section() {
         let directory = TestDirectory::new("ui-style");
         let path = directory.path().join("config.toml");
@@ -1041,7 +1061,7 @@ mod tests {
 
     #[test]
     fn status_bar_settings_save_under_the_status_bar_section() {
-        use crate::config::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
+        use crate::config::{Alignment, BarPosition, CountStyle, StatusClick, StatusSurface};
 
         let directory = TestDirectory::new("status-bar");
         let path = directory.path().join("config.toml");
@@ -1051,7 +1071,6 @@ mod tests {
         writer.save(&ConfigChange::StatusBarAlign(Alignment::Right)).expect("the alignment saves");
         writer.save(&ConfigChange::StatusBarPadding(3)).expect("the padding saves");
         writer.save(&ConfigChange::StatusBarSurface(StatusSurface::Transparent)).expect("the surface saves");
-        writer.save(&ConfigChange::StatusBarSizeFormat(SizeFormat::Bytes)).expect("the format saves");
         writer.save(&ConfigChange::StatusBarClick(StatusClick::InvertSelection)).expect("the click saves");
         writer.save(&ConfigChange::StatusBarCount(CountStyle::Selected)).expect("the count style saves");
         writer.save(&ConfigChange::StatusBarPosition(BarPosition::Top)).expect("the position saves");
@@ -1063,7 +1082,6 @@ mod tests {
         assert_eq!(table["status-bar"]["align"].as_str(), Some("right"));
         assert_eq!(table["status-bar"]["padding"].as_integer(), Some(3));
         assert_eq!(table["status-bar"]["surface"].as_str(), Some("transparent"));
-        assert_eq!(table["status-bar"]["size-format"].as_str(), Some("bytes"));
         assert_eq!(table["status-bar"]["click-action"].as_str(), Some("invert-selection"));
         assert_eq!(table["status-bar"]["count"].as_str(), Some("selected"));
         assert_eq!(table["status-bar"]["position"].as_str(), Some("top"));

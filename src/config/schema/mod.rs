@@ -5,9 +5,9 @@ use super::browser::BrowserView;
 use super::notification::{
     BarStyle, DesktopNoticePolicy, NOTIFICATION_DURATION_RANGE, NotificationVerbosity, ToastPosition,
 };
-use super::scrim::ScrimStyle;
-use super::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
+use super::status_bar::{Alignment, BarPosition, CountStyle, StatusClick, StatusSurface};
 use super::ui::{TransparentBg, UiStyle};
+use super::{scrim::ScrimStyle, size_units::SizeUnits};
 use crate::browser::geometry::{
     ICON_SIZE_RANGE, LIST_ROW_HEIGHT_RANGE, TILE_GAP_RANGE, TILE_HEIGHT_RANGE, TILE_WIDTH_RANGE, TruncatePosition,
     WrapMode,
@@ -51,8 +51,9 @@ pub use preview::PreviewKey;
 pub use sidebar::SidebarKey;
 use sidebar::{
     SIDEBAR_ENABLED_SPEC, SIDEBAR_FOLDER_ICONS_SPEC, SIDEBAR_SECTION_TITLES_SPEC, SIDEBAR_SHOW_BOOKMARKS_SPEC,
-    SIDEBAR_SHOW_DEVICES_SPEC, SIDEBAR_SHOW_RECENT_SPEC, SIDEBAR_SHOW_STARRED_SPEC, SIDEBAR_SHOW_TRASH_SPEC,
-    SIDEBAR_SHOW_USER_DIRS_SPEC, SIDEBAR_TITLE_POSITION_SPEC, SIDEBAR_TITLE_SPEC, SIDEBAR_WIDTH_SPEC, validate_sidebar,
+    SIDEBAR_SHOW_DEVICES_SPEC, SIDEBAR_SHOW_FREE_SPACE_SPEC, SIDEBAR_SHOW_RECENT_SPEC, SIDEBAR_SHOW_STARRED_SPEC,
+    SIDEBAR_SHOW_TRASH_SPEC, SIDEBAR_SHOW_USER_DIRS_SPEC, SIDEBAR_TITLE_POSITION_SPEC, SIDEBAR_TITLE_SPEC,
+    SIDEBAR_WIDTH_SPEC, validate_sidebar,
 };
 
 /// One supported config setting.
@@ -74,6 +75,8 @@ pub enum ConfigKey {
     IconStyle,
     /// The selected icon presentation mode.
     IconMode,
+    /// The global byte-size display units.
+    SizeUnits,
     /// One flat theme color override.
     ThemeOverride(&'static str),
     /// One places sidebar setting from `[sidebar]`.
@@ -191,8 +194,6 @@ pub enum StatusBarKey {
     Count,
     /// Whether the selected size is printed.
     ShowSize,
-    /// How the selected size is printed.
-    SizeFormat,
     /// Whether hidden entries are counted.
     ShowHidden,
     /// Whether a folder and file breakdown is printed.
@@ -313,8 +314,8 @@ pub enum SettingKind {
     Alignment,
     /// A status bar resting surface.
     StatusSurface,
-    /// A selected-size format.
-    SizeFormat,
+    /// A global byte-size display format.
+    SizeUnits,
     /// A status bar click action.
     StatusClick,
     /// A status bar count style.
@@ -505,6 +506,20 @@ const SCRIM_STRENGTH_SPEC: SettingSpec = SettingSpec {
     tradeoff: Some("Fill overlays the workspace; dim fades the content itself."),
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::ScrimStyle, allowed: &["fill", "dim"] }),
+};
+
+const SIZE_UNITS_SPEC: SettingSpec = SettingSpec {
+    key: ConfigKey::SizeUnits,
+    section: "appearance",
+    toml_key: "size-units",
+    kind: SettingKind::SizeUnits,
+    label: "Size units",
+    category: SettingsCategory::Appearance,
+    default_text: "compact",
+    help: "Show sizes as 43.2G, 43.2 GiB, 43.2 GB, or exact bytes.",
+    tradeoff: None,
+    presentation: SettingsPresentation::Choice,
+    gate: None,
 };
 
 const TERMINAL_ENABLED_SPEC: SettingSpec = SettingSpec {
@@ -715,20 +730,6 @@ const STATUS_BAR_SHOW_SIZE_SPEC: SettingSpec = SettingSpec {
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
     gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::Enabled), allowed: &["true"] }),
-};
-
-const STATUS_BAR_SIZE_FORMAT_SPEC: SettingSpec = SettingSpec {
-    key: ConfigKey::StatusBar(StatusBarKey::SizeFormat),
-    section: "status-bar",
-    toml_key: "size-format",
-    kind: SettingKind::SizeFormat,
-    label: "Size format",
-    category: SettingsCategory::StatusBar,
-    default_text: "human",
-    help: "Show short units or the exact byte count.",
-    tradeoff: None,
-    presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::StatusBar(StatusBarKey::ShowSize), allowed: &["true"] }),
 };
 
 const STATUS_BAR_SHOW_HIDDEN_SPEC: SettingSpec = SettingSpec {
@@ -1180,6 +1181,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     ICON_MODE_SPEC,
     SCRIM_STYLE_SPEC,
     SCRIM_STRENGTH_SPEC,
+    SIZE_UNITS_SPEC,
     file_view::FILE_VIEW_VIEW_SPEC,
     file_view::FILE_VIEW_SHOW_HIDDEN_SPEC,
     file_view::FILE_VIEW_SORT_SPEC,
@@ -1213,6 +1215,7 @@ static BASE_SPECS: &[SettingSpec] = &[
     SIDEBAR_SHOW_USER_DIRS_SPEC,
     SIDEBAR_SHOW_BOOKMARKS_SPEC,
     SIDEBAR_SHOW_DEVICES_SPEC,
+    SIDEBAR_SHOW_FREE_SPACE_SPEC,
     preview::WIDTH_SPEC,
     preview::ENABLED_SPEC,
     preview::WRAP_SPEC,
@@ -1241,7 +1244,6 @@ static BASE_SPECS: &[SettingSpec] = &[
     STATUS_BAR_SURFACE_SPEC,
     STATUS_BAR_COUNT_SPEC,
     STATUS_BAR_SHOW_SIZE_SPEC,
-    STATUS_BAR_SIZE_FORMAT_SPEC,
     STATUS_BAR_SHOW_HIDDEN_SPEC,
     STATUS_BAR_SHOW_BREAKDOWN_SPEC,
     STATUS_BAR_SHOW_SORT_SPEC,
@@ -1376,6 +1378,7 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
             Value::String(text) => IconMode::parse(text).map(SettingValue::IconMode).ok_or_else(ValidationError::icon_mode),
             _ => Err(ValidationError::icon_mode()),
         },
+        ConfigKey::SizeUnits => validate_size_units(value),
         ConfigKey::ThemeOverride(_) => {
             let Some(text) = value.as_str() else {
                 return Err(ValidationError::color());
@@ -1397,6 +1400,10 @@ pub fn validate(key: ConfigKey, value: &Value) -> Result<SettingValue, Validatio
         ConfigKey::KeymapPreset => validate_keymap_preset(value),
         ConfigKey::Binding(_) => validate_shortcut_list(value),
     }
+}
+
+fn validate_size_units(value: &Value) -> Result<SettingValue, ValidationError> {
+    value.as_str().and_then(SizeUnits::parse).map(SettingValue::SizeUnits).ok_or_else(ValidationError::size_units)
 }
 
 /// Validate the background mode, migrating old tfm's spellings silently.
@@ -1443,12 +1450,6 @@ fn validate_status_bar(key: StatusBarKey, value: &Value) -> Result<SettingValue,
                 return Err(ValidationError::status_surface());
             };
             StatusSurface::parse(text).map(SettingValue::StatusSurface).ok_or_else(ValidationError::status_surface)
-        }
-        StatusBarKey::SizeFormat => {
-            let Some(text) = value.as_str() else {
-                return Err(ValidationError::status_size_format());
-            };
-            SizeFormat::parse(text).map(SettingValue::StatusSizeFormat).ok_or_else(ValidationError::status_size_format)
         }
         StatusBarKey::Count => {
             let Some(text) = value.as_str() else {
@@ -1810,8 +1811,8 @@ pub enum SettingValue {
     StatusAlign(Alignment),
     /// A validated status bar surface.
     StatusSurface(StatusSurface),
-    /// A validated selected-size format.
-    StatusSizeFormat(SizeFormat),
+    /// A validated global byte-size display format.
+    SizeUnits(SizeUnits),
     /// A validated status bar click action.
     StatusClick(StatusClick),
     /// A validated status bar count style.
@@ -1885,7 +1886,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 315);
+        assert_eq!(rows.len(), 316);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1894,7 +1895,8 @@ mod tests {
         assert_eq!(rows[5].key, ConfigKey::IconMode);
         assert_eq!(rows[6].key, ConfigKey::ScrimStyle);
         assert_eq!(rows[7].key, ConfigKey::ScrimStrength);
-        assert_eq!(rows[8].key, ConfigKey::FileView(FileViewKey::View));
+        assert_eq!(rows[8].key, ConfigKey::SizeUnits);
+        assert_eq!(rows[9].key, ConfigKey::FileView(FileViewKey::View));
         assert_eq!(rows[1].kind, SettingKind::ThemeMode);
         assert_eq!(rows[1].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[2].kind, SettingKind::UiStyle);
@@ -1903,9 +1905,10 @@ mod tests {
         assert_eq!(rows[3].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[6].presentation, SettingsPresentation::Choice);
         assert_eq!(rows[7].kind, SettingKind::Integer);
-        assert_eq!(rows[8].kind, SettingKind::BrowserView);
-        assert_eq!(rows[19].kind, SettingKind::ThumbnailFit);
-        assert_eq!(rows[19].presentation, SettingsPresentation::Choice);
+        assert_eq!(rows[8].kind, SettingKind::SizeUnits);
+        assert_eq!(rows[9].kind, SettingKind::BrowserView);
+        assert_eq!(rows[20].kind, SettingKind::ThumbnailFit);
+        assert_eq!(rows[20].presentation, SettingsPresentation::Choice);
         assert_eq!(rows.iter().filter(|row| row.kind == SettingKind::Color).count(), 35);
     }
 
@@ -1925,7 +1928,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // eight aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 198);
+        assert_eq!(rows.len(), 199);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -1934,125 +1937,127 @@ mod tests {
         assert_eq!(rows[5].label, "Icon mode");
         assert_eq!(rows[6].label, "Scrim style");
         assert_eq!(rows[7].label, "Scrim strength");
-        assert_eq!(rows[8].label, "View");
-        assert_eq!(rows[9].label, "Show hidden");
-        assert_eq!(rows[10].label, "Sort");
-        assert_eq!(rows[11].label, "Sort direction");
-        assert_eq!(rows[12].label, "Zoom");
-        assert_eq!(rows[13].label, "Name wrap");
-        assert_eq!(rows[14].label, "Ellipsis position");
-        assert_eq!(rows[15].label, "Tile width");
-        assert_eq!(rows[16].label, "Tile height");
-        assert_eq!(rows[17].label, "Tile gap");
-        assert_eq!(rows[18].label, "Icon size");
-        assert_eq!(rows[19].label, "Thumbnail fit");
-        assert_eq!(rows[20].label, "List row height");
-        assert_eq!(rows[21].label, "Type to search");
-        assert_eq!(rows[22].label, "Navigate during search");
-        assert_eq!(rows[23].label, "Recursive search");
-        assert_eq!(rows[24].label, "Match highlight");
-        assert_eq!(rows[25].label, "Muted hidden items");
-        assert_eq!(rows[26].label, "Folder icons");
-        assert_eq!(rows[28].label, "Dual pane");
-        assert_eq!(rows[29].label, "Sidebar");
-        assert_eq!(rows[30].label, "Sidebar width");
-        assert_eq!(rows[31].label, "Section titles");
-        assert_eq!(rows[32].label, "Title");
-        assert_eq!(rows[33].label, "Folder icons");
-        assert_eq!(rows[34].label, "Title position");
-        assert_eq!(rows[35].label, "Recent");
-        assert_eq!(rows[36].label, "Starred");
-        assert_eq!(rows[37].label, "Trash");
-        assert_eq!(rows[38].label, "User folders");
-        assert_eq!(rows[39].label, "Bookmarks");
-        assert_eq!(rows[40].label, "Devices");
+        assert_eq!(rows[41].label, "Devices");
+        assert_eq!(rows[42].label, "Free space");
+        assert_eq!(rows[10].label, "Show hidden");
+        assert_eq!(rows[11].label, "Sort");
+        assert_eq!(rows[12].label, "Sort direction");
+        assert_eq!(rows[13].label, "Zoom");
+        assert_eq!(rows[8].label, "Size units");
+        assert_eq!(rows[9].label, "View");
+        assert_eq!(rows[14].label, "Name wrap");
+        assert_eq!(rows[15].label, "Ellipsis position");
+        assert_eq!(rows[16].label, "Tile width");
+        assert_eq!(rows[17].label, "Tile height");
+        assert_eq!(rows[18].label, "Tile gap");
+        assert_eq!(rows[19].label, "Icon size");
+        assert_eq!(rows[20].label, "Thumbnail fit");
+        assert_eq!(rows[21].label, "List row height");
+        assert_eq!(rows[22].label, "Type to search");
+        assert_eq!(rows[23].label, "Navigate during search");
+        assert_eq!(rows[24].label, "Recursive search");
+        assert_eq!(rows[25].label, "Match highlight");
+        assert_eq!(rows[26].label, "Muted hidden items");
+        assert_eq!(rows[27].label, "Folder icons");
+        assert_eq!(rows[29].label, "Dual pane");
+        assert_eq!(rows[30].label, "Sidebar");
+        assert_eq!(rows[31].label, "Sidebar width");
+        assert_eq!(rows[32].label, "Section titles");
+        assert_eq!(rows[33].label, "Title");
+        assert_eq!(rows[34].label, "Folder icons");
+        assert_eq!(rows[35].label, "Title position");
+        assert_eq!(rows[36].label, "Recent");
+        assert_eq!(rows[37].label, "Starred");
+        assert_eq!(rows[38].label, "Trash");
+        assert_eq!(rows[39].label, "User folders");
+        assert_eq!(rows[40].label, "Bookmarks");
+        assert_eq!(rows[41].label, "Devices");
 
-        assert_eq!(rows[41].label, "Preview width");
-        assert_eq!(rows[42].label, "Preview");
-        assert_eq!(rows[43].label, "Preview wrap");
-        assert_eq!(rows[44].label, "Line numbers");
-        assert_eq!(rows[45].label, "Markdown style");
-        assert_eq!(rows[46].label, "Header");
-        assert_eq!(rows[47].label, "Header details");
-        assert_eq!(rows[48].label, "Header divider");
-        assert_eq!(rows[49].label, "Entry style");
-        assert_eq!(rows[50].label, "Folder summary");
-        assert_eq!(rows[51].label, "Tree style");
-        assert_eq!(rows[52].label, "Tree connector color");
-        assert_eq!(rows[53].label, "Folder icons");
-        assert_eq!(rows[54].label, "Terminal");
-        assert_eq!(rows[55].label, "Height");
-        assert_eq!(rows[56].label, "Inside file view");
-        assert_eq!(rows[57].label, "Scrollback");
-        assert_eq!(rows[58].label, "Theme sync");
-        assert_eq!(rows[59].label, "Keep on exit");
-        assert_eq!(rows[60].label, "Paste on drop");
-        assert_eq!(rows[61].label, "Open at home");
-        assert_eq!(rows[62].label, "Status bar");
-        assert_eq!(rows[63].label, "Alignment");
-        assert_eq!(rows[64].label, "Padding");
-        assert_eq!(rows[65].label, "Surface");
-        assert_eq!(rows[66].label, "Count");
-        assert_eq!(rows[67].label, "Show size");
-        assert_eq!(rows[68].label, "Size format");
-        assert_eq!(rows[69].label, "Show hidden count");
-        assert_eq!(rows[70].label, "Show breakdown");
-        assert_eq!(rows[71].label, "Show sort");
-        assert_eq!(rows[72].label, "Show view");
-        assert_eq!(rows[73].label, "Click action");
-        assert_eq!(rows[74].label, "Position");
-        assert_eq!(rows[75].label, "Transient messages");
-        assert_eq!(rows[76].label, "Transient duration");
-        assert_eq!(rows[77].label, "Navigation messages");
-        assert_eq!(rows[78].label, "Double-click window");
-        assert_eq!(rows[79].label, "Drag threshold");
-        assert_eq!(rows[80].label, "Loading delay");
-        assert_eq!(rows[81].label, "Wheel step");
-        assert_eq!(rows[82].label, "Smooth scrolling");
-        assert_eq!(rows[83].label, "Smooth scroll duration");
-        assert_eq!(rows[84].label, "Restore session");
-        assert_eq!(rows[85].label, "Mouse resize");
-        assert_eq!(rows[86].label, "Persistent undo");
-        assert_eq!(rows[87].label, "Toast duration");
-        assert_eq!(rows[88].label, "Verbosity");
-        assert_eq!(rows[89].label, "Desktop notices");
-        assert_eq!(rows[90].label, "Toast position");
-        assert_eq!(rows[91].label, "Progress bar");
-        assert_eq!(rows[92].label, "Show icons");
-        assert_eq!(rows[94].label, "Keymap preset");
-        assert_eq!(rows[95].label, "Right-click menus");
-        assert_eq!(rows[96].label, "Show icons");
-        assert_eq!(rows[97].label, "Show shortcut hints");
-        assert_eq!(rows[98].label, "Count items in labels");
-        assert_eq!(rows[99].label, "Show target header");
-        assert_eq!(rows[100].label, "Show Customize row");
-        assert_eq!(rows[101].label, "Type-ahead");
-        assert_eq!(rows[102].label, "Animate reordering");
-        assert_eq!(rows[103].label, "Reorder length");
-        assert_eq!(rows[104].label, "Windowed rendering");
-        assert_eq!(rows[105].label, "Streamed loading");
-        assert_eq!(rows[106].label, "Thumbnails");
-        assert_eq!(rows[107].label, "Thumbnail file cap");
-        assert_eq!(rows[108].label, "Thumbnail cache");
-        assert_eq!(rows[109].label, "Icon cache");
-        assert_eq!(rows[110].label, "Archive index cache");
-        assert_eq!(rows[111].label, "Debug overlay");
-        assert_eq!(rows[112].label, "Corner");
-        assert!(rows[..8].iter().all(|row| row.category == SettingsCategory::Appearance));
-        assert!(rows[8..29].iter().all(|row| row.category == SettingsCategory::FileView));
-        assert!(rows[29..41].iter().all(|row| row.category == SettingsCategory::Sidebar));
-        assert!(rows[41..54].iter().all(|row| row.category == SettingsCategory::Preview));
-        assert!(rows[54..62].iter().all(|row| row.category == SettingsCategory::Terminal));
-        assert!(rows[62..78].iter().all(|row| row.category == SettingsCategory::StatusBar));
-        assert!(rows[78..87].iter().all(|row| row.category == SettingsCategory::Behavior));
-        assert!(rows[87..94].iter().all(|row| row.category == SettingsCategory::Notifications));
-        assert_eq!(rows[94].category, SettingsCategory::Keys);
-        assert!(rows[95..104].iter().all(|row| row.category == SettingsCategory::ContextMenu));
-        assert!(rows[104..111].iter().all(|row| row.category == SettingsCategory::Performance));
-        assert!(rows[111..115].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert!(rows[115..118].iter().all(|row| row.category == SettingsCategory::Fun));
-        assert_eq!(rows[118..].len(), 80, "the directory-bar aliases are hidden");
-        assert!(rows[118..].iter().all(|row| row.category == SettingsCategory::Animations));
+        assert_eq!(rows[43].label, "Preview width");
+        assert_eq!(rows[44].label, "Preview");
+        assert_eq!(rows[45].label, "Preview wrap");
+        assert_eq!(rows[46].label, "Line numbers");
+        assert_eq!(rows[47].label, "Markdown style");
+        assert_eq!(rows[48].label, "Header");
+        assert_eq!(rows[49].label, "Header details");
+        assert_eq!(rows[50].label, "Header divider");
+        assert_eq!(rows[51].label, "Entry style");
+        assert_eq!(rows[52].label, "Folder summary");
+        assert_eq!(rows[53].label, "Tree style");
+        assert_eq!(rows[54].label, "Tree connector color");
+        assert_eq!(rows[55].label, "Folder icons");
+        assert_eq!(rows[56].label, "Terminal");
+        assert_eq!(rows[57].label, "Height");
+        assert_eq!(rows[58].label, "Inside file view");
+        assert_eq!(rows[59].label, "Scrollback");
+        assert_eq!(rows[60].label, "Theme sync");
+        assert_eq!(rows[61].label, "Keep on exit");
+        assert_eq!(rows[62].label, "Paste on drop");
+        assert_eq!(rows[63].label, "Open at home");
+        assert_eq!(rows[64].label, "Status bar");
+        assert_eq!(rows[65].label, "Alignment");
+        assert_eq!(rows[66].label, "Padding");
+        assert_eq!(rows[67].label, "Surface");
+        assert_eq!(rows[68].label, "Count");
+        assert_eq!(rows[69].label, "Show size");
+        assert_eq!(rows[70].label, "Show hidden count");
+        assert_eq!(rows[71].label, "Show breakdown");
+        assert_eq!(rows[72].label, "Show sort");
+        assert_eq!(rows[73].label, "Show view");
+        assert_eq!(rows[74].label, "Click action");
+        assert_eq!(rows[75].label, "Position");
+        assert_eq!(rows[76].label, "Transient messages");
+        assert_eq!(rows[77].label, "Transient duration");
+        assert_eq!(rows[78].label, "Navigation messages");
+        assert_eq!(rows[79].label, "Double-click window");
+        assert_eq!(rows[80].label, "Drag threshold");
+        assert_eq!(rows[81].label, "Loading delay");
+        assert_eq!(rows[82].label, "Wheel step");
+        assert_eq!(rows[83].label, "Smooth scrolling");
+        assert_eq!(rows[84].label, "Smooth scroll duration");
+        assert_eq!(rows[85].label, "Restore session");
+        assert_eq!(rows[86].label, "Mouse resize");
+        assert_eq!(rows[87].label, "Persistent undo");
+        assert_eq!(rows[88].label, "Toast duration");
+        assert_eq!(rows[89].label, "Verbosity");
+        assert_eq!(rows[90].label, "Desktop notices");
+        assert_eq!(rows[91].label, "Toast position");
+        assert_eq!(rows[92].label, "Progress bar");
+        assert_eq!(rows[93].label, "Show icons");
+        assert_eq!(rows[95].label, "Keymap preset");
+        assert_eq!(rows[96].label, "Right-click menus");
+        assert_eq!(rows[97].label, "Show icons");
+        assert_eq!(rows[98].label, "Show shortcut hints");
+        assert_eq!(rows[99].label, "Count items in labels");
+        assert_eq!(rows[100].label, "Show target header");
+        assert_eq!(rows[101].label, "Show Customize row");
+        assert_eq!(rows[102].label, "Type-ahead");
+        assert_eq!(rows[103].label, "Animate reordering");
+        assert_eq!(rows[104].label, "Reorder length");
+        assert_eq!(rows[105].label, "Windowed rendering");
+        assert_eq!(rows[106].label, "Streamed loading");
+        assert_eq!(rows[107].label, "Thumbnails");
+        assert_eq!(rows[108].label, "Thumbnail file cap");
+        assert_eq!(rows[109].label, "Thumbnail cache");
+        assert_eq!(rows[110].label, "Icon cache");
+        assert_eq!(rows[111].label, "Archive index cache");
+        assert_eq!(rows[112].label, "Debug overlay");
+        assert_eq!(rows[113].label, "Corner");
+        assert!(rows[..9].iter().all(|row| row.category == SettingsCategory::Appearance));
+        assert!(rows[9..30].iter().all(|row| row.category == SettingsCategory::FileView));
+        assert!(rows[30..43].iter().all(|row| row.category == SettingsCategory::Sidebar));
+        assert!(rows[43..56].iter().all(|row| row.category == SettingsCategory::Preview));
+        assert!(rows[56..64].iter().all(|row| row.category == SettingsCategory::Terminal));
+        assert!(rows[64..79].iter().all(|row| row.category == SettingsCategory::StatusBar));
+        assert!(rows[79..88].iter().all(|row| row.category == SettingsCategory::Behavior));
+        assert!(rows[88..95].iter().all(|row| row.category == SettingsCategory::Notifications));
+        assert_eq!(rows[95].category, SettingsCategory::Keys);
+        assert!(rows[96..105].iter().all(|row| row.category == SettingsCategory::ContextMenu));
+        assert!(rows[105..112].iter().all(|row| row.category == SettingsCategory::Performance));
+        assert!(rows[112..116].iter().all(|row| row.category == SettingsCategory::Advanced));
+        assert!(rows[116..119].iter().all(|row| row.category == SettingsCategory::Fun));
+        assert_eq!(rows[119..].len(), 80, "the directory-bar aliases are hidden");
+        assert!(rows[119..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2066,43 +2071,42 @@ mod tests {
         assert_eq!(rows[7].help, "How much a modal backdrop darkens, from 0 to 80 percent.");
         assert_eq!(rows[4].help, "Choose filled or outline icon artwork.");
         assert_eq!(rows[5].help, "Choose pictures, half blocks, or text symbols.");
-        assert_eq!(rows[19].help, "Fit shows it all, crop fills the box, stretch distorts.");
-        assert_eq!(rows[22].help, "Arrow keys move the highlight while the search box is open, not the text cursor.");
-        assert_eq!(rows[25].help, "Dim dotfiles and their icons.");
-        assert_eq!(rows[26].help, "Show identity, lock, and link artwork on folder tiles.");
-        assert_eq!(rows[33].help, "Show the icon for each user folder.");
-        assert_eq!(rows[87].help, "Milliseconds a toast stays, from 1000 to 10000.");
-        assert_eq!(rows[88].help, "Show every toast, results only, or errors only. Errors always show.");
-        assert_eq!(rows[89].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
-        assert_eq!(rows[90].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
-        assert_eq!(rows[91].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
-        assert_eq!(rows[92].help, "Show a level icon on each toast; off colors the sentence by level.");
-        assert_eq!(rows[95].help, "Open the menu on right click.");
-        assert_eq!(rows[104].help, "Draw only the visible rows plus a few more.");
-        assert_eq!(rows[105].help, "Show files and search results page by page as they arrive.");
+        assert_eq!(rows[20].help, "Fit shows it all, crop fills the box, stretch distorts.");
+        assert_eq!(rows[23].help, "Arrow keys move the highlight while the search box is open, not the text cursor.");
+        assert_eq!(rows[26].help, "Dim dotfiles and their icons.");
+        assert_eq!(rows[27].help, "Show identity, lock, and link artwork on folder tiles.");
+        assert_eq!(rows[34].help, "Show the icon for each user folder.");
+        assert_eq!(rows[88].help, "Milliseconds a toast stays, from 1000 to 10000.");
+        assert_eq!(rows[89].help, "Show every toast, results only, or errors only. Errors always show.");
+        assert_eq!(rows[90].help, "Send a desktop notice when the terminal is unfocused: auto, always, or off.");
+        assert_eq!(rows[91].help, "Anchor the toast stack in a corner: top or bottom, left or right.");
+        assert_eq!(rows[92].help, "Pick the progress bar glyphs; the percent shows whenever the total is known.");
+        assert_eq!(rows[93].help, "Show a level icon on each toast; off colors the sentence by level.");
+        assert_eq!(rows[96].help, "Open the menu on right click.");
+        assert_eq!(rows[105].help, "Draw only the visible rows plus a few more.");
+        assert_eq!(rows[106].help, "Show files and search results page by page as they arrive.");
         assert_eq!(
-            rows[80].help,
+            rows[81].help,
             "Delay before the loading screen appears, from 0 to 5000; 0 shows it at once and a large value keeps the old listing."
         );
-        assert_eq!(rows[82].help, "Glide wheel notches and focus reveals instead of jumping.");
-        assert_eq!(rows[83].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
-        assert_eq!(rows[106].help, "Show image and video thumbnails instead of icons.");
-        assert_eq!(rows[107].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
-        assert_eq!(rows[108].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
-        assert_eq!(rows[109].help, "Keep drawn icons off, in memory, or on disk across restarts.");
-        assert_eq!(rows[110].help, "Keep a browsed archive's file list off or in memory.");
-        assert_eq!(rows[111].help, "Show frame statistics. Redraws once a second while idle.");
-        assert_eq!(rows[112].help, "Choose where the panel sits.");
-        assert!(rows[82].tradeoff.is_some());
+        assert_eq!(rows[83].help, "Glide wheel notches and focus reveals instead of jumping.");
+        assert_eq!(rows[84].help, "How long a scroll takes to settle, from 0 to 800; 0 is instant.");
+        assert_eq!(rows[107].help, "Show image and video thumbnails instead of icons.");
+        assert_eq!(rows[108].help, "Largest file in MiB that still gets a thumbnail, from 1 to 256.");
+        assert_eq!(rows[109].help, "Keep ready thumbnails off, in memory, or on disk across restarts.");
+        assert_eq!(rows[110].help, "Keep drawn icons off, in memory, or on disk across restarts.");
+        assert_eq!(rows[111].help, "Keep a browsed archive's file list off or in memory.");
+        assert_eq!(rows[112].help, "Show frame statistics. Redraws once a second while idle.");
+        assert_eq!(rows[113].help, "Choose where the panel sits.");
         assert!(rows[83].tradeoff.is_some());
-        assert!(rows[87].tradeoff.is_some());
-        assert!(rows[88].tradeoff.is_none());
-        assert!(rows[89].tradeoff.is_some());
-        assert!(rows[90].tradeoff.is_none());
+        assert!(rows[84].tradeoff.is_some());
+        assert!(rows[88].tradeoff.is_some());
+        assert!(rows[89].tradeoff.is_none());
+        assert!(rows[90].tradeoff.is_some());
         assert!(rows[91].tradeoff.is_none());
         assert!(rows[92].tradeoff.is_none());
-        assert!(rows[94].tradeoff.is_some());
-        assert!(rows[104].tradeoff.is_some());
+        assert!(rows[93].tradeoff.is_none());
+        assert!(rows[95].tradeoff.is_some());
         assert!(rows[105].tradeoff.is_some());
         assert!(rows[106].tradeoff.is_some());
         assert!(rows[107].tradeoff.is_some());
@@ -2110,12 +2114,13 @@ mod tests {
         assert!(rows[109].tradeoff.is_some());
         assert!(rows[110].tradeoff.is_some());
         assert!(rows[111].tradeoff.is_some());
-        assert!(rows[112].tradeoff.is_none());
+        assert!(rows[112].tradeoff.is_some());
+        assert!(rows[113].tradeoff.is_none());
         assert!(rows[..5].iter().all(|row| row.tradeoff.is_none()));
         assert!(rows[5].tradeoff.is_some());
         assert!(rows[7].tradeoff.is_some());
-        assert!(rows[19].tradeoff.is_none());
-        assert!(rows[22].tradeoff.is_some());
+        assert!(rows[20].tradeoff.is_none());
+        assert!(rows[23].tradeoff.is_some());
         let gate = |key: ConfigKey| rows.iter().find(|row| row.key == key).expect("the key has a visible row").gate;
         assert_eq!(
             gate(ConfigKey::FileView(FileViewKey::TruncatePosition)),
@@ -2170,9 +2175,10 @@ mod tests {
             Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::Enabled), allowed: &["true"] })
         );
         assert_eq!(
-            gate(ConfigKey::StatusBar(super::StatusBarKey::SizeFormat)),
-            Some(SettingGate { key: ConfigKey::StatusBar(super::StatusBarKey::ShowSize), allowed: &["true"] })
+            gate(ConfigKey::Sidebar(SidebarKey::ShowFreeSpace)),
+            Some(SettingGate { key: ConfigKey::Sidebar(SidebarKey::Enabled), allowed: &["true"] })
         );
+        assert_eq!(gate(ConfigKey::SizeUnits), None);
         assert_eq!(
             gate(ConfigKey::StatusBar(super::StatusBarKey::ShowBreakdown)),
             Some(SettingGate {
@@ -2331,6 +2337,42 @@ mod tests {
         assert!(validate(ConfigKey::StatusBar(StatusBarKey::Align), &Value::Boolean(true)).is_err());
         assert!(validate(ConfigKey::StatusBar(StatusBarKey::Enabled), &Value::String("yes".to_owned())).is_err());
         assert_eq!(super::legacy_key("status-bar", "enabled"), None, "the new section needs no legacy alias");
+        assert_eq!(
+            super::legacy_key("status-bar", "size-format"),
+            Some(ConfigKey::SizeUnits),
+            "the old status-bar format moved to appearance"
+        );
+        assert_eq!(
+            super::legacy_value(ConfigKey::SizeUnits, &Value::String("human".to_owned())),
+            Value::String("compact".to_owned())
+        );
+        assert_eq!(
+            super::legacy_value(ConfigKey::SizeUnits, &Value::String("bytes".to_owned())),
+            Value::String("bytes".to_owned())
+        );
+    }
+
+    #[test]
+    fn size_units_validate_and_fall_back_to_compact() {
+        use super::{SettingValue, validate};
+
+        for (text, units) in [
+            ("compact", crate::config::SizeUnits::Compact),
+            ("binary", crate::config::SizeUnits::Binary),
+            ("decimal", crate::config::SizeUnits::Decimal),
+            ("bytes", crate::config::SizeUnits::Bytes),
+        ] {
+            assert_eq!(
+                validate(ConfigKey::SizeUnits, &Value::String(text.to_owned())),
+                Ok(SettingValue::SizeUnits(units))
+            );
+        }
+        assert_eq!(
+            validate(ConfigKey::SizeUnits, &Value::String("human".to_owned())),
+            Err(super::ValidationError::size_units())
+        );
+        assert_eq!(super::ValidationError::size_units().fallback, "'compact'");
+        assert_eq!(validate(ConfigKey::SizeUnits, &Value::Boolean(true)), Err(super::ValidationError::size_units()));
     }
 
     #[test]
@@ -2487,6 +2529,8 @@ mod tests {
         );
 
         let example = include_str!("../../../config.example.toml");
+        assert!(example.contains("\nsize-units = \"compact\""), "the example carries the size-units default");
+        assert!(example.contains("\nshow-free-space = true"), "the example carries the free-space default");
         assert!(example.contains("\nwindowed-rendering = true"), "the example carries the default");
         assert!(example.contains("\nstreamed-loading = true"), "the example carries the streaming default");
         assert!(example.contains("\nsmooth-scrolling = false"), "the example carries the smooth default");

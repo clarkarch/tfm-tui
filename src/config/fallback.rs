@@ -56,7 +56,6 @@ pub(crate) fn fallback_for(key: ConfigKey, error: &super::schema::ValidationErro
                 StatusBarKey::Surface => format!("'{}'", status.surface().as_str()),
                 StatusBarKey::Count => format!("'{}'", status.count().as_str()),
                 StatusBarKey::ShowSize => status.show_size().to_string(),
-                StatusBarKey::SizeFormat => format!("'{}'", status.size_format().as_str()),
                 StatusBarKey::ShowHidden => status.show_hidden().to_string(),
                 StatusBarKey::ShowBreakdown => status.show_breakdown().to_string(),
                 StatusBarKey::ShowSort => status.show_sort().to_string(),

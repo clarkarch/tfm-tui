@@ -1700,7 +1700,7 @@ fn the_scroll_hint_appears_only_when_rows_overflow() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "six Appearance rows fit without a hint:\n{text}");
+    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "nine Appearance rows fit without a hint:\n{text}");
 
     // Eight rows down from Appearance reaches Keys, the long binding list.
     for _ in 0..8 {
@@ -1753,7 +1753,7 @@ fn selection_at_the_bottom_of_a_long_list_stays_visible() -> TestResult {
 
 #[test]
 fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
-    let app = TestApp::new(120, 14);
+    let app = TestApp::new(120, 15);
     let config = TempConfig::new("exactfit")?;
     let _shell = build(&app, &config)?;
 
@@ -1761,9 +1761,9 @@ fn the_hint_hides_when_the_rows_exactly_fit() -> TestResult {
     app.press("down");
     app.press("enter");
     let text = app.render().text();
-    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "eight rows in eight slots need no hint:\n{text}");
+    assert!(!text.contains("Scroll with ↑/↓ or the wheel"), "nine Appearance rows in nine slots need no hint:\n{text}");
 
-    let app2 = TestApp::new(120, 13);
+    let app2 = TestApp::new(120, 14);
     let config2 = TempConfig::new("oneover")?;
     let _shell2 = build(&app2, &config2)?;
     app2.press("escape");

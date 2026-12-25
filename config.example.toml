@@ -19,6 +19,7 @@ icon-style = "filled"                      # Choose filled or outline icon artwo
 icon-mode = "raster"                       # Choose pictures, half blocks, or text symbols.
 scrim-style = "fill"                       # Fill paints a translucent layer, dim fades the content, none leaves it clear.
 scrim-strength = 50                        # How much a modal backdrop darkens, from 0 to 80 percent.
+size-units = "compact"                     # Show sizes as 43.2G, 43.2 GiB, 43.2 GB, or exact bytes.
 # Flat color overrides, applied after the preset and mode resolve.
 # Colors accept #rgb, #rgba, #rrggbb, or #rrggbbaa; the last byte is alpha.
 # Uncomment any line to pin that color. Values below are the Tokyo
@@ -97,6 +98,7 @@ show-trash = true                          # Show Trash in the sidebar when it e
 show-user-dirs = true                      # Show folders like Documents and Downloads.
 show-bookmarks = true                      # Show your saved bookmarks.
 show-devices = true                        # Show drives in the sidebar.
+show-free-space = true                     # Show free space beside each drive in the sidebar.
 
 [preview]
 # Preview pane settings.
@@ -134,7 +136,6 @@ padding = 1                                # Horizontal padding in cells, from 0
 surface = "transparent"                    # Follow the file surface, use the raised surface, or stay transparent.
 count = "selected"                         # Show no count, the selected count, or the selected count with the visible total.
 show-size = true                           # Show the total size of the selection.
-size-format = "human"                      # Show short units or the exact byte count.
 show-hidden = false                        # Count hidden items in the open folder.
 show-breakdown = false                     # Split the count into folders and files.
 show-sort = false                          # Show the live sort mode and direction.

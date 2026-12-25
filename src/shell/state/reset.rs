@@ -32,6 +32,7 @@ impl ShellState {
 
         self.ui_style = ui.style();
         self.transparent_bg = ui.transparent_bg();
+        self.size_units = ui.size_units();
         self.scrim = ui.scrim();
         self.thumbnail_fit = defaults.browser.thumbnail_fit();
         self.icons = icons;
@@ -93,6 +94,7 @@ impl ShellState {
         let mut changes = vec![
             ConfigChange::UiStyle(ui.style()),
             ConfigChange::TransparentBg(ui.transparent_bg()),
+            ConfigChange::SizeUnits(ui.size_units()),
             ConfigChange::ScrimStyle(ui.scrim().style()),
             ConfigChange::ScrimStrength(ui.scrim().strength()),
             ConfigChange::ThumbnailFit(defaults.browser.thumbnail_fit()),
@@ -117,6 +119,7 @@ impl ShellState {
             ConfigChange::SidebarShowUserDirs(visibility.user_dirs()),
             ConfigChange::SidebarShowBookmarks(visibility.bookmarks()),
             ConfigChange::SidebarShowDevices(visibility.devices()),
+            ConfigChange::SidebarShowFreeSpace(sidebar.show_free_space()),
             ConfigChange::DoubleClickMs(self.double_click_ms),
             ConfigChange::DragThresholdCells(self.drag_threshold_cells),
             ConfigChange::LoadingDelayMs(self.loading_delay_ms),
@@ -160,7 +163,6 @@ impl ShellState {
             ConfigChange::StatusBarSurface(status.surface()),
             ConfigChange::StatusBarCount(status.count()),
             ConfigChange::StatusBarShowSize(status.show_size()),
-            ConfigChange::StatusBarSizeFormat(status.size_format()),
             ConfigChange::StatusBarShowHidden(status.show_hidden()),
             ConfigChange::StatusBarShowBreakdown(status.show_breakdown()),
             ConfigChange::StatusBarShowSort(status.show_sort()),

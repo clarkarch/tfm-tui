@@ -70,6 +70,7 @@ impl super::RowView {
         rows.smooth_scroll_ms = paint.smooth_scroll_ms;
         rows.set_animation(paint.animation);
         rows.set_folder_icons(paint.folder_icons);
+        rows.size_units = paint.size_units;
 
         let viewport_rows = rows.viewport_rows;
         let (visible, top) = match self.style {
@@ -159,6 +160,7 @@ impl super::RowView {
             icon_runtime: &mut *paint.icon_runtime,
             icons: paint.icons,
             resolved: paint.resolved,
+            size_units: paint.size_units,
             now,
             generation,
             selection,

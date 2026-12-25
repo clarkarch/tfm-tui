@@ -1900,13 +1900,15 @@ mod tests {
 
         let sources = super::places::DeviceSources::new(sys_block, udev_data);
         let outcome = super::places::probe_with(&sources);
-        let places::DeviceProbe::Found(places) = outcome else {
+        let places::DeviceProbe::Found { places, root_free_space } = outcome else {
             panic!("the fixture probe should succeed: {outcome:?}");
         };
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].label, "My Stick");
         assert_eq!(places[0].icon, places::PlaceIcon::Usb);
+        assert_eq!(places[0].free_space, None, "an unmounted row has no free space");
         assert_eq!(places[0].target, places::PlaceTarget::Unmounted { device: "/dev/sdz1".to_owned() });
+        assert!(root_free_space.is_some(), "the probe records the root filesystem's available space");
     }
 
     #[test]
@@ -1915,11 +1917,10 @@ mod tests {
         let empty = tree.root.join("empty-block");
         std::fs::create_dir_all(&empty).expect("the empty root should be created");
         let sources = super::places::DeviceSources::new(empty, tree.root.join("no-udev"));
-        assert_eq!(
-            super::places::probe_with(&sources),
-            places::DeviceProbe::Found(Vec::new()),
-            "an empty /sys/block means no drives, not a failure"
-        );
+        let places::DeviceProbe::Found { places, .. } = super::places::probe_with(&sources) else {
+            panic!("an empty /sys/block means no drives, not a failure");
+        };
+        assert_eq!(places, Vec::new());
 
         let missing = super::places::DeviceSources::new(tree.root.join("missing-block"), tree.root.join("no-udev"));
         assert_eq!(super::places::probe_with(&missing), places::DeviceProbe::Failed);
@@ -2120,12 +2121,21 @@ mod tests {
             label: "Stick".to_owned(),
             target: places::PlaceTarget::Openable(Location::Directory(PathBuf::from("/media/stick"))),
             icon: places::PlaceIcon::Usb,
+            free_space: Some(46_413_340_672),
         };
 
-        runtime.apply_device_probe(&app, 6, places::DeviceProbe::Found(vec![drive.clone()]));
+        runtime.apply_device_probe(
+            &app,
+            6,
+            places::DeviceProbe::Found { places: vec![drive.clone()], root_free_space: Some(1) },
+        );
         assert!(!app.render().text().contains("Stick"), "the stale generation changes nothing");
 
-        runtime.apply_device_probe(&app, 7, places::DeviceProbe::Found(vec![drive]));
+        runtime.apply_device_probe(
+            &app,
+            7,
+            places::DeviceProbe::Found { places: vec![drive], root_free_space: Some(1) },
+        );
         assert!(app.render().text().contains("Stick"), "the current generation lands");
 
         runtime.apply_device_probe(&app, 7, places::DeviceProbe::Failed);
@@ -2248,8 +2258,13 @@ mod tests {
             label: "Windows".to_owned(),
             target: places::PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
             icon: places::PlaceIcon::HardDisk,
+            free_space: None,
         };
-        runtime.apply_device_probe(&app, 1, places::DeviceProbe::Found(vec![partition]));
+        runtime.apply_device_probe(
+            &app,
+            1,
+            places::DeviceProbe::Found { places: vec![partition], root_free_space: None },
+        );
         assert!(app.render().text().contains("Windows"), "the unmounted partition renders");
 
         runtime.apply_places_effects(
@@ -2292,6 +2307,7 @@ mod tests {
                 label: "Documents".to_owned(),
                 target: places::PlaceTarget::Openable(Location::Directory(documents)),
                 icon: places::PlaceIcon::Documents,
+                free_space: None,
             }],
             Vec::new(),
             places::TrashPlace::Absent,
@@ -6322,9 +6338,14 @@ mod tests {
             label: "Stick".to_owned(),
             target: places::PlaceTarget::Openable(Location::Directory(stick.clone())),
             icon: places::PlaceIcon::Usb,
+            free_space: None,
         };
         runtime.borrow_mut().device_generation = 7;
-        runtime.borrow_mut().apply_device_probe(&app, 7, places::DeviceProbe::Found(vec![drive]));
+        runtime.borrow_mut().apply_device_probe(
+            &app,
+            7,
+            places::DeviceProbe::Found { places: vec![drive], root_free_space: None },
+        );
         let _ = app.render();
         let last = runtime.borrow().places.place_count().saturating_sub(1);
         let cell = place_cell(&app, &runtime, last);

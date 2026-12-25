@@ -240,7 +240,7 @@ fn reference_places(rows: &[RefRow]) -> Vec<Place> {
             {
                 let device = if row.path.is_empty() { format!("/dev/{}", row.name) } else { row.path.clone() };
                 let label = if row.label.is_empty() { row.name.clone() } else { row.label.clone() };
-                places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon });
+                places.push(Place { label, target: PlaceTarget::Unmounted { device }, icon, free_space: None });
             }
             continue;
         }
@@ -265,7 +265,7 @@ fn reference_places(rows: &[RefRow]) -> Vec<Place> {
             } else {
                 row.label.clone()
             };
-            places.push(Place { label, target: wanted, icon });
+            places.push(Place { label, target: wanted, icon, free_space: None });
         }
     }
     places

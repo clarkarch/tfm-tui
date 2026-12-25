@@ -23,6 +23,7 @@ impl SettingsModel {
             ConfigKey::ThemeMode => SettingsRowId::ThemeMode,
             ConfigKey::UiStyle => SettingsRowId::UiStyle,
             ConfigKey::TransparentBg => SettingsRowId::TransparentBg,
+            ConfigKey::SizeUnits => SettingsRowId::SizeUnits,
             ConfigKey::ScrimStyle => SettingsRowId::ScrimStyle,
             ConfigKey::ScrimStrength => SettingsRowId::ScrimStrength,
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
@@ -41,6 +42,7 @@ impl SettingsModel {
                 SidebarKey::ShowUserDirs => SettingsRowId::ShowUserDirs,
                 SidebarKey::ShowBookmarks => SettingsRowId::ShowBookmarks,
                 SidebarKey::ShowDevices => SettingsRowId::ShowDevices,
+                SidebarKey::ShowFreeSpace => SettingsRowId::ShowFreeSpace,
             },
             ConfigKey::Notification(notification_key) => match notification_key {
                 NotificationKey::DurationMs => SettingsRowId::NotificationDurationMs,
@@ -109,7 +111,6 @@ impl SettingsModel {
                 StatusBarKey::Surface => SettingsRowId::StatusSurface,
                 StatusBarKey::Count => SettingsRowId::StatusCount,
                 StatusBarKey::ShowSize => SettingsRowId::StatusShowSize,
-                StatusBarKey::SizeFormat => SettingsRowId::StatusSizeFormat,
                 StatusBarKey::ShowHidden => SettingsRowId::StatusShowHidden,
                 StatusBarKey::ShowBreakdown => SettingsRowId::StatusShowBreakdown,
                 StatusBarKey::ShowSort => SettingsRowId::StatusShowSort,
@@ -181,6 +182,7 @@ impl SettingsModel {
             SettingsRowId::ThemeMode => mode_label(self.settings.mode()),
             SettingsRowId::UiStyle => context.ui_style.label().to_owned(),
             SettingsRowId::TransparentBg => context.transparent_bg.label().to_owned(),
+            SettingsRowId::SizeUnits => context.size_units().label().to_owned(),
             SettingsRowId::ScrimStyle => context.scrim().style().label().to_owned(),
             SettingsRowId::ScrimStrength => format!("{}%", context.scrim().strength()),
             SettingsRowId::IconStyle => context.icons.style().label().to_owned(),
@@ -205,6 +207,7 @@ impl SettingsModel {
             SettingsRowId::ShowUserDirs => on_off(context.sidebar().visibility().user_dirs()),
             SettingsRowId::ShowBookmarks => on_off(context.sidebar().visibility().bookmarks()),
             SettingsRowId::ShowDevices => on_off(context.sidebar().visibility().devices()),
+            SettingsRowId::ShowFreeSpace => on_off(context.sidebar().show_free_space()),
             SettingsRowId::DoubleClickMs => format!("{} ms", context.double_click_ms()),
             SettingsRowId::DragThresholdCells => format!("{} cells", context.drag_threshold_cells()),
             SettingsRowId::LoadingDelayMs => format!("{} ms", context.loading_delay_ms()),
@@ -264,7 +267,6 @@ impl SettingsModel {
             SettingsRowId::StatusSurface => context.status_bar().surface().label().to_owned(),
             SettingsRowId::StatusCount => context.status_bar().count().label().to_owned(),
             SettingsRowId::StatusShowSize => on_off(context.status_bar().show_size()),
-            SettingsRowId::StatusSizeFormat => context.status_bar().size_format().label().to_owned(),
             SettingsRowId::StatusShowHidden => on_off(context.status_bar().show_hidden()),
             SettingsRowId::StatusShowBreakdown => on_off(context.status_bar().show_breakdown()),
             SettingsRowId::StatusShowSort => on_off(context.status_bar().show_sort()),
@@ -430,6 +432,8 @@ pub(crate) enum SettingsRowId {
     UiStyle,
     /// The transparent background row.
     TransparentBg,
+    /// The global byte-size display units row.
+    SizeUnits,
     /// The modal scrim style row.
     ScrimStyle,
     /// The modal scrim strength row.
@@ -478,6 +482,8 @@ pub(crate) enum SettingsRowId {
     ShowBookmarks,
     /// The sidebar devices row.
     ShowDevices,
+    /// The sidebar drive free-space row.
+    ShowFreeSpace,
     /// The double-click window row.
     DoubleClickMs,
     /// The drag threshold row.
@@ -552,8 +558,6 @@ pub(crate) enum SettingsRowId {
     StatusCount,
     /// Whether the status bar shows a size.
     StatusShowSize,
-    /// The selected-size format.
-    StatusSizeFormat,
     /// Whether the status bar shows hidden entries.
     StatusShowHidden,
     /// Whether the status bar shows a breakdown.

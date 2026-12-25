@@ -26,6 +26,7 @@ pub(super) fn value_text(key: ConfigKey, context: &SettingsContext) -> Option<St
     Some(match key {
         ConfigKey::Sidebar(SidebarKey::Enabled) => context.sidebar().enabled().to_string(),
         ConfigKey::Sidebar(SidebarKey::SectionTitles) => context.sidebar().section_titles().to_string(),
+        ConfigKey::Sidebar(SidebarKey::ShowFreeSpace) => context.sidebar().show_free_space().to_string(),
         ConfigKey::FileView(FileViewKey::Wrap) => context.layout().wrap().as_str().to_owned(),
         ConfigKey::FileView(FileViewKey::View) => context.view().as_str().to_owned(),
         ConfigKey::FileView(FileViewKey::ShowHidden) => context.preferences().show_hidden.to_string(),

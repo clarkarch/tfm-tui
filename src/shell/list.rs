@@ -15,12 +15,12 @@ impl ListView {
 }
 
 /// One entry's size text.
-pub(crate) fn format_size(entry: &Entry) -> String {
+pub(crate) fn format_size(entry: &Entry, size_units: crate::config::SizeUnits) -> String {
     if matches!(entry.kind, EntryKind::Directory) {
         return String::new();
     }
     match entry.size {
-        Some(bytes) => crate::text::human_size(bytes),
+        Some(bytes) => crate::text::format_size(bytes, size_units),
         None => String::new(),
     }
 }
@@ -67,9 +67,16 @@ mod tests {
 
     #[test]
     fn a_directory_has_no_size_text() {
-        assert_eq!(format_size(&entry(EntryKind::Directory, Some(4096))), "", "folders show no size");
-        assert_eq!(format_size(&entry(EntryKind::File, Some(2_048))), "2.0 KiB");
-        assert_eq!(format_size(&entry(EntryKind::File, None)), "");
+        use crate::config::SizeUnits;
+
+        assert_eq!(
+            format_size(&entry(EntryKind::Directory, Some(4096)), SizeUnits::Compact),
+            "",
+            "folders show no size"
+        );
+        assert_eq!(format_size(&entry(EntryKind::File, Some(2_048)), SizeUnits::Compact), "2.0K");
+        assert_eq!(format_size(&entry(EntryKind::File, Some(2_048)), SizeUnits::Binary), "2.0 KiB");
+        assert_eq!(format_size(&entry(EntryKind::File, None), SizeUnits::Compact), "");
     }
 
     #[test]

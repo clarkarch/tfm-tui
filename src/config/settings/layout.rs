@@ -77,7 +77,8 @@ impl SettingsModel {
             | SettingsRowId::ShowTrash
             | SettingsRowId::ShowUserDirs
             | SettingsRowId::ShowBookmarks
-            | SettingsRowId::ShowDevices => self.adjust_sidebar_toggle(id, direction, context),
+            | SettingsRowId::ShowDevices
+            | SettingsRowId::ShowFreeSpace => self.adjust_sidebar_toggle(id, direction, context),
             SettingsRowId::DoubleClickMs => Some(size_adjustment(
                 self,
                 context.double_click_ms(),

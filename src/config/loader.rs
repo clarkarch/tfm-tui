@@ -4,10 +4,10 @@ use super::browser::{BrowserView, ThumbnailFit};
 use super::fallback::{display_value, fallback_for};
 use super::path::{ConfigEnvironment, ConfigLocation, ConfigOrigin, quoted_path, resolve_config_path_with_warnings};
 use super::schema::{ConfigKey, PerformanceKey, SettingValue, key, validate};
-use super::scrim::{SCRIM_STRENGTH_DEFAULT, ScrimSettings, ScrimStyle};
-use super::ui::{TransparentBg, UiSettings, UiStyle};
+use super::scrim::{SCRIM_STRENGTH_DEFAULT, ScrimSettings};
+use super::ui::UiSettings;
 use super::warning::ConfigWarning;
-use crate::icons::{IconMode, IconSettings, IconStyle};
+use crate::icons::IconSettings;
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
 use crate::sys;
@@ -18,6 +18,7 @@ use std::path::Path;
 use toml::Value;
 
 mod animation;
+mod appearance;
 mod behavior;
 mod browser;
 mod error;
@@ -227,7 +228,8 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         | ConfigKey::ScrimStyle
         | ConfigKey::ScrimStrength
         | ConfigKey::IconStyle
-        | ConfigKey::IconMode => &mut buckets.ui,
+        | ConfigKey::IconMode
+        | ConfigKey::SizeUnits => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
@@ -390,7 +392,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     let mut name = None;
     let mut mode = None;
     let mut overrides = ThemeOverrides::default();
-    let mut ui = UiLoading::default();
+    let mut ui = appearance::UiLoading::default();
     let mut sidebar = sidebar::SidebarLoading::default();
     let mut browser = BrowserLoading::default();
     let mut behavior = BehaviorLoading::default();
@@ -426,7 +428,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     }
 
     apply_theme(&buckets.theme, &mut name, &mut mode, &mut overrides, &mut warnings);
-    apply_ui(&buckets.ui, &mut ui, &mut warnings);
+    appearance::apply(&buckets.ui, &mut ui, &mut warnings);
     sidebar::apply(&buckets.sidebar, &mut sidebar, &mut warnings);
     browser::apply(&buckets.file_view, &mut browser, &mut warnings);
     behavior::apply(&buckets.behavior, &mut behavior, &mut warnings);
@@ -463,12 +465,12 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
     (
         Config {
             theme: ThemeSettings::new(name.unwrap_or_default(), mode.unwrap_or_default(), overrides),
-            ui: UiSettings::new(ui.style.unwrap_or_default(), ui.transparent_bg.unwrap_or_default()).with_scrim(
-                ScrimSettings::new(
+            ui: UiSettings::new(ui.style.unwrap_or_default(), ui.transparent_bg.unwrap_or_default())
+                .with_scrim(ScrimSettings::new(
                     ui.scrim_style.unwrap_or_default(),
                     ui.scrim_strength.unwrap_or(SCRIM_STRENGTH_DEFAULT),
-                ),
-            ),
+                ))
+                .with_size_units(ui.size_units.unwrap_or_default()),
             sidebar: super::sidebar::SidebarSettings::new(
                 sidebar.width.unwrap_or(crate::config::SIDEBAR_WIDTH_DEFAULT),
                 sidebar.title.unwrap_or_default(),
@@ -484,6 +486,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 ),
                 sidebar.folder_icons.unwrap_or(true),
                 sidebar.enabled.unwrap_or(true),
+                sidebar.show_free_space.unwrap_or(true),
             ),
             icons: IconSettings::new(
                 ui.icon_style.unwrap_or_default(),
@@ -541,7 +544,6 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 status_bar.surface.unwrap_or_default(),
                 status_bar.count.unwrap_or_default(),
                 status_bar.show_size.unwrap_or(true),
-                status_bar.size_format.unwrap_or_default(),
                 status_bar.show_hidden.unwrap_or_default(),
                 status_bar.show_breakdown.unwrap_or_default(),
                 status_bar.show_sort.unwrap_or_default(),
@@ -666,7 +668,6 @@ struct StatusBarLoading {
     surface: Option<super::status_bar::StatusSurface>,
     count: Option<super::status_bar::CountStyle>,
     show_size: Option<bool>,
-    size_format: Option<super::status_bar::SizeFormat>,
     show_hidden: Option<bool>,
     show_breakdown: Option<bool>,
     show_sort: Option<bool>,
@@ -766,53 +767,6 @@ fn apply_theme(
             *mode = inferred_mode;
         }
         *overrides = ThemeOverrides::default();
-    }
-}
-
-/// The `[appearance]` interface settings still being loaded.
-#[derive(Default)]
-struct UiLoading {
-    style: Option<UiStyle>,
-    transparent_bg: Option<TransparentBg>,
-    scrim_style: Option<ScrimStyle>,
-    scrim_strength: Option<u8>,
-    icon_style: Option<IconStyle>,
-    icon_mode: Option<IconMode>,
-}
-
-fn apply_ui(entries: &[(ConfigKey, String, Value)], ui: &mut UiLoading, warnings: &mut Vec<ConfigWarning>) {
-    for (config_key, setting, value) in entries {
-        let setting = setting.clone();
-        match validate(*config_key, value) {
-            Ok(SettingValue::UiStyle(parsed)) => ui.style = Some(parsed),
-            Ok(SettingValue::TransparentBg(parsed)) => ui.transparent_bg = Some(parsed),
-            Ok(SettingValue::ScrimStyle(parsed)) => ui.scrim_style = Some(parsed),
-            Ok(SettingValue::Integer(number)) if matches!(config_key, ConfigKey::ScrimStrength) => {
-                if let Ok(strength) = u8::try_from(number) {
-                    ui.scrim_strength = Some(strength);
-                }
-            }
-            Ok(SettingValue::IconStyle(parsed)) => ui.icon_style = Some(parsed),
-            Ok(SettingValue::IconMode(parsed)) => ui.icon_mode = Some(parsed),
-            Ok(_) => {}
-            Err(error) => {
-                warnings.push(ConfigWarning::InvalidValue {
-                    setting,
-                    value: display_value(value),
-                    expected: error.expected.to_owned(),
-                    fallback: fallback_for(*config_key, &error),
-                });
-                match config_key {
-                    ConfigKey::UiStyle => ui.style = Some(UiStyle::default()),
-                    ConfigKey::TransparentBg => ui.transparent_bg = Some(TransparentBg::default()),
-                    ConfigKey::ScrimStyle => ui.scrim_style = Some(ScrimStyle::default()),
-                    ConfigKey::ScrimStrength => ui.scrim_strength = Some(SCRIM_STRENGTH_DEFAULT),
-                    ConfigKey::IconStyle => ui.icon_style = Some(IconStyle::default()),
-                    ConfigKey::IconMode => ui.icon_mode = Some(IconMode::default()),
-                    _ => {}
-                }
-            }
-        }
     }
 }
 
@@ -937,7 +891,6 @@ fn apply_status_bar(
             Ok(SettingValue::CountStyle(parsed)) => status.count = Some(parsed),
             Ok(SettingValue::StatusAlign(parsed)) => status.align = Some(parsed),
             Ok(SettingValue::StatusSurface(parsed)) => status.surface = Some(parsed),
-            Ok(SettingValue::StatusSizeFormat(parsed)) => status.size_format = Some(parsed),
             Ok(SettingValue::StatusClick(parsed)) => status.click = Some(parsed),
             Ok(SettingValue::StatusPosition(parsed)) => status.position = Some(parsed),
             Ok(_) => {}
@@ -1831,6 +1784,47 @@ mod tests {
         assert_eq!(loaded.config.status_bar.align(), crate::config::Alignment::Right);
         assert_eq!(loaded.config.status_bar.padding(), crate::config::STATUS_PADDING_DEFAULT);
         assert_eq!(loaded.warnings.len(), 2);
+    }
+
+    #[test]
+    fn size_units_load_default_fall_back_and_migrate_the_old_status_format() {
+        let path = TestPath::new("size-units");
+        let loaded = load_text(&path, "[appearance]\nsize-units = \"decimal\"\n[sidebar]\nshow-free-space = false\n")
+            .expect("the size-units config should load");
+        assert_eq!(loaded.config.ui.size_units(), crate::config::SizeUnits::Decimal);
+        assert!(!loaded.config.sidebar.show_free_space());
+        assert_eq!(loaded.warnings, Vec::new());
+
+        let invalid = TestPath::new("size-units-invalid");
+        let loaded = load_text(&invalid, "[appearance]\nsize-units = \"human\"\n")
+            .expect("an invalid size-units value falls back");
+        assert_eq!(loaded.config.ui.size_units(), crate::config::SizeUnits::Compact);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert!(loaded.warnings[0].to_string().contains("appearance.size-units"));
+
+        let human = TestPath::new("size-units-moved-human");
+        let loaded =
+            load_text(&human, "[status-bar]\nsize-format = \"human\"\n").expect("the old human format migrates");
+        assert_eq!(loaded.config.ui.size_units(), crate::config::SizeUnits::Compact);
+        assert_eq!(
+            loaded.warnings,
+            vec![ConfigWarning::MovedSetting {
+                from: "status-bar.size-format".to_owned(),
+                to: "appearance.size-units".to_owned(),
+            }]
+        );
+
+        let bytes = TestPath::new("size-units-moved-bytes");
+        let loaded =
+            load_text(&bytes, "[status-bar]\nsize-format = \"bytes\"\n").expect("the old bytes format migrates");
+        assert_eq!(loaded.config.ui.size_units(), crate::config::SizeUnits::Bytes);
+        assert_eq!(
+            loaded.warnings,
+            vec![ConfigWarning::MovedSetting {
+                from: "status-bar.size-format".to_owned(),
+                to: "appearance.size-units".to_owned(),
+            }]
+        );
     }
 
     #[test]

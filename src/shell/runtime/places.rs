@@ -79,8 +79,10 @@ impl ShellRuntime {
             self.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
             return;
         };
-        // A reload keeps the last known devices; the probe refreshes them.
-        let data = places::load(&environment).with_devices(self.places.data().devices().to_vec());
+        // A reload keeps the last known devices and free space; the probe refreshes them.
+        let data = places::load(&environment)
+            .with_devices(self.places.data().devices().to_vec())
+            .with_root_free_space(self.places.data().root_free_space());
         let effects =
             self.places.transition(places::Event::Loaded { data, visibility: self.state.sidebar().visibility() });
         self.push_success(app, "Places reloaded; the sidebar refreshed.");
@@ -122,8 +124,8 @@ impl ShellRuntime {
             return;
         }
         match outcome {
-            DeviceProbe::Found(devices) => {
-                let effects = self.places.transition(places::Event::DevicesChanged(devices));
+            DeviceProbe::Found { places: devices, root_free_space } => {
+                let effects = self.places.transition(places::Event::DevicesChanged { devices, root_free_space });
                 self.apply_places_effects(app, effects);
             }
             // A failed probe keeps the previous list; it never reads as
@@ -201,6 +203,8 @@ impl ShellRuntime {
             area,
             current_location: &current_location,
             drop_index,
+            size_units: self.state.size_units(),
+            show_free_space: self.state.sidebar().show_free_space(),
         };
         self.sidebar.sync(&self.places, &mut paint);
     }
@@ -238,5 +242,7 @@ pub(super) fn probe_with(sources: &DeviceSources) -> DeviceProbe {
     // Resolve source paths here, on the probe worker, so the btrfs anonymous
     // device number still attributes a subvolume mount to its real disk.
     let mounts = mounts.with_source_devices(|source| device_number(Path::new(source)).ok());
-    DeviceProbe::Found(places::places_from(&devices, &mounts))
+    let (places, root_free_space) =
+        places::attach_free_space(places::places_from(&devices, &mounts), crate::sys::stat::free_space);
+    DeviceProbe::Found { places, root_free_space }
 }

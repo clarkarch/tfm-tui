@@ -4,7 +4,7 @@ use super::{
     SettingDirection, SettingsAdjustment, SettingsContext, SettingsModel, SettingsRowId, choice_adjustment,
     size_adjustment,
 };
-use crate::config::status_bar::{Alignment, BarPosition, CountStyle, SizeFormat, StatusClick, StatusSurface};
+use crate::config::status_bar::{Alignment, BarPosition, CountStyle, StatusClick, StatusSurface};
 use crate::config::writer::ConfigChange;
 
 impl SettingsModel {
@@ -50,13 +50,6 @@ impl SettingsModel {
                 status.count(),
                 direction,
                 ConfigChange::StatusBarCount,
-            ),
-            SettingsRowId::StatusSizeFormat => choice_adjustment(
-                self,
-                &[SizeFormat::Human, SizeFormat::Bytes],
-                status.size_format(),
-                direction,
-                ConfigChange::StatusBarSizeFormat,
             ),
             SettingsRowId::StatusClick => choice_adjustment(
                 self,

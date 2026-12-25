@@ -72,8 +72,13 @@ pub enum Event {
     },
     /// Rebuild the sections with new visibility flags.
     VisibilityChanged(SectionVisibility),
-    /// Replace the device list after a probe, keeping every other source.
-    DevicesChanged(Vec<Place>),
+    /// Replace the device list and root free space after a probe.
+    DevicesChanged {
+        /// The device places from the probe.
+        devices: Vec<Place>,
+        /// The root filesystem's available space for `This Device`.
+        root_free_space: Option<u64>,
+    },
     /// The sidebar took focus: start the cursor at the current location.
     FocusTaken {
         /// The browser's current location.
@@ -129,8 +134,8 @@ impl PlacesState {
                 let data = self.data.clone();
                 self.rebuild(data, visibility)
             }
-            Event::DevicesChanged(devices) => {
-                let data = self.data.clone().with_devices(devices);
+            Event::DevicesChanged { devices, root_free_space } => {
+                let data = self.data.clone().with_devices(devices).with_root_free_space(root_free_space);
                 let visibility = self.visibility;
                 self.rebuild(data, visibility)
             }
@@ -323,6 +328,7 @@ mod tests {
             label: label.to_owned(),
             target: PlaceTarget::Openable(Location::Directory(PathBuf::from(target))),
             icon: PlaceIcon::Folder,
+            free_space: None,
         }
     }
 
@@ -443,8 +449,9 @@ mod tests {
             label: "Windows".to_owned(),
             target: PlaceTarget::Unmounted { device: "/dev/sda4".to_owned() },
             icon: PlaceIcon::HardDisk,
+            free_space: None,
         };
-        let _ = state.transition(Event::DevicesChanged(vec![unmounted]));
+        let _ = state.transition(Event::DevicesChanged { devices: vec![unmounted], root_free_space: None });
         let _ = state.transition(Event::Move(MoveCursor::Last));
         let effects = state.transition(Event::Activate);
         assert_eq!(
@@ -520,18 +527,20 @@ mod tests {
         let stick = place("Stick", "/media/stick");
         let other = place("Other", "/media/other");
 
-        let _ = state.transition(Event::DevicesChanged(vec![stick.clone()]));
+        let _ = state.transition(Event::DevicesChanged { devices: vec![stick.clone()], root_free_space: Some(10) });
         let _ = state.transition(Event::Move(MoveCursor::Last));
         assert_eq!(state.cursor(), Cursor::At(7), "the cursor sits on Stick");
 
         // A new drive lands before Stick: the index shifts, the identity does not.
-        let effects = state.transition(Event::DevicesChanged(vec![other, stick]));
+        let effects =
+            state.transition(Event::DevicesChanged { devices: vec![other, stick], root_free_space: Some(11) });
         assert_eq!(state.cursor(), Cursor::At(8), "the cursor follows Stick past the new drive");
         assert!(!effects.contains(&Effect::CursorRepaired));
         assert_eq!(state.place_count(), 9);
+        assert_eq!(state.data().root_free_space(), Some(11));
 
         // An empty probe drops Stick: the cursor repairs and reports.
-        let effects = state.transition(Event::DevicesChanged(Vec::new()));
+        let effects = state.transition(Event::DevicesChanged { devices: Vec::new(), root_free_space: None });
         assert_eq!(state.cursor(), Cursor::At(0));
         assert!(effects.contains(&Effect::CursorRepaired));
     }

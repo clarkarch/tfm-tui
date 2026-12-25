@@ -51,6 +51,9 @@ impl ShellRuntime {
         if self.state.transparent_bg() != config.ui.transparent_bg() {
             changes.push(ConfigChange::TransparentBg(config.ui.transparent_bg()));
         }
+        if self.state.size_units() != config.ui.size_units() {
+            changes.push(ConfigChange::SizeUnits(config.ui.size_units()));
+        }
         if self.state.scrim().style() != config.ui.scrim().style() {
             changes.push(ConfigChange::ScrimStyle(config.ui.scrim().style()));
         }
@@ -163,6 +166,9 @@ impl ShellRuntime {
         if visibility.devices() != target_visibility.devices() {
             changes.push(ConfigChange::SidebarShowDevices(target_visibility.devices()));
         }
+        if sidebar.show_free_space() != config.sidebar.show_free_space() {
+            changes.push(ConfigChange::SidebarShowFreeSpace(config.sidebar.show_free_space()));
+        }
 
         if self.state.double_click_ms() != config.behavior.double_click_ms() {
             changes.push(ConfigChange::DoubleClickMs(config.behavior.double_click_ms()));
@@ -241,9 +247,6 @@ impl ShellRuntime {
         }
         if status.show_size() != config.status_bar.show_size() {
             changes.push(ConfigChange::StatusBarShowSize(config.status_bar.show_size()));
-        }
-        if status.size_format() != config.status_bar.size_format() {
-            changes.push(ConfigChange::StatusBarSizeFormat(config.status_bar.size_format()));
         }
         if status.show_hidden() != config.status_bar.show_hidden() {
             changes.push(ConfigChange::StatusBarShowHidden(config.status_bar.show_hidden()));

@@ -22,6 +22,7 @@ pub(super) struct SidebarLoading {
     pub(super) show_user_dirs: Option<bool>,
     pub(super) show_bookmarks: Option<bool>,
     pub(super) show_devices: Option<bool>,
+    pub(super) show_free_space: Option<bool>,
     pub(super) folder_icons: Option<bool>,
 }
 
@@ -50,6 +51,7 @@ pub(super) fn apply(
                 ConfigKey::Sidebar(SidebarKey::ShowUserDirs) => sidebar.show_user_dirs = Some(enabled),
                 ConfigKey::Sidebar(SidebarKey::ShowBookmarks) => sidebar.show_bookmarks = Some(enabled),
                 ConfigKey::Sidebar(SidebarKey::ShowDevices) => sidebar.show_devices = Some(enabled),
+                ConfigKey::Sidebar(SidebarKey::ShowFreeSpace) => sidebar.show_free_space = Some(enabled),
                 _ => {}
             },
             Ok(_) => {}

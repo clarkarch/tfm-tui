@@ -30,7 +30,7 @@ pub mod model;
 pub mod sources;
 pub mod state;
 
-pub use devices::{DeviceProbe, places_from};
+pub use devices::{DeviceProbe, attach_free_space, places_from};
 pub use folder_kinds::FolderHints;
 pub use model::{
     GroupVisibility, HomePlace, Place, PlaceIcon, PlaceKey, PlaceTarget, PlacesData, Section, SectionVisibility,

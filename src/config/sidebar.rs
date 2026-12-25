@@ -153,6 +153,7 @@ pub struct SidebarSettings {
     title_position: TitlePosition,
     visibility: SectionVisibility,
     folder_icons: bool,
+    show_free_space: bool,
 }
 
 impl Default for SidebarSettings {
@@ -165,6 +166,7 @@ impl Default for SidebarSettings {
             title_position: TitlePosition::default(),
             visibility: SectionVisibility::default(),
             folder_icons: true,
+            show_free_space: true,
         }
     }
 }
@@ -172,6 +174,10 @@ impl Default for SidebarSettings {
 impl SidebarSettings {
     /// Build one validated sidebar snapshot, clamping the width into range.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one validated snapshot per sidebar key; a builder would hide missing fields"
+    )]
     #[allow(clippy::fn_params_excessive_bools, reason = "the bools are independent settings")]
     pub fn new(
         width: u16,
@@ -181,6 +187,7 @@ impl SidebarSettings {
         visibility: SectionVisibility,
         folder_icons: bool,
         enabled: bool,
+        show_free_space: bool,
     ) -> Self {
         Self {
             enabled,
@@ -190,6 +197,7 @@ impl SidebarSettings {
             title_position,
             visibility,
             folder_icons,
+            show_free_space,
         }
     }
 
@@ -231,6 +239,7 @@ impl SidebarSettings {
             ConfigChange::SidebarShowDevices(enabled) => {
                 next.visibility = next.visibility.with_devices(crate::places::GroupVisibility::from_bool(*enabled));
             }
+            ConfigChange::SidebarShowFreeSpace(shown) => next.show_free_space = *shown,
             _ => {}
         }
         next
@@ -271,6 +280,12 @@ impl SidebarSettings {
     pub const fn folder_icons(self) -> bool {
         self.folder_icons
     }
+
+    /// Whether mounted drives show their available free space.
+    #[must_use]
+    pub const fn show_free_space(self) -> bool {
+        self.show_free_space
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +307,7 @@ mod tests {
         assert!(settings.visibility().bookmarks());
         assert!(settings.visibility().devices());
         assert!(settings.folder_icons(), "folder icons start on");
+        assert!(settings.show_free_space(), "free space starts on");
     }
 
     #[test]
@@ -326,11 +342,13 @@ mod tests {
     fn the_width_clamps_into_range() {
         let visibility = SectionVisibility::default();
         assert_eq!(
-            SidebarSettings::new(99, SidebarTitle::Files, false, TitlePosition::Middle, visibility, true, true).width(),
+            SidebarSettings::new(99, SidebarTitle::Files, false, TitlePosition::Middle, visibility, true, true, true)
+                .width(),
             SIDEBAR_WIDTH_RANGE.1
         );
         assert_eq!(
-            SidebarSettings::new(1, SidebarTitle::None, false, TitlePosition::Middle, visibility, true, true).width(),
+            SidebarSettings::new(1, SidebarTitle::None, false, TitlePosition::Middle, visibility, true, true, true)
+                .width(),
             SIDEBAR_WIDTH_RANGE.0
         );
     }

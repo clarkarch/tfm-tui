@@ -651,7 +651,6 @@ fn an_outside_click_on_the_status_bar_applies_its_action() -> TestResult {
         defaults.surface(),
         defaults.count(),
         defaults.show_size(),
-        defaults.size_format(),
         defaults.show_hidden(),
         defaults.show_breakdown(),
         defaults.show_sort(),

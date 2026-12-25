@@ -662,7 +662,7 @@ fn the_status_bar_reports_the_selection_size() -> TestResult {
     settle_stats(&app);
 
     let text = app.render().text();
-    assert!(text.contains("1 selected (2.0 KiB)"), "the size summary is selection info:\n{text}");
+    assert!(text.contains("1 selected (2.0K)"), "the size summary is selection info:\n{text}");
     Ok(())
 }
 
