@@ -15,7 +15,6 @@ use super::{IconRuntime, procedural_fallback_recipe, simple_text_glyph};
 use crate::cache::CacheMode;
 use crate::config::TransparentBg;
 use crate::theme::Color;
-use opentui::native::ImageProtocol;
 
 /// One placement's resolved paint decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,8 +139,7 @@ impl IconRuntime {
         let pixel_box = self.physical_pixel_box(request.slot())?;
         let style = request.settings().style();
         let mode = request.settings().mode();
-        let protocol = if matches!(mode, IconMode::Blocks) { ImageProtocol::Blocks } else { ImageProtocol::Auto };
-        view.set_protocol(protocol);
+        view.set_protocol(self.protocol_for(mode));
 
         if matches!(&self.backend, RuntimeBackend::Unavailable(_)) {
             let glyph = self.fallback_glyph(request.recipe(), style, GlyphFallbackReason::BundledResourceUnavailable);

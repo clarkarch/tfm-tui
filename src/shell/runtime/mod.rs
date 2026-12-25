@@ -2684,8 +2684,11 @@ mod tests {
 
         // A diverged capability is reconciled back to the live session on the
         // next refresh, which is how a late setup reply reaches the runtime.
-        let diverged =
-            GraphicsSupport::RasterCapable { capabilities: opentui::native::CapabilityFlags::KITTY_GRAPHICS };
+        let diverged = if session_support == GraphicsSupport::default() {
+            GraphicsSupport::TextOnly
+        } else {
+            GraphicsSupport::default()
+        };
         runtime.icon_runtime.set_graphics_support(diverged);
         assert!(runtime.icon_runtime.generation() > stable, "the diverged capability re-presents");
         runtime.refresh_graphics_support(&app);
@@ -2876,16 +2879,19 @@ mod tests {
     fn a_reply_without_a_graphics_flag_does_not_settle() {
         use opentui::native::CapabilityFlags;
 
-        let app = TestApp::new(120, 24);
         assert!(
-            !super::icons::reports_graphics(super::icons::graphics_support_from_app(&app)),
+            !super::icons::reports_graphics(super::icons::graphics_support_from_parts(
+                Some("xterm-256color"),
+                Some(&opentui::native::Capabilities::default()),
+                None,
+            )),
             "the headless terminal reports no image protocol"
         );
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
         assert!(!super::icons::reports_graphics(blocks));
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         assert!(super::icons::reports_graphics(kitty));
-        let sixel = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SIXEL };
+        let sixel = GraphicsSupport::raster(CapabilityFlags::SIXEL);
         assert!(super::icons::reports_graphics(sixel));
     }
 

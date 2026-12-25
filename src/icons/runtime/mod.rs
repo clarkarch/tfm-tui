@@ -104,15 +104,17 @@ use self::jobs::{
     RasterWorkers, run_disk_job, run_raster,
 };
 pub(crate) use self::jobs::{DiskResult, RasterResult};
-use super::IconRecipe;
 use super::disk::IconDiskTier;
 use super::raster::Coverage;
+use super::view::IconView;
+use super::{IconMode, IconRecipe};
 use crate::cache::CacheMode;
 use crate::cache::disk::ClearReport;
 use crate::config::{ScrimShade, TransparentBg};
 use crate::work::cpu::CpuPool;
 use crate::work::gate::Gate;
 use crate::work::{Priority, WorkPool};
+use opentui::native::ImageProtocol;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -149,7 +151,7 @@ const DISK_BACKLOG_LIMIT: usize = 32;
 ///
 /// The engine owns one bounded cache and one bundled-font rasterizer. It does
 /// not own file entries or icon slots. A browser supplies each slot and mounts
-/// the returned presentation through [`IconView`](crate::icons::view::IconView).
+/// the returned presentation through [`IconView`].
 pub struct IconRuntime {
     backend: RuntimeBackend,
     metrics: TerminalMetrics,
@@ -602,6 +604,21 @@ impl IconRuntime {
         }
     }
 
+    /// The protocol one raster request mounts with.
+    ///
+    /// `Blocks` mode forces half blocks. `Raster` follows the live capability,
+    /// including an explicit passthrough protocol selected for tmux.
+    #[must_use]
+    pub(crate) fn protocol_for(&self, mode: IconMode) -> ImageProtocol {
+        if matches!(mode, IconMode::Blocks) { ImageProtocol::Blocks } else { self.graphics.image_protocol() }
+    }
+
+    /// Keep an image view on the active protocol when it mounts pixels
+    /// directly, as a thumbnail does without a normal icon presentation.
+    pub(crate) fn apply_protocol(&self, view: &mut IconView, mode: IconMode) {
+        view.set_protocol(self.protocol_for(mode));
+    }
+
     /// Set whether the current terminal can display raster images.
     ///
     /// A change advances the generation so every mounted icon re-presents with
@@ -872,11 +889,23 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_protocol_adds_its_capability_and_alpha() {
+        let auto = GraphicsSupport::raster(CapabilityFlags::default());
+        let kitty = auto.with_protocol(ImageProtocol::Kitty);
+
+        assert_eq!(auto.image_protocol(), ImageProtocol::Auto);
+        assert_eq!(kitty.image_protocol(), ImageProtocol::Kitty);
+        assert!(kitty.supports_kitty_graphics());
+        assert!(kitty.supports_alpha_images());
+        assert_eq!(GraphicsSupport::TextOnly.with_protocol(ImageProtocol::Kitty), GraphicsSupport::TextOnly);
+    }
+
+    #[test]
     fn alpha_image_support_follows_kitty_and_sixel() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
-        let sixel = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SIXEL };
-        let sgr_only = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::SGR_PIXELS };
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
+        let sixel = GraphicsSupport::raster(CapabilityFlags::SIXEL);
+        let sgr_only = GraphicsSupport::raster(CapabilityFlags::SGR_PIXELS);
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
 
         assert!(kitty.supports_alpha_images(), "kitty composites image alpha");
         assert!(sixel.supports_alpha_images(), "sixel drops fully transparent pixels");
@@ -896,7 +925,7 @@ mod tests {
 
     #[test]
     fn force_keeps_alpha_for_resting_icons_on_alpha_terminals() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         assert_eq!(
@@ -918,7 +947,7 @@ mod tests {
 
     #[test]
     fn force_keeps_floating_icons_flattened() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         assert_eq!(
@@ -930,7 +959,7 @@ mod tests {
 
     #[test]
     fn force_keeps_flatten_in_the_half_block_fallback() {
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
         let runtime = policy_runtime(blocks, TransparentBg::Force);
 
         assert_eq!(
@@ -942,7 +971,7 @@ mod tests {
 
     #[test]
     fn off_keeps_the_configured_transparency() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let runtime = policy_runtime(kitty, TransparentBg::Off);
 
         assert_eq!(
@@ -957,7 +986,7 @@ mod tests {
 
     #[test]
     fn a_scrim_never_changes_the_configured_transparency() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         assert_eq!(
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
@@ -985,7 +1014,7 @@ mod tests {
 
     #[test]
     fn an_active_scrim_keeps_force_alpha() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Force);
         assert_eq!(
             runtime.effective_transparency(IconTransparency::Flatten, IconMode::Raster, false),
@@ -1008,7 +1037,7 @@ mod tests {
 
     #[test]
     fn the_scrim_leaves_half_block_flattening_alone() {
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
         let mut runtime = policy_runtime(blocks, TransparentBg::Off);
 
         runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
@@ -1022,7 +1051,7 @@ mod tests {
 
     #[test]
     fn post_processing_keeps_alpha_for_every_layer_on_alpha_terminals() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         runtime.set_post_tint(Some(PostTint::new(ColorMatrix::SEPIA, None)));
 
@@ -1042,7 +1071,7 @@ mod tests {
             "the half-block protocol still flattens"
         );
 
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
         let mut fallback = policy_runtime(blocks, TransparentBg::Off);
         fallback.set_post_tint(Some(PostTint::new(ColorMatrix::SEPIA, None)));
         assert_eq!(
@@ -1054,7 +1083,7 @@ mod tests {
 
     #[test]
     fn post_processing_transforms_icon_tint_and_flattened_background() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         let matrix = ColorMatrix::SEPIA.strength(0.5);
         runtime.set_post_tint(Some(PostTint::new(matrix, None)));
@@ -1082,7 +1111,7 @@ mod tests {
 
     #[test]
     fn post_processing_background_uses_the_translucent_backing_alpha() {
-        let blocks = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::default() };
+        let blocks = GraphicsSupport::raster(CapabilityFlags::default());
         let mut runtime = policy_runtime(blocks, TransparentBg::Force);
         let base = Color::from_rgb(30, 40, 50);
         let matrix = ColorMatrix::INVERT;
@@ -1124,7 +1153,7 @@ mod tests {
         assert!(runtime.generation() > sepia, "leaving the effect re-presents again");
 
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut cache_runtime = policy_runtime(kitty, TransparentBg::Off);
         let recipe = recipe();
         let request = IconRenderRequest::new(
@@ -1169,7 +1198,7 @@ mod tests {
     #[test]
     fn a_stronger_scrim_darkens_the_same_icon_more() {
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let file_recipe = recipe();
@@ -1206,7 +1235,7 @@ mod tests {
     #[test]
     fn a_floating_icon_stays_opaque_and_reuses_its_undimmed_pixels_under_a_scrim() {
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         let mut view = IconView::new(&app, 2, 2);
         let file_recipe = recipe();
@@ -1232,7 +1261,7 @@ mod tests {
     #[test]
     fn switching_the_scrim_keeps_the_other_pixel_variant_cached() {
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Off);
         let file_recipe = recipe();
         let request = IconRenderRequest::new(
@@ -1264,7 +1293,7 @@ mod tests {
     #[test]
     fn a_scrimmed_presentation_paints_the_slot_and_stays_opaque() {
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         // Leave the protocol pending so the first pass reserves the slot without
         // mounting pixels; the frame then shows exactly what the slot paints.
         let mut runtime = IconRuntime::new();
@@ -1308,7 +1337,7 @@ mod tests {
     fn an_alpha_icon_paints_no_slot_surface_under_every_scrim_style() {
         for style in [ScrimStyle::Fill, ScrimStyle::Dim] {
             let app = TestApp::new(20, 5);
-            let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+            let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
             let mut runtime = IconRuntime::new();
             runtime.set_graphics_support(kitty);
             runtime.set_transparent_bg(TransparentBg::Force);
@@ -1359,7 +1388,7 @@ mod tests {
     #[test]
     fn a_graphics_support_change_advances_the_generation() {
         let mut runtime = IconRuntime::new();
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let before = runtime.generation();
 
         runtime.set_graphics_support(kitty);
@@ -1384,7 +1413,7 @@ mod tests {
         );
 
         // The terminal then reports Kitty graphics; the refresh feeds it in.
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let before = runtime.generation();
         runtime.set_graphics_support(kitty);
 
@@ -1428,7 +1457,7 @@ mod tests {
         };
 
         // The terminal reports Kitty graphics after the icon already mounted.
-        runtime.set_graphics_support(GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS });
+        runtime.set_graphics_support(GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS));
         let upgraded = runtime.present(&mut view, request).expect("the upgraded raster should mount");
         let IconPresentation::Raster { generation: after, .. } = upgraded else {
             panic!("the upgraded icon should still be a raster");
@@ -1459,7 +1488,7 @@ mod tests {
         };
         let misses_after_first = misses(&runtime);
 
-        runtime.set_graphics_support(GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS });
+        runtime.set_graphics_support(GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS));
         let second = runtime.present(&mut view, request).expect("the re-present should mount");
         let IconPresentation::Raster { generation: after, .. } = second else {
             panic!("the re-presented icon should be a raster");
@@ -1786,6 +1815,46 @@ mod tests {
         assert!(view.has_image());
         assert_eq!(view.protocol(), ImageProtocol::Auto, "raster mode lets the terminal choose");
         assert_eq!(view.raster_size(), Some((20, 32)));
+    }
+
+    #[test]
+    fn an_explicit_protocol_mounts_raster_mode_with_that_protocol() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.settle();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.set_graphics_support(GraphicsSupport::default().with_protocol(ImageProtocol::Kitty));
+        let mut view = IconView::new(&app, 2, 2);
+
+        let presentation = runtime
+            .present(
+                &mut view,
+                IconRenderRequest::new(
+                    &recipe(),
+                    IconSlotSize::new(2, 2),
+                    IconSettings::default(),
+                    Color::from_rgb(200, 200, 200),
+                    Color::from_rgb(0, 0, 0),
+                    false,
+                ),
+            )
+            .expect("the raster should mount");
+
+        assert!(matches!(presentation, IconPresentation::Raster { .. }));
+        assert_eq!(view.protocol(), ImageProtocol::Kitty, "raster mode keeps the passthrough protocol");
+    }
+
+    #[test]
+    fn direct_image_views_follow_the_runtime_protocol() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_graphics_support(GraphicsSupport::default().with_protocol(ImageProtocol::Kitty));
+        let mut view = IconView::new(&app, 2, 2);
+
+        runtime.apply_protocol(&mut view, IconMode::Raster);
+        assert_eq!(view.protocol(), ImageProtocol::Kitty, "a direct thumbnail keeps the passthrough protocol");
+        runtime.apply_protocol(&mut view, IconMode::Blocks);
+        assert_eq!(view.protocol(), ImageProtocol::Blocks, "blocks mode still forces half blocks");
     }
 
     #[test]
@@ -2531,7 +2600,7 @@ mod tests {
 
     #[test]
     fn blocks_always_flattens_under_force_on_an_alpha_terminal() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         for configured in [IconTransparency::Flatten, IconTransparency::Alpha] {
@@ -2543,7 +2612,7 @@ mod tests {
 
     #[test]
     fn blocks_always_flattens_inside_a_floating_layer() {
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let runtime = policy_runtime(kitty, TransparentBg::Force);
 
         for configured in [IconTransparency::Flatten, IconTransparency::Alpha] {
@@ -2556,7 +2625,7 @@ mod tests {
     #[test]
     fn blocks_mode_mounts_a_half_block_raster() {
         let app = TestApp::new(20, 5);
-        let kitty = GraphicsSupport::RasterCapable { capabilities: CapabilityFlags::KITTY_GRAPHICS };
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
         let mut runtime = policy_runtime(kitty, TransparentBg::Force);
         runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
         let mut view = IconView::new(&app, 2, 2);

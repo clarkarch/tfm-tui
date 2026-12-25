@@ -1,7 +1,7 @@
 //! Terminal graphics capability and icon presentation outcomes.
 
 use super::super::raster::PixelBox;
-use opentui::native::{Capabilities, CapabilityFlags};
+use opentui::native::{Capabilities, CapabilityFlags, ImageProtocol};
 
 /// Whether the current terminal can display raster images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +10,8 @@ pub enum GraphicsSupport {
     RasterCapable {
         /// The native graphics flags reported by `OpenTUI`.
         capabilities: CapabilityFlags,
+        /// The explicit protocol for a channel `OpenTUI` cannot select itself.
+        protocol: ImageProtocol,
     },
     /// The terminal needs ordinary terminal text.
     TextOnly,
@@ -17,25 +19,54 @@ pub enum GraphicsSupport {
 
 impl Default for GraphicsSupport {
     fn default() -> Self {
-        Self::RasterCapable { capabilities: CapabilityFlags::default() }
+        Self::raster(CapabilityFlags::default())
     }
 }
 
 impl GraphicsSupport {
-    /// Whether `OpenTUI` reported Kitty graphics support.
+    /// Raster-capable support that keeps `OpenTUI`'s automatic protocol choice.
+    #[must_use]
+    pub const fn raster(capabilities: CapabilityFlags) -> Self {
+        Self::RasterCapable { capabilities, protocol: ImageProtocol::Auto }
+    }
+
+    /// The image protocol the runtime passes to each mounted raster.
+    #[must_use]
+    pub const fn image_protocol(self) -> ImageProtocol {
+        match self {
+            Self::RasterCapable { protocol, .. } => protocol,
+            Self::TextOnly => ImageProtocol::Auto,
+        }
+    }
+
+    /// Select an explicit image protocol for a channel `OpenTUI` cannot
+    /// detect itself, such as Kitty graphics passed through tmux.
+    #[must_use]
+    pub fn with_protocol(self, protocol: ImageProtocol) -> Self {
+        let Self::RasterCapable { capabilities, .. } = self else {
+            return self;
+        };
+        Self::RasterCapable { capabilities, protocol }
+    }
+
+    /// Whether the terminal has Kitty graphics support, reported or explicit.
     #[must_use]
     pub const fn supports_kitty_graphics(self) -> bool {
         match self {
-            Self::RasterCapable { capabilities } => capabilities.contains(CapabilityFlags::KITTY_GRAPHICS),
+            Self::RasterCapable { capabilities, protocol } => {
+                capabilities.contains(CapabilityFlags::KITTY_GRAPHICS) || matches!(protocol, ImageProtocol::Kitty)
+            }
             Self::TextOnly => false,
         }
     }
 
-    /// Whether `OpenTUI` reported Sixel support.
+    /// Whether the terminal has Sixel support, reported or explicit.
     #[must_use]
     pub const fn supports_sixel(self) -> bool {
         match self {
-            Self::RasterCapable { capabilities } => capabilities.contains(CapabilityFlags::SIXEL),
+            Self::RasterCapable { capabilities, protocol } => {
+                capabilities.contains(CapabilityFlags::SIXEL) || matches!(protocol, ImageProtocol::Sixel)
+            }
             Self::TextOnly => false,
         }
     }
@@ -44,7 +75,7 @@ impl GraphicsSupport {
     #[must_use]
     pub const fn supports_sgr_pixels(self) -> bool {
         match self {
-            Self::RasterCapable { capabilities } => capabilities.contains(CapabilityFlags::SGR_PIXELS),
+            Self::RasterCapable { capabilities, .. } => capabilities.contains(CapabilityFlags::SGR_PIXELS),
             Self::TextOnly => false,
         }
     }
@@ -76,9 +107,7 @@ pub fn graphics_support_for_session(term: Option<&str>, capabilities: Option<&Ca
     if term_is_text_only || detected_is_text_only {
         GraphicsSupport::TextOnly
     } else {
-        GraphicsSupport::RasterCapable {
-            capabilities: capabilities.map_or_else(CapabilityFlags::default, |capabilities| capabilities.flags),
-        }
+        GraphicsSupport::raster(capabilities.map_or_else(CapabilityFlags::default, |capabilities| capabilities.flags))
     }
 }
 

@@ -9,7 +9,11 @@ use super::ShellRuntime;
 use crate::config::{TransparentBg, UiSettings};
 use crate::icons::runtime::{GraphicsSupport, IconRuntime, ProtocolSettlement, graphics_support_for_session};
 use crate::theme::Color;
+use opentui::native::{Capabilities, ImageProtocol};
 use opentui::prelude::App;
+use std::ffi::OsString;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// Build the icon runtime with the app's live capabilities, metrics, and the
 /// configured cache mode.
@@ -33,18 +37,68 @@ pub(super) fn build_icon_runtime(app: &App, ui: UiSettings, cache_mode: crate::c
 pub(super) fn graphics_support_from_app(app: &App) -> GraphicsSupport {
     let term = std::env::var("TERM").ok();
     let capabilities = app.session().capabilities().ok();
-    graphics_support_for_session(term.as_deref(), capabilities.as_ref())
+    graphics_support_from_parts(term.as_deref(), capabilities.as_ref(), tmux_image_protocol())
+}
+
+/// Combine the terminal capability with an explicit passthrough protocol.
+pub(super) fn graphics_support_from_parts(
+    term: Option<&str>,
+    capabilities: Option<&Capabilities>,
+    tmux_protocol: Option<ImageProtocol>,
+) -> GraphicsSupport {
+    let support = graphics_support_for_session(term, capabilities);
+    tmux_protocol.map_or(support, |protocol| support.with_protocol(protocol))
+}
+
+/// The outer terminal image channel that tmux passthrough can carry.
+///
+/// `OpenTUI`'s automatic protocol selection falls back to half blocks inside
+/// tmux because its graphics query describes the multiplexer rather than the
+/// outer terminal. Kitty still exports `KITTY_WINDOW_ID` to panes and Ghostty
+/// exports its resource directory. When tmux allows passthrough, forcing the
+/// outer Kitty protocol reaches the real terminal through `OpenTUI`'s existing
+/// tmux framing. The environment and option are fixed for the session, so the
+/// probe runs once.
+fn tmux_image_protocol() -> Option<ImageProtocol> {
+    static PROTOCOL: OnceLock<Option<ImageProtocol>> = OnceLock::new();
+    *PROTOCOL.get_or_init(|| tmux_protocol_from(|key| std::env::var_os(key), tmux_allow_passthrough))
+}
+
+/// Select Kitty passthrough from the pane environment and tmux option state.
+fn tmux_protocol_from(
+    env: impl Fn(&str) -> Option<OsString>,
+    allow_passthrough: impl FnOnce() -> bool,
+) -> Option<ImageProtocol> {
+    let present = |key: &str| env(key).is_some_and(|value| !value.is_empty());
+    if !present("TMUX") || present("OPENTUI_IMAGE_PROTOCOL") {
+        return None;
+    }
+    let outer_kitty = present("KITTY_WINDOW_ID") || present("GHOSTTY_RESOURCES_DIR");
+    if !outer_kitty || !allow_passthrough() {
+        return None;
+    }
+    Some(ImageProtocol::Kitty)
+}
+
+/// Read tmux's live `allow-passthrough` server option.
+///
+/// The pane environment cannot carry a tmux server option, so one short
+/// startup command asks tmux for it. This is the external tmux capability the
+/// crate cannot inspect in process; a missing binary or an old tmux without the
+/// option leaves the half-block fallback in place.
+fn tmux_allow_passthrough() -> bool {
+    Command::new("tmux")
+        .args(["show-options", "-gv", "allow-passthrough"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"on")
 }
 
 /// Whether the live capability reports an image protocol we can mount.
 pub(super) fn reports_graphics(support: GraphicsSupport) -> bool {
-    match support {
-        GraphicsSupport::RasterCapable { capabilities } => {
-            capabilities.contains(opentui::native::CapabilityFlags::KITTY_GRAPHICS)
-                || capabilities.contains(opentui::native::CapabilityFlags::SIXEL)
-        }
-        GraphicsSupport::TextOnly => false,
-    }
+    support.supports_kitty_graphics() || support.supports_sixel()
 }
 
 /// Classify one folder tree entry into an icon recipe.
@@ -158,8 +212,10 @@ impl ShellRuntime {
         let resolved = self.published_theme;
         let background = self.resting_icon_base(resolved.surface_raised);
         let settings = self.state.icons();
-        self.view.preview_mut().present_folder_icons(&mut self.icon_runtime, settings, resolved.text_base, background);
-        self.view.preview_mut().present_loading_icon(&mut self.icon_runtime, settings, resolved.text_muted, background);
+        let preview = self.view.preview_mut();
+        self.icon_runtime.apply_protocol(preview.image_mut(), settings.mode());
+        preview.present_folder_icons(&mut self.icon_runtime, settings, resolved.text_base, background);
+        preview.present_loading_icon(&mut self.icon_runtime, settings, resolved.text_muted, background);
     }
 
     /// Re-present every icon surface after a metrics, theme, or setting change.
@@ -190,5 +246,59 @@ impl ShellRuntime {
             let other = self.active_side().other();
             self.in_pane(app, other, true, |this| this.sync_file_area(app));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{graphics_support_from_parts, tmux_protocol_from};
+    use opentui::native::{Capabilities, ImageProtocol};
+    use std::ffi::OsString;
+
+    #[test]
+    fn tmux_passthrough_needs_kitty_identity_and_the_tmux_option() {
+        let kitty_pane = |key: &str| match key {
+            "TMUX" => Some(OsString::from("/tmp/tmux-1000/default,1,0")),
+            "KITTY_WINDOW_ID" => Some(OsString::from("1")),
+            _ => None,
+        };
+
+        assert_eq!(tmux_protocol_from(kitty_pane, || true), Some(ImageProtocol::Kitty));
+        assert_eq!(tmux_protocol_from(kitty_pane, || false), None);
+    }
+
+    #[test]
+    fn tmux_passthrough_yields_to_an_explicit_protocol_or_missing_marker() {
+        let overridden = |key: &str| match key {
+            "TMUX" => Some(OsString::from("/tmp/tmux-1000/default,1,0")),
+            "KITTY_WINDOW_ID" => Some(OsString::from("1")),
+            "OPENTUI_IMAGE_PROTOCOL" => Some(OsString::from("sixel")),
+            _ => None,
+        };
+        let ordinary_pane = |key: &str| (key == "TMUX").then(|| OsString::from("/tmp/tmux-1000/default,1,0"));
+        let ghostty_pane = |key: &str| match key {
+            "TMUX" => Some(OsString::from("/tmp/tmux-1000/default,1,0")),
+            "GHOSTTY_RESOURCES_DIR" => Some(OsString::from("/usr/share/ghostty")),
+            _ => None,
+        };
+
+        assert_eq!(tmux_protocol_from(overridden, || true), None);
+        assert_eq!(tmux_protocol_from(ordinary_pane, || true), None);
+        assert_eq!(tmux_protocol_from(ghostty_pane, || true), Some(ImageProtocol::Kitty));
+    }
+
+    #[test]
+    fn a_tmux_protocol_becomes_kitty_alpha_capability() {
+        let capabilities = Capabilities::default();
+        let support =
+            graphics_support_from_parts(Some("tmux-256color"), Some(&capabilities), Some(ImageProtocol::Kitty));
+
+        assert_eq!(support.image_protocol(), ImageProtocol::Kitty);
+        assert!(support.supports_kitty_graphics());
+        assert!(support.supports_alpha_images());
+        assert_eq!(
+            graphics_support_from_parts(Some("tmux-256color"), Some(&capabilities), None).image_protocol(),
+            ImageProtocol::Auto
+        );
     }
 }

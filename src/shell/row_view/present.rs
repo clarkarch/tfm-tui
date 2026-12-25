@@ -114,6 +114,7 @@ impl Rows {
         // here, at mount time, instead of through the icon runtime.
         let scrim = context.icon_runtime.scrim_shade();
         let Some(slot) = self.pool.get_mut(at) else { return };
+        context.icon_runtime.apply_protocol(&mut slot.icon, context.icons.mode());
         slot.icon.set_scrim_shade(scrim);
         if slot.mounted_index() != Some(index) {
             // A slide can present a slot the hook could not mount.

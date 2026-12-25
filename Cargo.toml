@@ -6,6 +6,8 @@ license = "MIT"
 description = "Terminal file manager for Linux, written in Rust."
 repository = "https://github.com/clarkarch/tfm-tui"
 readme = "README.md"
+keywords = ["tui", "file-manager", "terminal"]
+categories = ["command-line-utilities", "filesystem"]
 
 [lib]
 name = "tfm"
@@ -19,7 +21,7 @@ path = "src/main.rs"
 # We keep upstream's crate names, so Rust code still imports `opentui`. Swapping
 # forks changes the source, not our imports. The fork includes the native Linux
 # library, so builds need no extra toolchain or download.
-opentui = { package = "opentui-fork", version = "=0.9.13-fork.8", features = ["tree-sitter"] }
+opentui = { package = "opentui-fork", version = "=0.9.13-fork.9", features = ["tree-sitter"] }
 # Preview syntax grammars, registered lazily in `src/preview/syntax.rs`. Each
 # depends only on `tree-sitter-language`, so they share the fork's tree-sitter
 # runtime, and each parser ABI is compatible with it. The binary-size cost is

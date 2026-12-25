@@ -608,7 +608,9 @@ impl ShellRuntime {
         let fit = self.thumbs.image_fit();
         let raster_generation = self.icon_runtime.generation();
         let shade = self.icon_runtime.scrim_shade();
+        let mode = self.state.icons().mode();
         let image = self.view.preview_mut().image_mut();
+        self.icon_runtime.apply_protocol(image, mode);
         image.set_scrim_shade(shade);
         let mounted = image.mount_thumbnail(pixels, fit, raster_generation);
         if mounted.is_ok() {
@@ -631,7 +633,9 @@ impl ShellRuntime {
         let fit = self.thumbs.image_fit();
         let raster_generation = self.icon_runtime.generation();
         let shade = self.icon_runtime.scrim_shade();
+        let mode = self.state.icons().mode();
         let image = self.view.preview_mut().image_mut();
+        self.icon_runtime.apply_protocol(image, mode);
         image.set_scrim_shade(shade);
         if image.mount_thumbnail(&pixels, fit, raster_generation).is_ok() {
             self.view.preview_mut().show_image();
