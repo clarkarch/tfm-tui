@@ -1,7 +1,12 @@
-# tfm
+<h1 align="center">
+  <img src="assets/icons/tfm.svg" width="192" alt="tfm logo"><br>
+  tfm
+</h1>
 
+<p align="center">
 Terminal file manager for Linux, written in Rust on a patched
-[OpenTUI](https://github.com/clarkarch/opentui-fork) fork.
+<a href="https://github.com/clarkarch/opentui-fork">OpenTUI</a> fork.
+</p>
 
 > **Status:** Still in active development.
 
