@@ -1,0 +1,86 @@
+# tfm
+
+Terminal file manager for Linux, written in Rust on a patched
+[OpenTUI](https://github.com/clarkarch/opentui-fork) fork.
+
+> **Status:** Still in active development.
+
+## Features
+
+- Mouse: click, rubber-band select, context menus, drag and drop.
+- Grid and list views.
+- Places sidebar with Home, Recent, Starred, Trash, bookmarks, and devices.
+- Tabs, dual pane, and session restore.
+- Type-to-search and recursive search.
+- Copy, cut, paste, duplicate, rename, bulk rename, and create.
+- Trash, restore, permanent delete, and empty trash.
+- Undo and redo, with persistent history.
+- Preview pane with syntax highlighting, images, and folder previews.
+- Browse, extract, and create archives.
+- Sudo for privileged operations.
+- Embedded terminal.
+- Command palette, Settings TUI, themes, and remappable keys.
+- ...and many more.
+
+## Requirements
+
+- Linux.
+- A modern terminal with image support.
+
+## Build
+
+Needs Rust 1.99.1 (pinned by `rust-toolchain.toml`).
+
+```sh
+git clone https://github.com/clarkarch/tfm-tui.git
+cd tfm-tui
+cargo build --release --locked
+cp target/release/tfm ~/.local/bin/
+```
+
+## Usage
+
+```sh
+tfm [OPTIONS] [PATH]
+```
+
+- `PATH` open a folder or file.
+- `-h`, `--help` show help.
+- `-v`, `--version` show version.
+- `-d`, `--debug` verbose diagnostics.
+- `-c FILE`, `--config FILE` use a config file.
+- `--` treat the rest as a path.
+
+## Keys
+
+- `enter` open · `f2` rename · `f3` preview · `f1` help · `escape` menu
+- `ctrl+p` command palette · `ctrl+q` quit
+- `ctrl+c` / `ctrl+x` / `ctrl+v` / `ctrl+d` copy, cut, paste, duplicate
+- `ctrl+z` / `ctrl+y` undo, redo
+- `delete` trash · `shift+delete` delete forever · `alt+enter` properties
+- `tab` switch pane · `ctrl+shift+d` dual pane · `f5` / `f6` copy or move to
+  other pane
+- `ctrl+t` / `ctrl+w` new or close tab
+- `backspace` / `alt+up` parent · `alt+left` / `alt+right` history
+- `alt+home` home · `ctrl+l` path
+- `ctrl+h` hidden files · `ctrl+b` sidebar · `ctrl+g` grid/list
+- `ctrl+=` / `ctrl+-` zoom · `/` search
+- `arrows` move · `space` select · `ctrl+a` select all
+- `shift+arrows` extend selection · `ctrl+alt+n` new file ·
+  `ctrl+shift+n` new folder
+
+All keys are remappable.
+
+## Config
+
+`$XDG_CONFIG_HOME/tfm/config.toml`, or `~/.config/tfm/config.toml`.
+See [`config.example.toml`](config.example.toml).
+
+## Limits
+
+- Linux only.
+- Cross-app drag and drop is kitty-only.
+
+## License
+
+[MIT](LICENSE)
