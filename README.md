@@ -8,8 +8,7 @@
 </h1>
 
 <p align="center">
-Terminal file manager for Linux, written in Rust with a patched
-<a href="https://github.com/clarkarch/opentui-fork">OpenTUI</a> fork.
+Terminal file manager for Linux, written in Rust.
 </p>
 
 <img width="1920" height="1080" alt="2026-12-25_16-12-1798185975" src="https://github.com/user-attachments/assets/1f65ea3e-3b42-425b-b4a4-5cdcade16af2" />
