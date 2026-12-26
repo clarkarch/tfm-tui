@@ -7,6 +7,7 @@ use crate::fs::props;
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
+use crate::shell::labeled_row::{LabeledRowSpec, RowWidth, build_labeled_row};
 use crate::shell::theme_adapter;
 use crate::text::truncate_chars as truncate;
 use crate::theme::ResolvedTheme;
@@ -362,25 +363,24 @@ impl PropertiesBody {
     /// One centered label-and-description row.
     #[allow(clippy::unused_self, reason = "the field pushes its row into the body")]
     fn field(&self, app: &App, label: &str, value: &str, label_fg: OpenColor, value_fg: OpenColor) {
-        let row = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center);
-        let inner = View::new(app).row().height(1).width(FIELD_WIDTH);
-        inner.add(
-            &Text::new(app, truncate(label, usize::from(LABEL_WIDTH)))
-                .height(1)
-                .width(LABEL_WIDTH)
-                .selectable(false)
-                .fg(label_fg),
+        let row = build_labeled_row(
+            app,
+            &LabeledRowSpec {
+                label,
+                value,
+                label_width: LABEL_WIDTH,
+                value_budget: VALUE_WIDTH,
+                width: RowWidth::FixedCenter(FIELD_WIDTH),
+                marker: None,
+                label_fg,
+                value_fg,
+                marker_fg: value_fg,
+                background: OpenColor::TRANSPARENT,
+                pointer: MousePointer::DEFAULT,
+                dim: false,
+            },
         );
-        inner.add(
-            &Text::new(app, truncate(value, usize::from(VALUE_WIDTH)))
-                .height(1)
-                .grow(1.0)
-                .truncate(true)
-                .selectable(false)
-                .fg(value_fg),
-        );
-        row.add(&inner);
-        self.rows.add(&row);
+        self.rows.add(&row.root);
     }
 
     /// One centered clickable row, using the shared option palette.
@@ -406,34 +406,28 @@ impl PropertiesBody {
             resolved,
             surface,
         );
-        let row = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center);
-        let inner = View::new(app).row().height(1).width(FIELD_WIDTH).bg(paint.background).mouse_pointer(paint.pointer);
-        let name = Text::new(app, truncate(label, usize::from(LABEL_WIDTH)))
-            .height(1)
-            .width(LABEL_WIDTH)
-            .selectable(false)
-            .bg(paint.background)
-            .fg(paint.foreground);
-        let value = Text::new(app, truncate(value, usize::from(VALUE_WIDTH)))
-            .height(1)
-            .grow(1.0)
-            .truncate(true)
-            .selectable(false)
-            .bg(paint.background)
-            .fg(paint.foreground);
-        if paint.dim {
-            name.dim();
-            value.dim();
-        }
+        let row = build_labeled_row(
+            app,
+            &LabeledRowSpec {
+                label,
+                value,
+                label_width: LABEL_WIDTH,
+                value_budget: VALUE_WIDTH,
+                width: RowWidth::FixedCenter(FIELD_WIDTH),
+                marker: None,
+                label_fg: paint.foreground,
+                value_fg: paint.foreground,
+                marker_fg: paint.foreground,
+                background: paint.background,
+                pointer: paint.pointer,
+                dim: paint.dim,
+            },
+        );
         let click = proxy.clone();
-        inner.on_click(move |cx, _| {
-            cx.stop_propagation();
+        row.on_click(move |_, _| {
             let _ = click.send(RuntimeEvent::DialogActivate(index));
         });
-        inner.add(&name);
-        inner.add(&value);
-        row.add(&inner);
-        self.rows.add(&row);
+        self.rows.add(&row.root);
     }
 }
 

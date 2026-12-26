@@ -443,7 +443,7 @@ pub(super) fn install_input_handlers(
             let search = key_menu_input.search_focused();
             if key.matches("escape") {
                 cx.prevent_default();
-                let _ = key_proxy.send(RuntimeEvent::State(ShellEvent::EscapeMenu));
+                let _ = key_proxy.send(RuntimeEvent::MenuKey(MenuKey::Escape));
             } else if search && search_input_owns(key) {
                 // The focused search Input owns its editing keys: cursor
                 // movement, selection, deletion, clipboard, and undo.

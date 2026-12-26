@@ -94,6 +94,8 @@ impl ShellState {
             next_overlay_token: 0,
             animations,
             fun,
+            update: crate::update::UpdateStatus::Idle,
+            update_generation: 0,
         }
     }
 }

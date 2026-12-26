@@ -551,10 +551,10 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.click(about_column, about_row);
         let about = app.render();
         let (about_top, about_bottom) = match style {
-            UiStyle::Solid => (7, 16),
-            UiStyle::Outline => (6, 17),
+            UiStyle::Solid => (3, 20),
+            UiStyle::Outline => (2, 21),
         };
-        for label in ["Version 2.0.0", "https://github.com/clarkarch/tfm-tui"] {
+        for label in ["Version", "2.0.0", "License", "MIT", "Credits", "Website", "GitHub", "Update"] {
             assert_text_inside(&about, label, 40, about_top, 79, about_bottom)?;
         }
     }
@@ -1308,8 +1308,59 @@ fn clicking_about_opens_the_project_information() -> TestResult {
     app.click(column, row);
 
     let text = app.render().text();
-    assert!(text.contains("Version 2.0.0"), "About should show the version:\n{text}");
-    assert!(text.contains("https://github.com/clarkarch/tfm-tui"), "About should show the project link:\n{text}");
+    for needle in [
+        "tfm",
+        "terminal file manager",
+        "Version",
+        "2.0.0",
+        "License",
+        "MIT",
+        "Credits",
+        "Website",
+        "GitHub",
+        "Update",
+        "Check for updates",
+    ] {
+        assert!(text.contains(needle), "About should show {needle}:\n{text}");
+    }
+    assert!(!text.contains("A Rust rewrite"), "the old rewrite line is gone:\n{text}");
+    assert!(text.contains('▸'), "the selected Credits row carries the marker:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn about_drills_into_credits_returns_and_activates_a_link() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("about-credits")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    let frame = app.render();
+    let (column, row) = find_text(&frame, "About")?;
+    app.click(column, row);
+    app.press("enter");
+    let credits = app.render().text();
+    for needle in ["← About", "PROJECTS", "OpenTUI", "OpenCode", "themes, inspired", "Nautilus"] {
+        assert!(credits.contains(needle), "Credits should show {needle}:\n{credits}");
+    }
+    app.press("escape");
+    let main = app.render().text();
+    assert!(main.contains("Version") && main.contains("Credits"), "Escape returns to About:\n{main}");
+    app.press("enter");
+    app.press("down");
+    let link = app.render().text();
+    assert!(link.contains("← About") && link.contains("OpenTUI"), "credits stays open:\n{link}");
+    app.press("enter");
+    app.advance(Duration::from_millis(40));
+    let after = app.render().text();
+    assert!(!after.contains("Couldn't open"), "TFM_NO_OPEN suppresses the link spawn:\n{after}");
+    assert!(after.contains("PROJECTS"), "the Credits page stays open after opening a link:\n{after}");
+    app.press("escape");
+    let main = app.render().text();
+    assert!(main.contains("Version"), "Escape returns to the main page:\n{main}");
+    app.press("escape");
+    app.advance(Duration::from_millis(60));
+    assert!(!app.render().text().contains("Version"), "Escape on the main page closes About");
     Ok(())
 }
 
@@ -1392,9 +1443,10 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     app.click(about_column, about_row);
     let about = app.render();
     assert_eq!(text_foreground(&about, "About")?, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(text_foreground(&about, "Version 2.0.0")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
-    assert_eq!(text_foreground(&about, "A Rust rewrite of tfm.")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&about, "https://github.com/clarkarch/tfm-tui")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&about, "Version")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&about, "2.0.0")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(last_text_foreground(&about, "terminal file manager")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&about, "Website")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     Ok(())
 }
 

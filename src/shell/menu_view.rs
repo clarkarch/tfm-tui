@@ -25,15 +25,17 @@ use opentui::prelude::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+mod about;
 mod help;
 mod keys;
 mod paint;
 mod rows;
 mod settings;
 
+use about::{AboutWidgets, build_about_content};
 use help::{HelpWidgets, build_help_content};
 pub(crate) use keys::{MenuInputAdapter, menu_key};
-use rows::{attach_panel_handler, attach_scrim_handler, build_about_content, build_close_button, build_root_row};
+use rows::{attach_panel_handler, attach_scrim_handler, build_close_button, build_root_row};
 use settings::{
     SearchField, SettingsChrome, build_settings_content, build_settings_search_control, build_settings_search_field,
     selected_settings_row,
@@ -140,15 +142,6 @@ struct CloseButtonWidgets {
     icon: IconView,
 }
 
-#[derive(Debug)]
-struct AboutWidgets {
-    root: View,
-    title: Text,
-    version: Text,
-    rewrite: Text,
-    link: Text,
-}
-
 /// The mounted floating menu widgets.
 #[derive(Debug)]
 pub(crate) struct MenuView {
@@ -231,7 +224,7 @@ impl MenuView {
         let (search_control, search_icon) = build_settings_search_control(app, proxy);
 
         let help = build_help_content(app, theme, keys);
-        let about = build_about_content(app, theme);
+        let about = build_about_content(app, proxy, theme);
 
         let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
         let close_button = build_close_button(app, proxy);
@@ -427,7 +420,13 @@ impl MenuView {
 
     /// Synchronize the visible menu with the tagged shell state.
     #[allow(clippy::too_many_lines, reason = "one state match owns every floating page")]
-    pub(crate) fn sync(&mut self, state: Option<&MenuState>, settings: Option<&SettingsModel>, paint: &MenuPaint<'_>) {
+    pub(crate) fn sync(
+        &mut self,
+        state: Option<&MenuState>,
+        settings: Option<&SettingsModel>,
+        update: &crate::update::UpdateStatus,
+        paint: &MenuPaint<'_>,
+    ) {
         let Some(state) = state else {
             self.set_visible(false);
             if let Some(animation) = &self.animation {
@@ -441,6 +440,7 @@ impl MenuView {
         self.settings_wheel_stride.set(paint.context.wheel_step());
         self.category_wheel_stride.set(paint.context.wheel_step());
         self.help.set_wheel_step(paint.context.wheel_step());
+        self.about.set_wheel_step(paint.context.wheel_step());
         self.set_close_button_state(paint.close_button);
         self.set_search_button_state(paint.search_button);
         match state {
@@ -549,9 +549,10 @@ impl MenuView {
                     self.help.reset_scroll();
                 }
             }
-            MenuState::About => {
+            MenuState::About { view } => {
                 self.set_view(MenuPanelKind::About, "About");
                 self.set_search_open(SearchField::Closed);
+                self.about.sync(*view, update, paint.resolved);
             }
         }
         self.set_save_error(paint.save_error);
@@ -570,10 +571,7 @@ impl MenuView {
         self.panel_header.fg(theme.accent);
         self.help.apply_theme(&theme);
         self.scroll_hint.fg(theme.muted);
-        self.about.title.fg(theme.accent);
-        self.about.version.fg(theme.foreground);
-        self.about.rewrite.fg(theme.muted);
-        self.about.link.fg(theme.accent);
+        self.about.apply_theme(&theme);
         for row in &self.category_rows {
             row.text.fg(theme.foreground);
         }
@@ -604,7 +602,7 @@ impl MenuView {
         self.apply_layout(self.viewport, self.panel_kind);
     }
 
-    fn apply_surface_style(&self) {
+    fn apply_surface_style(&mut self) {
         let surface = self.resting_surface();
         let border_sides = match self.ui_style {
             UiStyle::Solid => Sides::NONE,
@@ -616,7 +614,7 @@ impl MenuView {
         self.settings_content.bg(surface);
         self.footer.root.bg(surface);
         self.help.root.bg(surface);
-        self.about.root.bg(surface);
+        self.about.apply_surface(surface);
         for row in &self.category_rows {
             row.root.bg(surface);
         }
@@ -654,6 +652,9 @@ impl MenuView {
             .position(Edge::Top, layout.top);
         if kind == MenuPanelKind::Help {
             self.help.apply_layout(&self.app, layout.content_width, layout.content_height);
+        }
+        if kind == MenuPanelKind::About {
+            self.about.apply_layout(layout.content_width, layout.content_height);
         }
         self.settings_content_height = layout.content_height;
         // The page starts on the blank row under the panel header, where the

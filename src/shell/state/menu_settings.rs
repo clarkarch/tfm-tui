@@ -205,7 +205,9 @@ impl ShellState {
         {
             return self.context_page_action(|page, _| page.clear_filter());
         }
-        if matches!(self.menu_view(), Some(MenuView::Settings { focus, .. }) if focus.is_open()) {
+        if matches!(self.menu_view(), Some(MenuView::About { view: super::AboutView::Credits { .. } })) {
+            self.back_about()
+        } else if matches!(self.menu_view(), Some(MenuView::Settings { focus, .. }) if focus.is_open()) {
             self.close_settings_search()
         } else {
             self.close_menu()

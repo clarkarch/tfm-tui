@@ -286,6 +286,8 @@ impl ShellRuntime {
             props_pending_chmod: None,
             shut_down: false,
             post,
+            update_runner: crate::update::run::UpdateRunner::system(),
+            update_pool: None,
         };
         runtime.state.set_binding_errors(Vec::new());
         runtime.publish_focus(initial_focus);

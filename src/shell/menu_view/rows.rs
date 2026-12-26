@@ -1,8 +1,8 @@
-//! The root menu, About, close-button, and scrim widgets and handlers.
+//! The root menu, close-button, and scrim widgets and handlers.
 
 use super::{
-    AboutWidgets, App, AppProxy, CloseButtonWidgets, Color, Container, HeaderButtonState, IconView, Justify,
-    MENU_ICON_SLOT, MousePointer, OpenTheme, RootMenuItem, RootRowWidgets, RuntimeEvent, Text, View, Widget,
+    App, AppProxy, CloseButtonWidgets, Color, Container, HeaderButtonState, IconView, Justify, MENU_ICON_SLOT,
+    MousePointer, OpenTheme, RootMenuItem, RootRowWidgets, RuntimeEvent, Text, View, Widget,
 };
 
 pub(super) fn build_close_button(app: &App, proxy: &AppProxy) -> CloseButtonWidgets {
@@ -69,21 +69,4 @@ pub(super) fn attach_scrim_handler(scrim: &View, proxy: &AppProxy) {
 
 pub(super) fn attach_panel_handler(panel: &View) {
     panel.on_click(|cx, _| cx.stop_propagation());
-}
-
-pub(super) fn build_about_content(app: &App, theme: &OpenTheme) -> AboutWidgets {
-    let title = Text::new(app, "tfm").fg(theme.accent).bold().selectable(false);
-    let version = Text::new(app, concat!("Version ", env!("CARGO_PKG_VERSION"))).fg(theme.foreground).selectable(false);
-    let rewrite = Text::new(app, "A Rust rewrite of tfm.").fg(theme.muted).selectable(false);
-    let link = Text::new(app, "https://github.com/clarkarch/tfm-tui").fg(theme.accent).truncate(true).selectable(false);
-    let root = View::new(app)
-        .column()
-        .gap(1)
-        .padding_x(1)
-        .bg(theme.surface)
-        .child(&title)
-        .child(&version)
-        .child(&rewrite)
-        .child(&link);
-    AboutWidgets { root, title, version, rewrite, link }
 }

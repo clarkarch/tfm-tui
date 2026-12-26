@@ -229,6 +229,8 @@ impl ShellEvent {
                 | Self::ResizeRegion { .. }
                 | Self::CollapseRegion { .. }
                 | Self::ThemeSettingsChanged(_)
+                | Self::UpdateChecked { .. }
+                | Self::UpdateInstalled { .. }
                 | Self::AnimationsChanged(_)
                 | Self::SaveSucceeded
                 | Self::SaveFailed(_)

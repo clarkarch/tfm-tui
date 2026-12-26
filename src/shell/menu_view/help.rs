@@ -549,6 +549,7 @@ impl HelpWidgets {
             | MenuKey::Insert
             | MenuKey::Backspace
             | MenuKey::Delete
+            | MenuKey::Escape
             | MenuKey::Char(_) => {}
         }
     }

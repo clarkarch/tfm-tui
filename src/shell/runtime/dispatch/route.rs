@@ -141,6 +141,12 @@ impl ShellRuntime {
             RuntimeEvent::CommandTested { generation, output } => {
                 super::dialog::command_tested(self, cx, *generation, output);
             }
+            RuntimeEvent::UpdateChecked { generation, outcome } => {
+                super::super::about::checked(self, cx.app(), *generation, outcome.clone());
+            }
+            RuntimeEvent::UpdateInstalled { generation, latest, result } => {
+                super::super::about::installed(self, cx.app(), *generation, latest, result.clone());
+            }
             RuntimeEvent::InlineCopy => super::inline::copy(self, cx),
             RuntimeEvent::InlineChanged(draft) => super::inline::changed(self, cx, draft),
             RuntimeEvent::InlineType(character) => super::inline::type_char(self, cx, *character),

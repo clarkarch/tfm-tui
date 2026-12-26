@@ -222,8 +222,176 @@ pub(crate) enum MenuView {
     },
     /// The compact Help view.
     Help,
-    /// The compact About view.
-    About,
+    /// The About panel and its active page selection.
+    About {
+        /// The active About page and selected row.
+        view: AboutView,
+    },
+}
+
+/// One actionable main-page About row, in presentation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AboutRow {
+    /// The Credits drill-in row.
+    Credits,
+    /// The project website link.
+    Website,
+    /// The GitHub repository link.
+    GitHub,
+    /// The live update row.
+    Update,
+}
+
+impl AboutRow {
+    /// Every actionable main-page row in presentation order.
+    pub(crate) const ALL: [Self; 4] = [Self::Credits, Self::Website, Self::GitHub, Self::Update];
+
+    /// The trailing marker for this row.
+    pub(crate) const fn marker(self) -> &'static str {
+        match self {
+            Self::Credits => "›",
+            Self::Website | Self::GitHub => "↗",
+            Self::Update => "",
+        }
+    }
+}
+
+/// One About page with its selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AboutView {
+    /// The main page, selecting one actionable row.
+    Main {
+        /// The selected actionable row.
+        selected: AboutRow,
+    },
+    /// The Credits detail page, selecting one credit row.
+    Credits {
+        /// The selected credit row.
+        selected: CreditRow,
+    },
+}
+
+/// One keyboard move inside the About panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AboutMove {
+    /// Move to the previous selectable row.
+    Previous,
+    /// Move to the next selectable row.
+    Next,
+    /// Move to the first selectable row.
+    First,
+    /// Move to the last selectable row.
+    Last,
+}
+
+/// The project links at the top of the Credits detail page.
+pub(crate) const WEBSITE_URL: &str = "https://clarkarch.github.io/tfm-tui";
+/// The project repository URL.
+pub(crate) const GITHUB_URL: &str = "https://github.com/clarkarch/tfm-tui";
+
+macro_rules! credit_rows {
+    (
+        $($project:ident => $plabel:literal, $pvalue:literal, $purl:literal, $pmarker:literal;)*
+        @crates
+        $($variant:ident => $package:literal;)*
+    ) => {
+        /// One row in the Credits detail list.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum CreditRow {
+            /// The fixed Back row.
+            Back,
+            $($project,)*
+            $($variant,)*
+        }
+
+        impl CreditRow {
+            /// Every Credits row in presentation order.
+            pub(crate) const ALL: &'static [Self] = &[Self::Back, $(Self::$project,)* $(Self::$variant,)*];
+
+            /// The label cell text.
+            pub(crate) const fn label(self) -> &'static str {
+                match self {
+                    Self::Back => "← About",
+                    $(Self::$project => $plabel,)*
+                    $(Self::$variant => $package,)*
+                }
+            }
+
+            /// The value cell text.
+            pub(crate) const fn value(self) -> &'static str {
+                match self {
+                    Self::Back => "",
+                    $(Self::$project => $pvalue,)*
+                    $(Self::$variant => "crates.io",)*
+                }
+            }
+
+            /// The link destination, or `None` for Back.
+            pub(crate) const fn url(self) -> Option<&'static str> {
+                match self {
+                    Self::Back => None,
+                    $(Self::$project => Some($purl),)*
+                    $(Self::$variant => Some(concat!("https://crates.io/crates/", $package)),)*
+                }
+            }
+
+            /// The trailing marker.
+            pub(crate) const fn marker(self) -> &'static str {
+                match self {
+                    Self::Back => "",
+                    $(Self::$project => $pmarker,)*
+                    $(Self::$variant => "↗",)*
+                }
+            }
+        }
+    };
+}
+
+credit_rows! {
+    OpenTui => "OpenTUI", "opentui.com", "https://opentui.com", "↗";
+    NerdFonts => "Nerd Fonts", "nerdfonts.com", "https://www.nerdfonts.com", "↗";
+    Mdi => "MDI", "pictogrammers.com/library/mdi/", "https://pictogrammers.com/library/mdi/", "↗";
+    OpenCode => "OpenCode", "themes, inspired", "https://github.com/anomalyco/opencode", "↗";
+    Nautilus => "Nautilus", "inspired", "https://apps.gnome.org/Nautilus/", "↗";
+    @crates
+    OpenTuiFork => "opentui-fork";
+    TreeSitterJson => "tree-sitter-json";
+    TreeSitterTomlNg => "tree-sitter-toml-ng";
+    TreeSitterYaml => "tree-sitter-yaml";
+    TreeSitterBash => "tree-sitter-bash";
+    TreeSitterPython => "tree-sitter-python";
+    TreeSitterGo => "tree-sitter-go";
+    TreeSitterC => "tree-sitter-c";
+    TreeSitterCpp => "tree-sitter-cpp";
+    TreeSitterJava => "tree-sitter-java";
+    TreeSitterHtml => "tree-sitter-html";
+    TreeSitterCss => "tree-sitter-css";
+    TreeSitterLua => "tree-sitter-lua";
+    TreeSitterXml => "tree-sitter-xml";
+    TreeSitterRuby => "tree-sitter-ruby";
+    TreeSitterPhp => "tree-sitter-php";
+    TreeSitterIni => "tree-sitter-ini";
+    TreeSitterMake => "tree-sitter-make";
+    Fontdue => "fontdue";
+    TinySkia => "tiny-skia";
+    Toml => "toml";
+    Rustix => "rustix";
+    Rayon => "rayon";
+    Image => "image";
+    JpegDecoder => "jpeg-decoder";
+    Base64 => "base64";
+    Sha2 => "sha2";
+    Hmac => "hmac";
+    Jiff => "jiff";
+    Tar => "tar";
+    Flate2 => "flate2";
+    Zstd => "zstd";
+    Xz2 => "xz2";
+    Bzip2 => "bzip2";
+    Zip => "zip";
+    SevenzRust2 => "sevenz-rust2";
+    RarReader => "rar-reader";
+    Resvg => "resvg";
 }
 
 /// A root item in the floating Escape menu.
@@ -489,7 +657,7 @@ impl ShellState {
                 effects
             }
             RootMenuItem::About => {
-                *view = MenuView::About;
+                *view = MenuView::About { view: AboutView::Main { selected: AboutRow::Credits } };
                 vec![ShellEffect::MenuChanged]
             }
             RootMenuItem::Quit => {
@@ -551,5 +719,70 @@ impl ShellState {
         }
         *category_hover = next;
         vec![ShellEffect::MenuChanged]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CreditRow, GITHUB_URL, WEBSITE_URL};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn credits_list_every_direct_cargo_dependency_once_with_crates_io_links() {
+        let manifest: toml::Table = include_str!("../../../Cargo.toml").parse().expect("Cargo.toml parses");
+        let dependencies = manifest.get("dependencies").and_then(toml::Value::as_table).expect("dependencies table");
+        let direct: BTreeSet<String> = dependencies
+            .iter()
+            .map(|(name, value)| {
+                value
+                    .as_table()
+                    .and_then(|table| table.get("package"))
+                    .and_then(toml::Value::as_str)
+                    .map_or_else(|| name.clone(), str::to_owned)
+            })
+            .collect();
+        assert_eq!(direct.len(), 38, "Cargo.toml lists 38 direct packages");
+
+        let mut seen = BTreeSet::new();
+        let mut crate_rows = 0_usize;
+        for row in CreditRow::ALL.iter().copied().filter(|row| *row != CreditRow::Back) {
+            let label = row.label();
+            assert!(seen.insert(label.to_owned()), "duplicate credit row {label}");
+            if label == "OpenTUI"
+                || label == "Nerd Fonts"
+                || label == "MDI"
+                || label == "OpenCode"
+                || label == "Nautilus"
+            {
+                continue;
+            }
+            crate_rows += 1;
+            assert_eq!(row.value(), "crates.io");
+            let expected = format!("https://crates.io/crates/{label}");
+            assert_eq!(row.url(), Some(expected.as_str()));
+            assert!(direct.contains(label), "stale crate credit {label} is not a direct dependency");
+        }
+        assert_eq!(crate_rows, 38, "one crate row per direct package");
+        let credited: BTreeSet<String> = CreditRow::ALL
+            .iter()
+            .filter_map(|row| row.url())
+            .filter_map(|url| url.strip_prefix("https://crates.io/crates/"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(credited, direct, "every direct dependency is credited and nothing stale remains");
+        assert!(!credited.contains("bun") && !credited.contains("plugin-api"));
+    }
+
+    #[test]
+    fn verified_project_links_and_old_stale_credits_stay_out() {
+        assert_eq!(WEBSITE_URL, "https://clarkarch.github.io/tfm-tui");
+        assert_eq!(GITHUB_URL, "https://github.com/clarkarch/tfm-tui");
+        let labels: Vec<&str> = CreditRow::ALL.iter().map(|row| row.label()).collect();
+        assert!(!labels.contains(&"Bun"));
+        assert!(!labels.contains(&"Plugin API"));
+        assert_eq!(CreditRow::OpenCode.label(), "OpenCode");
+        assert_eq!(CreditRow::OpenCode.value(), "themes, inspired");
+        assert_eq!(CreditRow::OpenCode.url(), Some("https://github.com/anomalyco/opencode"));
+        assert_eq!(CreditRow::Nautilus.value(), "inspired");
     }
 }

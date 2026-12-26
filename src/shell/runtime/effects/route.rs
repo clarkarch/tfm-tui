@@ -82,6 +82,8 @@ impl ShellRuntime {
             ShellEffect::Notice(notice) => super::notice::set(self, app, notice.as_ref()),
             ShellEffect::DebugOverlay { visible, corner } => super::overlay::apply(self, app, visible, corner),
             ShellEffect::MenuChanged => super::menu::changed(self, app),
+            ShellEffect::OpenUrl(url) => super::super::about::open_url(self, app, &url),
+            ShellEffect::UpdateRequest(request) => super::super::about::update_request(self, app, request),
             ShellEffect::ToolbarChanged => super::toolbar::changed(self, app),
             ShellEffect::SortChosen(mode) => super::files::sort_chosen(self, app, mode),
             ShellEffect::NavigatePath(location) => super::navigation::navigate(self, app, location),

@@ -82,6 +82,7 @@ mod entry_cache;
 mod grid;
 pub(crate) mod inline_edit;
 mod label;
+mod labeled_row;
 mod layout;
 mod list;
 mod menu_view;

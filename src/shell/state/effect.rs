@@ -48,6 +48,10 @@ pub(crate) enum ShellEffect {
     Notice(Option<ShellNotice>),
     /// The floating menu content or selection changed.
     MenuChanged,
+    /// Open one URL with the desktop opener.
+    OpenUrl(String),
+    /// The update row asked for a check, confirm, or install.
+    UpdateRequest(crate::update::UpdateRequest),
     /// The top-bar toolbar mode or draft changed.
     ToolbarChanged,
     /// The sort popup chose a mode; the runtime applies the browser transition.

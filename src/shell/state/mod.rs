@@ -53,13 +53,16 @@ use super::layout::ShellViewport;
 use super::overlay::OverlayState;
 use crate::browser::SortMode;
 use crate::config::schema::SettingsCategory;
-use crate::config::settings::{SettingDirection, SettingsModel, SettingsRowId};
+use crate::config::settings::{SettingDirection, SettingsRowId};
 use crate::config::{StatusBarSettings, TransparentBg, UiStyle};
 use crate::fs::location::Location;
 use crate::icons::IconSettings;
 use crate::panes::layout::{PaneSide, PaneStops};
 use crate::theme::ThemeSettings;
+pub(crate) use mode::WorkspaceRegion;
+use mode::{RestoreFocus, ShellMode, SuspendedMenu, TerminalDrawer};
 
+mod about;
 mod capture;
 mod construct;
 mod context_menu;
@@ -70,156 +73,24 @@ mod inline_edit;
 mod lifecycle;
 mod menu;
 pub(crate) mod menu_settings;
+mod mode;
 mod notice;
 mod reset;
 mod resize;
 mod settings;
 mod toolbar;
+mod update;
 mod workspace;
 
 pub(crate) use effect::ShellEffect;
 pub(crate) use focus::{FocusTarget, KeyboardOwner};
 pub(crate) use lifecycle::OverlayPhase;
 pub(crate) use menu::{
-    HeaderButtonState, MenuDirection, MenuOpenSource, MenuView, RootMenuItem, SettingsColumn, SettingsCursor,
-    SettingsFocus,
+    AboutMove, AboutRow, AboutView, CreditRow, GITHUB_URL, HeaderButtonState, MenuDirection, MenuOpenSource, MenuView,
+    RootMenuItem, SettingsColumn, SettingsCursor, SettingsFocus, WEBSITE_URL,
 };
 pub(crate) use notice::{ShellNotice, ShellNoticeKind};
 pub(crate) use toolbar::{SORT_MODE_ROWS, SortMenuMove, ToolbarMode};
-
-/// The focus target to restore after the floating menu closes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RestoreFocus {
-    /// Restore a workspace region and the terminal drawer state behind it.
-    Workspace {
-        /// The workspace region to restore.
-        region: WorkspaceRegion,
-        /// The terminal drawer state to restore.
-        terminal: TerminalDrawer,
-    },
-    /// Restore the terminal and its workspace return target.
-    Terminal {
-        /// The workspace region to restore after the terminal closes.
-        return_to: WorkspaceRegion,
-    },
-    /// Restore a suspended menu and everything it was showing.
-    Menu(Box<SuspendedMenu>),
-}
-
-/// A menu hidden behind a dialog or inline editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SuspendedMenu {
-    /// The focus target to restore when the menu closes.
-    return_to: Box<RestoreFocus>,
-    /// The visible menu content.
-    view: MenuView,
-    /// The Settings values in flight.
-    settings: SettingsModel,
-    /// The close-button hover state.
-    close_button: HeaderButtonState,
-    /// The header search-button hover state.
-    search_button: HeaderButtonState,
-    /// The hovered Settings category, if any.
-    category_hover: Option<SettingsCategory>,
-    /// The active key capture, if any.
-    capture: crate::keys::capture::CaptureState,
-}
-
-/// A region in the workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkspaceRegion {
-    /// The Places sidebar.
-    Sidebar,
-    /// The file browser.
-    Files,
-    /// The file preview.
-    Preview,
-}
-
-/// Whether the terminal drawer is visible.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TerminalDrawer {
-    /// The drawer is hidden.
-    Closed,
-    /// The drawer is visible and remembers the workspace focus to restore when it closes.
-    Open {
-        /// The workspace region that had focus when the drawer opened.
-        return_to: WorkspaceRegion,
-    },
-}
-
-/// The mutually exclusive focus and terminal states.
-#[derive(Debug, Clone, PartialEq, Eq)]
-// The menu payload owns the widget handles and Settings model; boxing it
-// would churn every transition for a stack-size win the shell does not need.
-#[allow(clippy::large_enum_variant, reason = "menu payload owns widget handles; one shell mode at a time")]
-enum ShellMode {
-    /// A workspace region has focus. The terminal drawer may still be visible.
-    Workspace {
-        /// The focused workspace region.
-        focus: WorkspaceRegion,
-        /// The terminal drawer state.
-        terminal: TerminalDrawer,
-    },
-    /// The open terminal drawer has focus.
-    Terminal {
-        /// The workspace region to restore when the terminal closes.
-        return_to: WorkspaceRegion,
-    },
-    /// The floating menu owns focus.
-    Menu {
-        /// The focus target to restore when the menu closes.
-        return_to: RestoreFocus,
-        /// The visible menu content.
-        view: MenuView,
-        /// The current Settings values.
-        settings: SettingsModel,
-        /// The close-button hover state.
-        close_button: HeaderButtonState,
-        /// The header search-button hover state.
-        search_button: HeaderButtonState,
-        /// The hovered Settings category, if any.
-        category_hover: Option<SettingsCategory>,
-        /// The active key capture, if any. Closing the menu drops it.
-        capture: crate::keys::capture::CaptureState,
-        /// Whether the menu is open or finishing its exit.
-        phase: OverlayPhase,
-    },
-    /// A top-bar toolbar control owns focus.
-    Toolbar {
-        /// The active toolbar control.
-        mode: ToolbarMode,
-        /// The focus target to restore when the toolbar closes.
-        return_to: RestoreFocus,
-    },
-    /// An anchored right-click menu owns focus.
-    ContextMenu {
-        /// The focus target to restore when the menu closes.
-        return_to: RestoreFocus,
-        /// The built menu.
-        menu: crate::shell::context_menu::ContextMenu,
-        /// Whether the menu is open or finishing its exit.
-        phase: OverlayPhase,
-    },
-    /// A modal dialog owns focus.
-    Dialog {
-        /// The focus target to restore when it closes.
-        return_to: RestoreFocus,
-        /// The dialog.
-        dialog: crate::shell::dialog::Dialog,
-        /// Whether the dialog is open or finishing its exit.
-        phase: OverlayPhase,
-    },
-    /// An inline name editor owns focus.
-    InlineEdit {
-        /// The focus target to restore when it closes.
-        return_to: RestoreFocus,
-        /// The editor.
-        edit: crate::shell::inline_edit::InlineEdit,
-        /// The row or tile to reveal while editing.
-        path: std::path::PathBuf,
-    },
-}
 
 /// An event that may change the shell state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,6 +167,36 @@ pub(crate) enum ShellEvent {
     ActivateRoot(RootMenuItem),
     /// Highlight a root menu item under the pointer.
     HoverRoot(RootMenuItem),
+    /// Move the active About selection.
+    MoveAbout(AboutMove),
+    /// Highlight one main About row under the pointer.
+    HoverAboutRow(AboutRow),
+    /// Highlight one Credits row under the pointer.
+    HoverCreditRow(CreditRow),
+    /// Activate the selected About row.
+    ActivateAbout,
+    /// Select and activate one main About row from a click.
+    ActivateAboutRow(AboutRow),
+    /// Select and activate one Credits row from a click.
+    ActivateCreditRow(CreditRow),
+    /// Return from the Credits detail page to the About main page.
+    BackAbout,
+    /// Settle one stamped update check.
+    UpdateChecked {
+        /// The stamped check generation.
+        generation: u64,
+        /// The check outcome.
+        outcome: crate::update::CheckOutcome,
+    },
+    /// Start installing one confirmed release.
+    InstallUpdate(crate::update::Version),
+    /// Settle one stamped install result.
+    UpdateInstalled {
+        /// The stamped install generation.
+        generation: u64,
+        /// Whether the installer exited successfully.
+        ok: bool,
+    },
     /// Change the close-button hover state.
     HoverClose(HeaderButtonState),
     /// Change the Settings search-button hover state.
@@ -629,6 +530,10 @@ pub(crate) struct ShellState {
     /// The live post-processing settings. `apply_config_change` is its only
     /// mutator.
     fun: crate::config::FunSettings,
+    /// The tagged About update row state.
+    update: crate::update::UpdateStatus,
+    /// The last update check or install generation handed out.
+    update_generation: u64,
 }
 
 impl ShellState {
@@ -679,6 +584,16 @@ impl ShellState {
             ShellEvent::MoveSettingsRow(direction) => self.move_settings_row(direction),
             ShellEvent::ActivateRoot(item) => self.activate_root(item),
             ShellEvent::HoverRoot(item) => self.hover_root(item),
+            ShellEvent::MoveAbout(movement) => self.move_about(movement),
+            ShellEvent::HoverAboutRow(row) => self.hover_about_row(row),
+            ShellEvent::HoverCreditRow(row) => self.hover_credit_row(row),
+            ShellEvent::ActivateAbout => self.activate_about(),
+            ShellEvent::ActivateAboutRow(row) => self.activate_about_row(row),
+            ShellEvent::ActivateCreditRow(row) => self.activate_credit_row(row),
+            ShellEvent::BackAbout => self.back_about(),
+            ShellEvent::UpdateChecked { generation, outcome } => self.update_checked(generation, outcome),
+            ShellEvent::InstallUpdate(latest) => self.install_update(latest),
+            ShellEvent::UpdateInstalled { generation, ok } => self.update_installed(generation, ok),
             ShellEvent::HoverClose(state) => self.hover_close(state),
             ShellEvent::HoverSearch(state) => self.hover_search(state),
             ShellEvent::HoverCategory { category, hovered } => self.hover_category(category, hovered),
@@ -2819,5 +2734,188 @@ mod tests {
         assert_eq!(state.dialog().map(crate::shell::dialog::Dialog::selected), Some(1));
         let effects = state.transition(ShellEvent::FocusDialogField(false));
         assert!(effects.contains(&ShellEffect::DialogChanged), "a field move wraps the action cursor");
+    }
+
+    #[test]
+    fn about_selection_wraps_and_credits_round_trip_preserves_credits() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::ActivateRoot(RootMenuItem::About));
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Credits } })
+        );
+
+        let effects = state.transition(ShellEvent::MoveAbout(super::AboutMove::Previous));
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Update } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Credits } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Last));
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Update } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::First));
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Credits } })
+        );
+
+        let effects = state.transition(ShellEvent::ActivateAbout);
+        assert_eq!(effects, vec![ShellEffect::MenuChanged], "Credits opens the detail page only");
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Credits { selected: super::CreditRow::Back } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let first_link = super::CreditRow::ALL.get(1).copied().expect("first link");
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Credits { selected: first_link } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Previous));
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Credits { selected: super::CreditRow::Back } })
+        );
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let effects = state.transition(ShellEvent::EscapeMenu);
+        assert_eq!(effects, vec![ShellEffect::MenuChanged], "Escape returns from Credits instead of closing");
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Credits } })
+        );
+        let _ = state.transition(ShellEvent::ActivateAbout);
+        let _ = state.transition(ShellEvent::ActivateAbout);
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::Credits } }),
+            "activating Back returns with Credits selected"
+        );
+    }
+
+    #[test]
+    fn about_links_yield_open_url_effects_and_mark_inspired_credits() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::ActivateRoot(RootMenuItem::About));
+        let _ = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Website));
+        let effects = state.transition(ShellEvent::ActivateAbout);
+        assert_eq!(effects, vec![ShellEffect::OpenUrl(super::WEBSITE_URL.to_owned())]);
+        let _ = state.transition(ShellEvent::HoverAboutRow(super::AboutRow::GitHub));
+        let effects = state.transition(ShellEvent::ActivateAbout);
+        assert_eq!(effects, vec![ShellEffect::OpenUrl(super::GITHUB_URL.to_owned())]);
+        let _ = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Credits));
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
+        let open_code =
+            super::CreditRow::ALL.iter().copied().find(|row| row.label() == "OpenCode").expect("OpenCode row");
+        assert_eq!(open_code.value(), "themes, inspired");
+        assert_eq!(open_code.url(), Some("https://github.com/anomalyco/opencode"));
+        let effects = state.transition(ShellEvent::ActivateCreditRow(open_code));
+        assert_eq!(effects, vec![ShellEffect::OpenUrl("https://github.com/anomalyco/opencode".to_owned())]);
+        let effects = state.transition(ShellEvent::ActivateCreditRow(open_code));
+        assert_eq!(effects, vec![ShellEffect::OpenUrl("https://github.com/anomalyco/opencode".to_owned())]);
+        assert_eq!(super::CreditRow::Nautilus.value(), "inspired");
+    }
+
+    #[test]
+    fn update_checks_use_generations_and_ignore_stale_or_duplicate_actions() {
+        use crate::update::{CheckOutcome, UpdateRequest, UpdateStatus, Version};
+        let mut state = state(120, 24);
+        assert_eq!(state.update_status(), &UpdateStatus::Idle);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::ActivateRoot(RootMenuItem::About));
+        let effects = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Update));
+        assert_eq!(
+            effects,
+            vec![ShellEffect::MenuChanged, ShellEffect::UpdateRequest(UpdateRequest::Check { generation: 1 })]
+        );
+        assert_eq!(state.update_status(), &UpdateStatus::Checking { generation: 1 });
+        assert!(
+            state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Update)).is_empty(),
+            "a duplicate click while checking adds no request"
+        );
+        assert_eq!(state.update_status(), &UpdateStatus::Checking { generation: 1 });
+
+        let effects = state.transition(ShellEvent::UpdateChecked {
+            generation: 1,
+            outcome: CheckOutcome::Latest(Version::new(2, 0, 0)),
+        });
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        assert_eq!(
+            state.update_status(),
+            &UpdateStatus::Current { version: Version::new(2, 0, 0) },
+            "equal is not newer"
+        );
+        let effects = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Update));
+        assert_eq!(
+            effects,
+            vec![ShellEffect::MenuChanged, ShellEffect::UpdateRequest(UpdateRequest::Check { generation: 2 })]
+        );
+        assert_eq!(state.update_status(), &UpdateStatus::Checking { generation: 2 });
+        let effects = state.transition(ShellEvent::UpdateChecked {
+            generation: 1,
+            outcome: CheckOutcome::Latest(Version::new(9, 0, 0)),
+        });
+        assert!(effects.is_empty(), "a stale check generation never settles");
+        assert_eq!(state.update_status(), &UpdateStatus::Checking { generation: 2 });
+        let _ = state.transition(ShellEvent::UpdateChecked { generation: 2, outcome: CheckOutcome::Unknown });
+        assert_eq!(state.update_status(), &UpdateStatus::Unknown);
+
+        let effects = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Update));
+        assert_eq!(
+            effects,
+            vec![ShellEffect::MenuChanged, ShellEffect::UpdateRequest(UpdateRequest::Check { generation: 3 })]
+        );
+        let _ = state.transition(ShellEvent::UpdateChecked {
+            generation: 3,
+            outcome: CheckOutcome::Latest(Version::new(9, 0, 0)),
+        });
+        assert_eq!(state.update_status(), &UpdateStatus::Available { latest: Version::new(9, 0, 0) });
+        let confirm = state.transition(ShellEvent::ActivateAbout);
+        assert_eq!(confirm, vec![ShellEffect::UpdateRequest(UpdateRequest::Confirm { latest: Version::new(9, 0, 0) })]);
+        let effects = state.transition(ShellEvent::InstallUpdate(Version::new(9, 0, 0)));
+        assert_eq!(
+            effects,
+            vec![
+                ShellEffect::MenuChanged,
+                ShellEffect::UpdateRequest(UpdateRequest::Install { generation: 4, latest: Version::new(9, 0, 0) })
+            ]
+        );
+        assert_eq!(state.update_status(), &UpdateStatus::Installing { generation: 4, latest: Version::new(9, 0, 0) });
+        assert!(
+            state.transition(ShellEvent::InstallUpdate(Version::new(9, 0, 0))).is_empty(),
+            "install starts only from Available"
+        );
+        let ignored = state.transition(ShellEvent::UpdateInstalled { generation: 3, ok: true });
+        assert_eq!(ignored, Vec::new());
+        let effects = state.transition(ShellEvent::UpdateInstalled { generation: 4, ok: true });
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        assert_eq!(state.update_status(), &UpdateStatus::Current { version: Version::new(9, 0, 0) });
+        assert_eq!(state.update_status().copy(), "Up to date · v9.0.0");
+
+        let _ = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Update));
+        let _ = state.transition(ShellEvent::UpdateChecked {
+            generation: 5,
+            outcome: CheckOutcome::Latest(Version::new(9, 1, 0)),
+        });
+        let _ = state.transition(ShellEvent::InstallUpdate(Version::new(9, 1, 0)));
+        let effects = state.transition(ShellEvent::UpdateInstalled { generation: 6, ok: false });
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        assert_eq!(
+            state.update_status(),
+            &UpdateStatus::Available { latest: Version::new(9, 1, 0) },
+            "failure returns Available"
+        );
     }
 }

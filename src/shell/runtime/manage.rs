@@ -34,6 +34,7 @@ impl ShellRuntime {
         let selected_match_fg = resolved.feedback_warning.readable_on(selected_surface);
         let context_page = self.state.context_page().cloned();
         let context_document = self.state.context_settings().clone();
+        let update = self.state.update_status().clone();
         let paint = MenuPaint {
             context: &context,
             selected_surface,
@@ -56,7 +57,7 @@ impl ShellRuntime {
             animation: self.state.animation_spec(crate::config::AnimationSurface::Menu),
             scrim_fades: self.state.scrim().style() == crate::config::scrim::ScrimStyle::Fill,
         };
-        self.menu.sync(state.as_ref(), settings.as_ref(), &paint);
+        self.menu.sync(state.as_ref(), settings.as_ref(), &update, &paint);
 
         let selected = match state.as_ref() {
             Some(MenuState::Root { selected }) => *selected,
@@ -124,7 +125,11 @@ impl ShellRuntime {
         );
     }
 
-    #[allow(clippy::match_same_arms, reason = "the category catch-all sits after its specific keys")]
+    #[allow(
+        clippy::match_same_arms,
+        clippy::too_many_lines,
+        reason = "one exhaustive key table keeps the menu and About actions together"
+    )]
     pub(super) fn handle_menu_key(&mut self, cx: &mut Cx<'_>, key: super::MenuKey) {
         let Some(view) = self.state.menu_view() else {
             return;
@@ -134,6 +139,14 @@ impl ShellRuntime {
             && focus.is_row()
         {
             self.handle_context_settings_key(cx, key);
+            return;
+        }
+        if key == super::MenuKey::Escape {
+            if matches!(view, MenuState::About { view: crate::shell::state::AboutView::Credits { .. } }) {
+                self.apply_state_event(cx, ShellEvent::BackAbout);
+            } else {
+                self.apply_state_event(cx, ShellEvent::EscapeMenu);
+            }
             return;
         }
         if matches!(view, MenuState::Help) {
@@ -158,6 +171,7 @@ impl ShellRuntime {
                 | super::MenuKey::Backspace
                 | super::MenuKey::Tab
                 | super::MenuKey::BackTab
+                | super::MenuKey::Escape
                 | super::MenuKey::Char(_) => None,
             },
             MenuState::Settings { focus, category, .. } => {
@@ -170,7 +184,7 @@ impl ShellRuntime {
                         Some(ShellEvent::BackspaceContextFilter)
                     }
                     (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
-                    (_, super::MenuKey::PageUp | super::MenuKey::PageDown) => None,
+                    (_, super::MenuKey::PageUp | super::MenuKey::PageDown | super::MenuKey::Escape) => None,
                     (SettingsCursor::Category { .. }, super::MenuKey::Up) => {
                         Some(ShellEvent::MoveCategory(SettingDirection::Previous))
                     }
@@ -215,7 +229,27 @@ impl ShellRuntime {
                     },
                 }
             }
-            MenuState::Help | MenuState::About => None,
+            MenuState::Help => None,
+            MenuState::About { .. } => match key {
+                super::MenuKey::Up => Some(ShellEvent::MoveAbout(crate::shell::state::AboutMove::Previous)),
+                super::MenuKey::Down => Some(ShellEvent::MoveAbout(crate::shell::state::AboutMove::Next)),
+                super::MenuKey::Home => Some(ShellEvent::MoveAbout(crate::shell::state::AboutMove::First)),
+                super::MenuKey::End => Some(ShellEvent::MoveAbout(crate::shell::state::AboutMove::Last)),
+                super::MenuKey::Enter => Some(ShellEvent::ActivateAbout),
+                super::MenuKey::Left
+                | super::MenuKey::Right
+                | super::MenuKey::ShiftUp
+                | super::MenuKey::ShiftDown
+                | super::MenuKey::PageUp
+                | super::MenuKey::PageDown
+                | super::MenuKey::Insert
+                | super::MenuKey::Delete
+                | super::MenuKey::Backspace
+                | super::MenuKey::Tab
+                | super::MenuKey::BackTab
+                | super::MenuKey::Escape
+                | super::MenuKey::Char(_) => None,
+            },
         };
         if let Some(event) = event {
             self.apply_state_event(cx, event);
@@ -260,6 +294,7 @@ impl ShellRuntime {
             super::MenuKey::Home => events.push(ShellEvent::FocusContextEnd(false)),
             super::MenuKey::End => events.push(ShellEvent::FocusContextEnd(true)),
             super::MenuKey::PageUp | super::MenuKey::PageDown => {}
+            super::MenuKey::Escape => events.push(ShellEvent::EscapeMenu),
             super::MenuKey::Delete => {
                 if let Some(index) = page.focused_entry() {
                     events.push(ShellEvent::ToggleContextRow(index));

@@ -57,26 +57,30 @@ pub(in crate::shell::runtime) fn launch_detached(
 /// Linux desktops share `xdg-open`; macOS uses `open`; Windows goes through
 /// `cmd /C start` with an empty title so a quoted path is not read as one.
 #[cfg(target_os = "macos")]
-fn opener(path: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
-    ("open", vec![path.as_os_str().to_owned()])
+fn opener_argument(argument: &std::ffi::OsStr) -> (&'static str, Vec<std::ffi::OsString>) {
+    ("open", vec![argument.to_owned()])
 }
 
 #[cfg(target_os = "windows")]
-fn opener(path: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
+fn opener_argument(argument: &std::ffi::OsStr) -> (&'static str, Vec<std::ffi::OsString>) {
     (
         "cmd",
         vec![
             std::ffi::OsString::from("/C"),
             std::ffi::OsString::from("start"),
             std::ffi::OsString::from(""),
-            path.as_os_str().to_owned(),
+            argument.to_owned(),
         ],
     )
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn opener_argument(argument: &std::ffi::OsStr) -> (&'static str, Vec<std::ffi::OsString>) {
+    ("xdg-open", vec![argument.to_owned()])
+}
+
 fn opener(path: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
-    ("xdg-open", vec![path.as_os_str().to_owned()])
+    opener_argument(path.as_os_str())
 }
 
 /// Reaper workers: enough that one long-lived child cannot stall the next
@@ -113,6 +117,16 @@ impl ShellRuntime {
             Err(error) => {
                 self.push_error(app, &format!("Couldn't open {}: {error}.", path_name(path)));
             }
+        }
+    }
+
+    /// Open one URL with the desktop default handler, with no success toast.
+    pub(in crate::shell::runtime) fn open_url(&mut self, app: &App, url: &str) {
+        let (program, args) = opener_argument(std::ffi::OsStr::new(url));
+        match launch_detached(program, &args) {
+            Ok(OpenOutcome::Spawned(child)) => self.reap_child(child),
+            Ok(OpenOutcome::Suppressed) => {}
+            Err(error) => self.push_error(app, &format!("Couldn't open {url}: {error}.")),
         }
     }
 
@@ -165,6 +179,9 @@ mod tests {
         let (program, args) = super::opener(std::path::Path::new("/tmp/x"));
         assert_eq!(program, "xdg-open");
         assert_eq!(args, vec![std::ffi::OsString::from("/tmp/x")]);
+        let (program, args) = super::opener_argument(std::ffi::OsStr::new("https://github.com/clarkarch/tfm-tui"));
+        assert_eq!(program, "xdg-open");
+        assert_eq!(args, vec![std::ffi::OsString::from("https://github.com/clarkarch/tfm-tui")]);
     }
 
     #[test]

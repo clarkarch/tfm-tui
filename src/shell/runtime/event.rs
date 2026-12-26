@@ -304,6 +304,22 @@ pub(crate) enum RuntimeEvent {
     DialogActivate(usize),
     /// Open the command editor for one command or a new one.
     OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// One update check settled.
+    UpdateChecked {
+        /// The stamped check generation.
+        generation: u64,
+        /// The parsed check outcome.
+        outcome: crate::update::CheckOutcome,
+    },
+    /// One update install settled.
+    UpdateInstalled {
+        /// The stamped install generation.
+        generation: u64,
+        /// The release that was installed.
+        latest: crate::update::Version,
+        /// The installer outcome.
+        result: Result<(), String>,
+    },
     /// A command test settled.
     CommandTested {
         /// The stamped generation.

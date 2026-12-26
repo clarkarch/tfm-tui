@@ -156,7 +156,7 @@ fn menu_panel_kind(view: Option<&MenuState>) -> MenuPanelKind {
         Some(MenuState::Root { .. }) | None => MenuPanelKind::Root,
         Some(MenuState::Settings { .. }) => MenuPanelKind::Settings,
         Some(MenuState::Help) => MenuPanelKind::Help,
-        Some(MenuState::About) => MenuPanelKind::About,
+        Some(MenuState::About { .. }) => MenuPanelKind::About,
     }
 }
 

@@ -39,6 +39,8 @@ pub(crate) fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
         Some(MenuKey::BackTab)
     } else if key.matches("tab") {
         Some(MenuKey::Tab)
+    } else if key.matches("escape") {
+        Some(MenuKey::Escape)
     } else {
         None
     }

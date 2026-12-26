@@ -53,6 +53,8 @@ pub(super) enum DialogFollowup {
     DeleteCommand(crate::config::CustomCommandId),
     /// Reset every menu and remove every custom command.
     ResetAllMenus,
+    /// Install one confirmed update release.
+    Update(crate::update::Version),
 }
 
 impl ShellRuntime {
@@ -403,6 +405,7 @@ impl ShellRuntime {
                 self.apply_shell_effects(cx, effects);
                 self.push_info(cx.app(), "Deleted the command; every menu was updated.");
             }
+            DialogFollowup::Update(latest) => self.start_update_install(cx.app(), latest),
             DialogFollowup::ResetAllMenus => {
                 let count = self.state.context_settings().commands().len();
                 let _ = self

@@ -30,6 +30,7 @@
 //! [`ShellState::transition`] and every widget update goes through a `sync`
 //! here or in a submodule.
 
+mod about;
 mod actions;
 mod archive;
 mod boot;
@@ -164,6 +165,8 @@ pub(crate) enum MenuKey {
     Delete,
     /// A printable character, used to start or extend the Settings search.
     Char(char),
+    /// Escape, back out of Credits or close the menu.
+    Escape,
 }
 
 /// The double-click detector state. Only plain clicks arm or compare it.
@@ -347,6 +350,9 @@ struct ShellRuntime {
     shut_down: bool,
     /// The root post-processing filters and the settings they were built from.
     post: effects::post::PostProcessing,
+    /// The update command seam and its one-worker job pool.
+    update_runner: crate::update::run::UpdateRunner,
+    update_pool: Option<Arc<WorkPool<about::UpdateJob>>>,
 }
 
 impl ShellRuntime {
@@ -462,6 +468,11 @@ impl ShellRuntime {
             pool.shutdown();
         }
         if let Some(mut pool) = self.open_pool.take()
+            && let Some(pool) = Arc::get_mut(&mut pool)
+        {
+            pool.shutdown();
+        }
+        if let Some(mut pool) = self.update_pool.take()
             && let Some(pool) = Arc::get_mut(&mut pool)
         {
             pool.shutdown();
