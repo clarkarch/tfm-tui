@@ -152,6 +152,10 @@ pub(crate) enum MenuKey {
     Home,
     /// Last row.
     End,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
     /// Insert key.
     Insert,
     /// Backspace.
@@ -3714,19 +3718,40 @@ mod tests {
     }
 
     #[test]
-    fn the_help_sheet_lists_the_overlay_action_and_its_key() {
+    fn the_help_poster_follows_the_live_keymap_while_open() {
+        use crate::keys::action::Action;
+
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
-        let advanced = crate::config::AdvancedSettings::default();
-        let mut runtime = overlay_runtime(&app, &tree, advanced);
-        runtime
-            .state
-            .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
-        runtime.sync_menu();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime
+                .state
+                .transition(ShellEvent::OpenMenu { source: MenuOpenSource::Help, settings: ThemeSettings::default() });
+            runtime.sync_menu();
+        }
 
         let text = app.render().text();
-        assert!(text.contains("Debug overlay"), "the cheat sheet lists the action:\n{text}");
-        assert!(text.contains("ctrl+alt+d"), "the cheat sheet shows the live binding");
+        assert!(text.contains("Lost? Start here."), "the poster opens:\n{text}");
+        assert!(text.contains("Ctrl+C"), "the poster shows the live copy key:\n{text}");
+
+        app.proxy()
+            .send(super::RuntimeEvent::KeyChange(ConfigChange::Binding {
+                action: Action::Copy,
+                shortcuts: vec!["y".to_owned()],
+            }))
+            .expect("the binding sends");
+        app.advance(Duration::ZERO);
+        let text = app.render().text();
+        assert!(text.contains('Y'), "the open poster repaints the remapped row:\n{text}");
+        assert!(!text.contains("Ctrl+C"), "the old key leaves the poster:\n{text}");
+
+        app.proxy()
+            .send(super::RuntimeEvent::KeyChange(ConfigChange::Binding { action: Action::Copy, shortcuts: Vec::new() }))
+            .expect("the unbind sends");
+        app.advance(Duration::ZERO);
+        assert!(app.render().text().contains("—"), "an unbind shows the dash");
     }
 
     #[test]

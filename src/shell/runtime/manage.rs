@@ -136,6 +136,10 @@ impl ShellRuntime {
             self.handle_context_settings_key(cx, key);
             return;
         }
+        if matches!(view, MenuState::Help) {
+            self.menu.scroll_help(key);
+            return;
+        }
         let event = match view {
             MenuState::Root { selected } => match key {
                 super::MenuKey::Up => Some(ShellEvent::MoveRoot(MenuDirection::Previous)),
@@ -147,6 +151,8 @@ impl ShellRuntime {
                 | super::MenuKey::ShiftDown
                 | super::MenuKey::Home
                 | super::MenuKey::End
+                | super::MenuKey::PageUp
+                | super::MenuKey::PageDown
                 | super::MenuKey::Insert
                 | super::MenuKey::Delete
                 | super::MenuKey::Backspace
@@ -164,6 +170,7 @@ impl ShellRuntime {
                         Some(ShellEvent::BackspaceContextFilter)
                     }
                     (_, super::MenuKey::Backspace | super::MenuKey::Insert | super::MenuKey::Delete) => None,
+                    (_, super::MenuKey::PageUp | super::MenuKey::PageDown) => None,
                     (SettingsCursor::Category { .. }, super::MenuKey::Up) => {
                         Some(ShellEvent::MoveCategory(SettingDirection::Previous))
                     }
@@ -252,6 +259,7 @@ impl ShellRuntime {
             super::MenuKey::Down => events.push(ShellEvent::FocusContextMove(true)),
             super::MenuKey::Home => events.push(ShellEvent::FocusContextEnd(false)),
             super::MenuKey::End => events.push(ShellEvent::FocusContextEnd(true)),
+            super::MenuKey::PageUp | super::MenuKey::PageDown => {}
             super::MenuKey::Delete => {
                 if let Some(index) = page.focused_entry() {
                     events.push(ShellEvent::ToggleContextRow(index));

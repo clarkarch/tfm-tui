@@ -6,7 +6,7 @@
 //! inside rows never animate, and only `Closed` hides the layer.
 
 use super::layout::floating_panel_layout;
-use super::runtime::RuntimeEvent;
+use super::runtime::{MenuKey, RuntimeEvent};
 use super::state::{
     HeaderButtonState, MenuView as MenuState, OverlayPhase, RootMenuItem, SettingsColumn, SettingsCursor, SettingsFocus,
 };
@@ -16,6 +16,7 @@ use crate::config::settings::{SettingDirection, SettingsContext, SettingsModel, 
 use crate::icons::runtime::IconSlotSize;
 use crate::icons::view::IconView;
 use crate::keys::action::Action;
+use crate::keys::config::KeyConfig;
 use crate::theme::Color as ThemeColor;
 use opentui::prelude::{
     Align, App, AppProxy, BorderStyle, Color, Container, Edge, FlexDirection, Input, Justify, MousePointer, ScrollBox,
@@ -24,16 +25,15 @@ use opentui::prelude::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+mod help;
 mod keys;
 mod paint;
 mod rows;
 mod settings;
 
+use help::{HelpWidgets, build_help_content};
 pub(crate) use keys::{MenuInputAdapter, menu_key};
-use rows::{
-    HELP_ACTIONS, attach_panel_handler, attach_scrim_handler, build_about_content, build_close_button,
-    build_help_content, build_root_row, help_line,
-};
+use rows::{attach_panel_handler, attach_scrim_handler, build_about_content, build_close_button, build_root_row};
 use settings::{
     SearchField, SettingsChrome, build_settings_content, build_settings_search_control, build_settings_search_field,
     selected_settings_row,
@@ -141,14 +141,6 @@ struct CloseButtonWidgets {
 }
 
 #[derive(Debug)]
-struct HelpWidgets {
-    root: View,
-    title: Text,
-    structural: Text,
-    controls: Vec<Text>,
-}
-
-#[derive(Debug)]
 struct AboutWidgets {
     root: View,
     title: Text,
@@ -206,6 +198,7 @@ impl MenuView {
         app: &App,
         proxy: &AppProxy,
         theme: &OpenTheme,
+        keys: &KeyConfig,
         viewport: super::layout::ShellViewport,
         ui_style: UiStyle,
     ) -> Self {
@@ -237,7 +230,7 @@ impl MenuView {
         let search_input = build_settings_search_field(app, proxy);
         let (search_control, search_icon) = build_settings_search_control(app, proxy);
 
-        let help = build_help_content(app, theme);
+        let help = build_help_content(app, theme, keys);
         let about = build_about_content(app, theme);
 
         let panel_header = Text::new(app, "Menu").fg(theme.accent).bold().selectable(false);
@@ -337,6 +330,14 @@ impl MenuView {
         self.input.set_active(visible);
         self.scrim.visible(visible);
         self.panel.visible(visible);
+        if !visible {
+            self.help.reset_scroll();
+        }
+    }
+
+    /// Route one Help navigation key to the poster body.
+    pub(crate) fn scroll_help(&self, key: MenuKey) {
+        self.help.scroll_help(key);
     }
 
     /// Repaint the scrim fill without changing its mount or hit target.
@@ -439,6 +440,7 @@ impl MenuView {
         self.chrome_base = SETTINGS_BASE_CHROME;
         self.settings_wheel_stride.set(paint.context.wheel_step());
         self.category_wheel_stride.set(paint.context.wheel_step());
+        self.help.set_wheel_step(paint.context.wheel_step());
         self.set_close_button_state(paint.close_button);
         self.set_search_button_state(paint.search_button);
         match state {
@@ -537,11 +539,14 @@ impl MenuView {
                 }
             }
             MenuState::Help => {
+                let opened = self.panel_kind != MenuPanelKind::Help;
                 self.set_view(MenuPanelKind::Help, "Help");
                 self.set_search_open(SearchField::Closed);
+                let app = self.app.clone();
                 let table = paint.context.keys().binding_table();
-                for (control, action) in self.help.controls.iter().zip(HELP_ACTIONS) {
-                    control.set_text(help_line(action, table.get(action)));
+                self.help.sync_keys(&app, &table);
+                if opened {
+                    self.help.reset_scroll();
                 }
             }
             MenuState::About => {
@@ -563,11 +568,7 @@ impl MenuView {
         self.category_scroll.scrollbar_colors(theme.thumb, theme.track);
         self.settings_context.apply_theme(&theme);
         self.panel_header.fg(theme.accent);
-        self.help.title.fg(theme.accent);
-        self.help.structural.fg(theme.muted);
-        for control in &self.help.controls {
-            control.fg(theme.foreground);
-        }
+        self.help.apply_theme(&theme);
         self.scroll_hint.fg(theme.muted);
         self.about.title.fg(theme.accent);
         self.about.version.fg(theme.foreground);
@@ -651,6 +652,9 @@ impl MenuView {
             .height(layout.height)
             .position(Edge::Left, layout.left)
             .position(Edge::Top, layout.top);
+        if kind == MenuPanelKind::Help {
+            self.help.apply_layout(&self.app, layout.content_width, layout.content_height);
+        }
         self.settings_content_height = layout.content_height;
         // The page starts on the blank row under the panel header, where the
         // ordinary Settings rows begin, and carries its own three-row chrome.
@@ -793,7 +797,8 @@ mod tests {
         let proxy = app.proxy();
         let theme = Theme::dark();
         let viewport = ShellViewport { width: 120, height: 32 };
-        let menu = MenuView::new(&app, &proxy, &theme, viewport, UiStyle::Outline);
+        let keys = crate::keys::config::KeyConfig::default();
+        let menu = MenuView::new(&app, &proxy, &theme, &keys, viewport, UiStyle::Outline);
         menu.set_visible(true);
 
         let frame = app.render();

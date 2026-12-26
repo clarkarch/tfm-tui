@@ -10,4 +10,5 @@ pub mod action;
 pub mod capture;
 pub mod config;
 pub mod presets;
+pub mod pretty;
 pub(crate) mod runtime_bindings;

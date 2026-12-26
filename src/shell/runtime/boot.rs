@@ -101,7 +101,7 @@ impl ShellRuntime {
         let initial_focus = state.focus_target();
         view.set_focus(initial_focus, PaneSide::First);
 
-        let mut menu = MenuView::new(app, proxy, &open_theme, state.viewport(), ui.style());
+        let mut menu = MenuView::new(app, proxy, &open_theme, &keys, state.viewport(), ui.style());
         menu.apply_theme(open_theme);
         menu.set_visible(false);
         let mut context_view = super::super::context_menu_view::ContextMenuView::new(app, &open_theme);

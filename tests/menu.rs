@@ -540,12 +540,8 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.press("escape");
         app.press("f1");
         let help = app.render();
-        let (help_top, help_bottom) = match style {
-            UiStyle::Solid => (5, 18),
-            UiStyle::Outline => (4, 19),
-        };
-        for label in ["Shortcuts", "ctrl+q"] {
-            assert_text_inside(&help, label, 34, help_top, 85, help_bottom)?;
+        for label in ["Lost? Start here.", "MOVE", "EDIT", "VIEW", "GO"] {
+            assert_text_inside(&help, label, 12, 2, 107, 21)?;
         }
 
         app.press("escape");
@@ -1296,7 +1292,7 @@ fn hovering_a_root_item_selects_it() -> TestResult {
     app.press("enter");
 
     let text = app.render().text();
-    assert!(text.contains("Shortcuts"), "the hovered item should activate:\n{text}");
+    assert!(text.contains("Lost? Start here."), "the hovered item should activate:\n{text}");
     Ok(())
 }
 
@@ -1384,9 +1380,10 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     app.press("escape");
     app.press("f1");
     let help = app.render();
-    assert_eq!(text_foreground(&help, "Shortcuts")?, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(text_foreground(&help, "ctrl+q")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
-    assert_eq!(text_background(&help, "Shortcuts")?, OpenColor::rgb(0x01, 0x04, 0x09));
+    assert_eq!(text_foreground(&help, "MOVE")?, OpenColor::rgb(0x58, 0xa6, 0xff));
+    assert_eq!(text_foreground(&help, "Find it")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&help, "The only ones you need to get started.")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_background(&help, "MOVE")?, OpenColor::rgb(0x01, 0x04, 0x09));
 
     app.press("escape");
     app.press("escape");
@@ -1509,8 +1506,79 @@ fn f1_opens_help() -> TestResult {
     app.press("f1");
 
     let text = app.render().text();
-    assert!(text.contains("Shortcuts"), "Help should open:\n{text}");
-    assert!(text.contains("ctrl+q"), "Help should list current controls:\n{text}");
+    assert!(text.contains("Lost? Start here."), "Help should open:\n{text}");
+    assert!(text.contains("MOVE"), "Help should show the move card:\n{text}");
+    assert!(text.contains("Ctrl+C"), "Help should show the live copy key:\n{text}");
+    assert!(
+        text.contains("F1 opens or closes this · ↑/↓ or wheel to scroll"),
+        "the pinned footer should show:\n{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn help_initial_content_follows_the_loaded_yazi_preset() -> TestResult {
+    let tree = TempTree::new()?;
+    let config = TempConfig::new("help-yazi")?;
+    fs::write(&config.path, "[keys]\npreset = \"yazi\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config.path))?;
+    let app = TestApp::new(120, 24);
+    support::no_open();
+    let shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
+    settle_listing(&app, &shell);
+
+    app.press("f1");
+    let text = app.render().text();
+    assert!(text.contains("Lost? Start here."), "Help should open:\n{text}");
+    assert!(text.contains("MOVE"), "the poster renders its cards:\n{text}");
+    assert!(text.contains('Y'), "Yazi copy is y:\n{text}");
+    assert!(!text.contains("Ctrl+C"), "the default copy key should not show:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn help_scrolls_with_keys_and_wheel_while_footer_stays_pinned() -> TestResult {
+    let footer = "F1 opens or closes this · ↑/↓ or wheel to scroll";
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("help-scroll")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("f1");
+    let top = app.render();
+    let top_text = top.text();
+    assert!(top_text.contains("Lost? Start here."), "{top_text}");
+    let (_, footer_row) = find_text(&top, footer)?;
+    let (_, hero_row) = find_text(&top, "Lost? Start here.")?;
+
+    app.press("down");
+    let down = app.render();
+    let (_, moved_row) = find_text(&down, "Lost? Start here.")?;
+    assert!(moved_row < hero_row, "Down scrolls three rows:\n{}", down.text());
+
+    app.press("end");
+    let bottom = app.render().text();
+    assert!(bottom.contains("mouse doesnt work on tty?"), "End reaches the last tip:\n{bottom}");
+    assert!(bottom.contains(footer), "the footer stays pinned:\n{bottom}");
+
+    app.press("home");
+    assert!(app.render().text().contains("Lost? Start here."), "Home returns to the top");
+
+    app.press("pagedown");
+    assert!(!app.render().text().contains("Lost? Start here."), "PageDown scrolls one viewport");
+
+    app.press("home");
+    let before = app.render();
+    let (_, before_row) = find_text(&before, "Lost? Start here.")?;
+    app.scroll(60, 12, true);
+    let after = app.render();
+    let (_, after_row) = find_text(&after, "Lost? Start here.")?;
+    assert!(after_row < before_row, "the wheel scrolls the poster body");
+    let (_, after_footer_row) = find_text(&after, footer)?;
+    assert_eq!(after_footer_row, footer_row, "the footer never scrolls away");
     Ok(())
 }
 

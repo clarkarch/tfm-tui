@@ -312,11 +312,10 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::KeymapPreset(_) => {
+            ConfigChange::KeymapPreset(_) | ConfigChange::Binding { .. } => {
                 self.reload_bindings(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::Binding { .. } => self.reload_bindings(cx.app()),
             ConfigChange::RecursiveSearch(_) => {
                 // The scope uses the live flag directly; close an open box so
                 // its displayed scope can never contradict the setting.

@@ -25,6 +25,10 @@ pub(crate) fn menu_key(key: &KeyEvent) -> Option<MenuKey> {
         Some(MenuKey::Home)
     } else if key.matches("end") {
         Some(MenuKey::End)
+    } else if key.matches("pageup") {
+        Some(MenuKey::PageUp)
+    } else if key.matches("pagedown") {
+        Some(MenuKey::PageDown)
     } else if key.matches("insert") {
         Some(MenuKey::Insert)
     } else if key.matches("backspace") {

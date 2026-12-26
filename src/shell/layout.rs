@@ -354,7 +354,7 @@ pub(crate) enum FloatingPanelKind {
     Root,
     /// The two-pane Settings panel.
     Settings,
-    /// The compact Help panel.
+    /// The wide scrollable Help poster.
     Help,
     /// The compact About panel.
     About,
@@ -367,6 +367,27 @@ pub(crate) enum FloatingLayoutProfile {
     Portrait,
     /// A fixed preferred height with a viewport-derived width.
     Landscape,
+    /// A wide poster with a viewport-adaptive width and bounded height.
+    Poster,
+}
+
+/// The Help poster's preferred width.
+const HELP_PREFERRED_WIDTH: u16 = 96;
+/// The Help poster's narrowest preferred width before the viewport clamp.
+const HELP_MIN_WIDTH: u16 = 48;
+/// The Help poster's combined side margin when the viewport has room.
+const HELP_SIDE_MARGIN: u16 = 4;
+/// The Help poster's outer top and bottom margin when the viewport has room.
+const HELP_OUTER_MARGIN_ROWS: u16 = 2;
+/// The Help poster body's floor in rows.
+const HELP_BODY_FLOOR_ROWS: u16 = 8;
+/// The Help poster's fixed rows: header, blank row, and pinned footer.
+const HELP_FIXED_ROWS: u16 = 3;
+
+/// The Help poster body height inside the panel content area.
+#[must_use]
+pub(crate) fn help_body_height(content_height: u16) -> u16 {
+    content_height.saturating_sub(HELP_FIXED_ROWS)
 }
 
 /// The complete geometry for one floating panel.
@@ -391,6 +412,7 @@ pub(crate) struct FloatingPanelLayout {
 enum FloatingPanelSpec {
     Portrait { preferred_width: u16, content_height: u16 },
     Landscape { preferred_height: u16, min_width: u16, max_width: u16 },
+    Poster { preferred_width: u16, min_width: u16, side_margin: u16, outer_margin_rows: u16, body_floor_rows: u16 },
 }
 
 impl FloatingPanelSpec {
@@ -398,7 +420,13 @@ impl FloatingPanelSpec {
         match kind {
             FloatingPanelKind::Root => Self::Portrait { preferred_width: 36, content_height: 7 },
             FloatingPanelKind::Settings => Self::Landscape { preferred_height: 22, min_width: 64, max_width: 80 },
-            FloatingPanelKind::Help => Self::Portrait { preferred_width: 52, content_height: 13 },
+            FloatingPanelKind::Help => Self::Poster {
+                preferred_width: HELP_PREFERRED_WIDTH,
+                min_width: HELP_MIN_WIDTH,
+                side_margin: HELP_SIDE_MARGIN,
+                outer_margin_rows: HELP_OUTER_MARGIN_ROWS,
+                body_floor_rows: HELP_BODY_FLOOR_ROWS,
+            },
             FloatingPanelKind::About => Self::Portrait { preferred_width: 40, content_height: 9 },
         }
     }
@@ -425,6 +453,14 @@ pub(crate) fn floating_panel_layout(
             let desired_width = viewport.width.saturating_sub(4);
             let width = desired_width.clamp(min_width, max_width).min(viewport.width);
             (FloatingLayoutProfile::Landscape, width, preferred_height.min(viewport.height))
+        }
+        FloatingPanelSpec::Poster { preferred_width, min_width, side_margin, outer_margin_rows, body_floor_rows } => {
+            let desired_width = viewport.width.saturating_sub(side_margin).max(min_width);
+            let width = preferred_width.min(desired_width).min(viewport.width);
+            let floor_height = body_floor_rows.saturating_add(HELP_FIXED_ROWS).saturating_add(vertical_chrome);
+            let desired_height = viewport.height.saturating_sub(outer_margin_rows.saturating_mul(2));
+            let height = desired_height.max(floor_height).min(viewport.height);
+            (FloatingLayoutProfile::Poster, width, height)
         }
     };
     FloatingPanelLayout {
@@ -697,23 +733,67 @@ mod tests {
     }
 
     #[test]
-    fn help_and_about_keep_their_portrait_widths() {
+    fn about_keeps_its_portrait_width() {
         let viewport = ShellViewport { width: 100, height: 30 };
-        let help = floating_panel_layout(viewport, FloatingPanelKind::Help, UiStyle::Solid);
         let about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Solid);
-        let outlined_help = floating_panel_layout(viewport, FloatingPanelKind::Help, UiStyle::Outline);
         let outlined_about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Outline);
 
-        assert_eq!(help.profile, FloatingLayoutProfile::Portrait);
-        assert_eq!(help.width, 52);
-        assert_eq!(help.height, 15);
-        assert_eq!(outlined_help.width, 52);
-        assert_eq!(outlined_help.height, 17);
         assert_eq!(about.profile, FloatingLayoutProfile::Portrait);
         assert_eq!(about.width, 40);
         assert_eq!(about.height, 11);
         assert_eq!(outlined_about.width, 40);
         assert_eq!(outlined_about.height, 13);
+    }
+
+    #[test]
+    fn help_uses_the_wide_poster_width_and_bounded_height() {
+        let tall =
+            floating_panel_layout(ShellViewport { width: 200, height: 100 }, FloatingPanelKind::Help, UiStyle::Solid);
+        assert_eq!(tall.profile, FloatingLayoutProfile::Poster);
+        assert_eq!(tall.width, 96, "the poster prefers 96 columns");
+        assert_eq!(tall.height, 96, "the poster keeps a two-row outer margin");
+        assert_eq!(tall.content_width, 96);
+        assert_eq!(tall.content_height, 94);
+        assert_eq!(super::help_body_height(tall.content_height), 91);
+
+        let standard =
+            floating_panel_layout(ShellViewport { width: 120, height: 24 }, FloatingPanelKind::Help, UiStyle::Solid);
+        assert_eq!(standard.width, 96);
+        assert_eq!(standard.height, 20);
+        assert_eq!(standard.content_width, 96);
+        assert_eq!(standard.content_height, 18);
+        assert_eq!(super::help_body_height(standard.content_height), 15);
+
+        let outlined =
+            floating_panel_layout(ShellViewport { width: 120, height: 24 }, FloatingPanelKind::Help, UiStyle::Outline);
+        assert_eq!(outlined.width, 96);
+        assert_eq!(outlined.height, 20);
+        assert_eq!(outlined.content_width, 94);
+        assert_eq!(outlined.content_height, 16);
+        assert_eq!(super::help_body_height(outlined.content_height), 13);
+
+        let floor =
+            floating_panel_layout(ShellViewport { width: 52, height: 24 }, FloatingPanelKind::Help, UiStyle::Solid);
+        assert_eq!(floor.width, 48, "the poster floors at 48 columns");
+        assert_eq!(
+            floating_panel_layout(ShellViewport { width: 60, height: 24 }, FloatingPanelKind::Help, UiStyle::Solid)
+                .width,
+            56,
+            "a mid-size viewport keeps a four-cell side margin"
+        );
+
+        let clamped =
+            floating_panel_layout(ShellViewport { width: 40, height: 10 }, FloatingPanelKind::Help, UiStyle::Outline);
+        assert_eq!(clamped.width, 40, "the poster clamps to the viewport width");
+        assert_eq!(clamped.height, 10, "the poster clamps to the viewport height");
+        assert!(clamped.left + clamped.width <= 40);
+        assert!(clamped.top + clamped.height <= 10);
+
+        let short =
+            floating_panel_layout(ShellViewport { width: 120, height: 16 }, FloatingPanelKind::Help, UiStyle::Solid);
+        assert_eq!(short.height, 13, "the body floor raises the poster when space allows");
+        assert_eq!(super::help_body_height(short.content_height), 8);
+        assert_eq!(short.top, 1);
     }
 
     #[test]
