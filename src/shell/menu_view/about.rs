@@ -230,8 +230,8 @@ fn build_main_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, field: MainFie
             value_budget: 24,
             width: RowWidth::Fill,
             marker: Some((field.marker(), MARKER_WIDTH)),
-            label_fg: theme.muted,
-            value_fg: if selectable { theme.accent } else { theme.foreground },
+            label_fg: theme.foreground,
+            value_fg: theme.muted,
             marker_fg: theme.accent,
             background: theme.surface,
             pointer: if selectable { MousePointer::POINTER } else { MousePointer::DEFAULT },
@@ -263,8 +263,8 @@ fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: Cred
             value_budget: 18,
             width: RowWidth::Fill,
             marker: Some((credit.marker(), MARKER_WIDTH)),
-            label_fg: theme.muted,
-            value_fg: theme.accent,
+            label_fg: theme.foreground,
+            value_fg: theme.muted,
             marker_fg: theme.accent,
             background: theme.surface,
             pointer: MousePointer::POINTER,
@@ -303,6 +303,7 @@ pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme
     let subtitle = Text::new(app, "terminal file manager").fg(theme.muted).selectable(false);
     let subtitle_row =
         View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center).child(&subtitle);
+    let hero_gap = View::new(app).height(1).width(Length::Percent(100.0));
     let gap = View::new(app).height(1).width(Length::Percent(100.0));
     let main_rows = MainField::ALL.iter().map(|field| build_main_row(app, proxy, theme, *field)).collect::<Vec<_>>();
     let main_rows_root = View::new(app).column().width(Length::Percent(100.0));
@@ -314,6 +315,7 @@ pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme
         .width(Length::Percent(100.0))
         .bg(theme.surface)
         .child(&logo_row)
+        .child(&hero_gap)
         .child(&wordmark_row)
         .child(&subtitle_row)
         .child(&gap)
@@ -364,8 +366,8 @@ pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme
         headings,
         credits_scroll,
         wheel_stride,
-        content_width: 40,
-        content_height: 13,
+        content_width: 46,
+        content_height: 14,
         page: AboutPage::Main,
         theme: *theme,
         last_view: AboutView::Main { selected: AboutRow::Credits },
@@ -550,7 +552,7 @@ fn paint_labeled(
 ) {
     row.update(label, label_width, value, value_budget, Some(marker));
     match selected {
-        None => row.paint(palette.muted, palette.value, palette.muted, palette.surface, MousePointer::DEFAULT),
+        None => row.paint(palette.value, palette.muted, palette.muted, palette.surface, MousePointer::DEFAULT),
         Some(true) => row.paint(
             palette.selected_fg,
             palette.selected_fg,
@@ -558,7 +560,7 @@ fn paint_labeled(
             palette.selected_bg,
             MousePointer::POINTER,
         ),
-        Some(false) => row.paint(palette.muted, palette.accent, palette.accent, palette.surface, MousePointer::POINTER),
+        Some(false) => row.paint(palette.value, palette.muted, palette.accent, palette.surface, MousePointer::POINTER),
     }
 }
 
@@ -582,7 +584,7 @@ mod tests {
         let proxy = app.proxy();
         let mut widgets = build_about_content(app, &proxy, &theme);
         widgets.apply_theme(&theme);
-        widgets.apply_layout(40, 15);
+        widgets.apply_layout(46, 16);
         widgets.root.visible(true);
         app.root().add(&widgets.root);
         (widgets, resolved)
@@ -590,7 +592,7 @@ mod tests {
 
     #[test]
     fn the_main_page_has_the_verified_rows_and_no_rewrite_or_hint_line() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
@@ -617,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_credits_page_lists_projects_and_crates_with_headings_and_back_fixed() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Credits { selected: CreditRow::Back }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
@@ -639,7 +641,7 @@ mod tests {
 
     #[test]
     fn the_credits_selection_scrolls_into_view_and_labels_fit_twenty_cells() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Credits { selected: CreditRow::Back }, &UpdateStatus::Idle, &resolved);
         let _ = app.render();
@@ -663,7 +665,7 @@ mod tests {
 
     #[test]
     fn selected_and_resting_rows_use_the_option_palette() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let frame = app.render();
@@ -684,13 +686,24 @@ mod tests {
             .cell(u32::try_from(column).expect("column"), u32::try_from(website_line).expect("row"))
             .expect("cell");
         assert_eq!(cell.bg, surface, "a resting row sits on the panel surface");
+        assert_eq!(cell.fg, crate::shell::theme_adapter::to_open_color(resolved.text_base), "a resting label is lit");
+        let value_column = source[..source.find("clarkarch.github.io").expect("website value")].chars().count();
+        let value_cell = frame
+            .cell(u32::try_from(value_column).expect("column"), u32::try_from(website_line).expect("row"))
+            .expect("cell");
+        assert_eq!(
+            value_cell.fg,
+            crate::shell::theme_adapter::to_open_color(resolved.text_muted),
+            "the description is muted"
+        );
     }
 
     #[test]
     fn long_values_truncate_before_the_marker_and_logo_mounts_with_empty_fallback() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
+        widgets.apply_layout(36, 16);
         let text = app.render().text();
         let website = text.lines().find(|line| line.contains("Website")).expect("website row");
         assert!(website.contains('…'), "the long URL truncates with the ellipsis:\n{website}");
@@ -716,7 +729,7 @@ mod tests {
 
     #[test]
     fn a_theme_repaint_recolors_the_about_rows_and_surface() {
-        let app = TestApp::new(40, 13);
+        let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let before = app.render();
@@ -742,6 +755,6 @@ mod tests {
         let cell =
             after.cell(u32::try_from(column).expect("column"), u32::try_from(github_line).expect("row")).expect("cell");
         assert_ne!(cell.fg, before_color, "the row follows the new theme");
-        assert_eq!(cell.fg, crate::shell::theme_adapter::to_open_color(next_resolved.accent));
+        assert_eq!(cell.fg, crate::shell::theme_adapter::to_open_color(next_resolved.text_muted));
     }
 }

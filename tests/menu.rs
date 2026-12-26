@@ -555,7 +555,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
             UiStyle::Outline => (2, 21),
         };
         for label in ["Version", "2.0.0", "License", "MIT", "Credits", "Website", "GitHub", "Update"] {
-            assert_text_inside(&about, label, 40, about_top, 79, about_bottom)?;
+            assert_text_inside(&about, label, 37, about_top, 82, about_bottom)?;
         }
     }
     Ok(())
@@ -1443,10 +1443,10 @@ fn a_live_theme_change_recolors_every_floating_text_layer() -> TestResult {
     app.click(about_column, about_row);
     let about = app.render();
     assert_eq!(text_foreground(&about, "About")?, OpenColor::rgb(0x58, 0xa6, 0xff));
-    assert_eq!(text_foreground(&about, "Version")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&about, "2.0.0")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&about, "Version")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
+    assert_eq!(text_foreground(&about, "2.0.0")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
     assert_eq!(last_text_foreground(&about, "terminal file manager")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
-    assert_eq!(text_foreground(&about, "Website")?, OpenColor::rgb(0x8b, 0x94, 0x9e));
+    assert_eq!(text_foreground(&about, "Website")?, OpenColor::rgb(0xc9, 0xd1, 0xd9));
     Ok(())
 }
 

@@ -38,8 +38,8 @@ pub(crate) struct PropertiesBody {
 
 /// The rows the body will paint, for the panel height.
 pub(crate) fn body_height(properties: &Properties) -> u16 {
-    // The hero, name, size, and the blank under them are always mounted.
-    let mut rows: u16 = HERO.height() + 3;
+    // The hero, blank separator, name, size, and the blank under them are always mounted.
+    let mut rows: u16 = HERO.height() + 4;
     if matches!(properties.phase(), PropsPhase::Gone(_)) {
         return rows.saturating_add(2);
     }
@@ -80,6 +80,7 @@ impl PropertiesBody {
         let rows = View::new(app).column().width(Length::Percent(100.0)).grow(1.0);
         let perm_panel = super::super::nested_menu::panel(app).z_index(20).visible(false);
         root.add(&hero_row);
+        root.add(&Self::blank(app));
         root.add(&name);
         root.add(&size);
         root.add(&Self::blank(app));
@@ -259,7 +260,7 @@ impl PropertiesBody {
         self.field(app, "modified", &facts.modified.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         self.field(app, "accessed", &facts.accessed.map_or_else(|| "—".to_owned(), props::format_time), base, muted);
         if let Some(mode) = properties.mode() {
-            let mut class_y = HERO.height() + 3 + 4;
+            let mut class_y = HERO.height() + 4 + 4;
             for class in [
                 super::super::properties::PermClass::You,
                 super::super::properties::PermClass::Group,
