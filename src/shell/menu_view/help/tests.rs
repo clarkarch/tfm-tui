@@ -67,8 +67,8 @@ fn mouse_tips_and_footer_copy_are_present_and_fit_the_poster() {
         assert_ne!(tip.fix, "");
         assert!(!tip.problem.contains('—') && !tip.fix.contains('—'));
     }
-    let inner_width = 96usize - usize::from(POSTER_PADDING_X) * 2;
-    assert_eq!(inner_width, 92);
+    let inner_width = 120usize - usize::from(POSTER_PADDING_X) * 2;
+    assert_eq!(inner_width, 116);
     let width = TIPS.iter().map(|tip| tip.problem.chars().count()).max().unwrap_or(0);
     for tip in &TIPS {
         let padded = format!("{:<width$}  {}", tip.problem, tip.fix);
@@ -136,9 +136,9 @@ fn a_live_keymap_change_repaints_the_open_help_row() {
 
 #[test]
 fn the_poster_renders_hero_cards_mouse_tips_and_pinned_footer() {
-    let app = TestApp::new(100, 24);
+    let app = TestApp::new(120, 24);
     let config = KeyConfig::default();
-    let help = mount(&app, &config, 100, 24);
+    let help = mount(&app, &config, 120, 24);
     let top = app.render();
     let top_text = top.text();
     assert!(top_text.contains("Lost? Start here."), "{top_text}");
@@ -185,17 +185,17 @@ fn a_short_terminal_keeps_the_footer_pinned_and_reachable() {
 
 #[test]
 fn the_card_grid_uses_the_three_breakpoints() {
-    assert_eq!(HelpCardsLayout::for_content_width(92), HelpCardsLayout::Four);
-    assert_eq!(HelpCardsLayout::for_content_width(88), HelpCardsLayout::Four);
-    assert_eq!(HelpCardsLayout::for_content_width(87), HelpCardsLayout::Two);
+    assert_eq!(HelpCardsLayout::for_content_width(104), HelpCardsLayout::Four);
+    assert_eq!(HelpCardsLayout::for_content_width(120), HelpCardsLayout::Four);
+    assert_eq!(HelpCardsLayout::for_content_width(103), HelpCardsLayout::Two);
     assert_eq!(HelpCardsLayout::for_content_width(56), HelpCardsLayout::Two);
     assert_eq!(HelpCardsLayout::for_content_width(55), HelpCardsLayout::Stacked);
     assert_eq!(HelpCardsLayout::for_content_width(44), HelpCardsLayout::Stacked);
 
     let keys = KeyConfig::default();
     let row = |frame: &opentui::testing::Capture, title: &str| find(frame, title).1;
-    let app = TestApp::new(100, 60);
-    let help = mount(&app, &keys, 100, 60);
+    let app = TestApp::new(120, 60);
+    let help = mount(&app, &keys, 120, 60);
     let frame = app.render();
     assert_eq!(row(&frame, "MOVE"), row(&frame, "EDIT"), "wide cards share one row");
     assert_eq!(row(&frame, "MOVE"), row(&frame, "VIEW"));

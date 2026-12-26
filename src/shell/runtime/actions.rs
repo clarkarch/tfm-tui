@@ -206,10 +206,18 @@ impl ShellRuntime {
             Action::Quit => super::effects::quit::quit(self, cx),
             Action::Restart => super::effects::restart::request(self, cx),
             Action::Menu | Action::Help => {
-                let source =
-                    if action == Action::Help { super::MenuOpenSource::Help } else { super::MenuOpenSource::Escape };
-                let settings = self.theme.request().settings();
-                self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
+                if action == Action::Help && matches!(self.state.menu_view(), Some(crate::shell::state::MenuView::Help))
+                {
+                    self.apply_state_event(cx, ShellEvent::CloseMenu);
+                } else {
+                    let source = if action == Action::Help {
+                        super::MenuOpenSource::Help
+                    } else {
+                        super::MenuOpenSource::Escape
+                    };
+                    let settings = self.theme.request().settings();
+                    self.apply_state_event(cx, ShellEvent::OpenMenu { source, settings });
+                }
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
             Action::RunInTerminal => self.run_in_terminal(cx),

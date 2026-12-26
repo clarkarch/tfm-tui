@@ -42,7 +42,7 @@ const KEY_VERB_GAP: u16 = 2;
 const CARD_GAP: u16 = 3;
 const STACK_GAP: u16 = 1;
 const SECTION_GAP_ROWS: u16 = 1;
-const FOUR_COLUMN_MIN: u16 = 88;
+const FOUR_COLUMN_MIN: u16 = 104;
 const TWO_COLUMN_MIN: u16 = 56;
 const SCROLL_ROWS: f64 = 3.0;
 const UNBOUND: &str = "—";
@@ -180,6 +180,7 @@ struct HelpCardWidgets {
     rows: Vec<HelpRowWidgets>,
     keys: Vec<String>,
     key_width: u16,
+    content_width: u16,
 }
 
 /// The mounted Help poster widgets.
@@ -312,6 +313,8 @@ fn build_cards(app: &App, theme: &OpenTheme, table: &BindingTable) -> CardsWidge
     for definition in &CARDS {
         let keys: Vec<String> = definition.entries.iter().map(|entry| display_key(entry.key, table)).collect();
         let key_width = max_text_width(app, keys.iter().map(String::as_str));
+        let verb_width = max_text_width(app, definition.entries.iter().map(|entry| entry.verb));
+        let content_width = key_width.saturating_add(KEY_VERB_GAP).saturating_add(verb_width);
         let (heading, divider) = build_heading(app, theme, definition.title);
         let card_root =
             View::new(app).column().min_width(0.0).overflow(Overflow::Hidden).child(&heading).child(&divider);
@@ -323,7 +326,7 @@ fn build_cards(app: &App, theme: &OpenTheme, table: &BindingTable) -> CardsWidge
         }
         headings.push(heading);
         dividers.push(divider);
-        cards.push(HelpCardWidgets { root: card_root, rows, keys, key_width });
+        cards.push(HelpCardWidgets { root: card_root, rows, keys, key_width, content_width });
     }
     CardsWidgets { root, cards, headings, dividers }
 }
@@ -334,7 +337,9 @@ fn build_mouse(app: &App, theme: &OpenTheme) -> SectionWidgets {
     let mut rows = Vec::new();
     for column in MOUSE_COLUMNS {
         let key_width = max_text_width(app, column.iter().map(|entry| entry.key));
-        let column_root = View::new(app).column().grow(1.0).min_width(0.0);
+        let verb_width = max_text_width(app, column.iter().map(|entry| entry.verb));
+        let content_width = key_width.saturating_add(KEY_VERB_GAP).saturating_add(verb_width);
+        let column_root = View::new(app).column().grow(1.0).basis(content_width).min_width(content_width).shrink(0.0);
         for entry in column {
             let row = build_key_verb_row(app, theme, entry.key, entry.verb, key_width);
             column_root.add(&row.root);
@@ -474,13 +479,17 @@ impl HelpWidgets {
 
     /// Update every card's displayed keys from the live binding table.
     pub(super) fn sync_keys(&mut self, app: &App, table: &BindingTable) {
+        let mut resized = false;
         for (card, definition) in self.cards.iter_mut().zip(CARDS.iter()) {
             let keys: Vec<String> = definition.entries.iter().map(|entry| display_key(entry.key, table)).collect();
             if keys == card.keys {
                 continue;
             }
             let width = max_text_width(app, keys.iter().map(String::as_str));
+            let verb_width = max_text_width(app, definition.entries.iter().map(|entry| entry.verb));
+            let content_width = width.saturating_add(KEY_VERB_GAP).saturating_add(verb_width);
             let width_changed = width != card.key_width;
+            let content_changed = content_width != card.content_width;
             for (row, (key, previous)) in card.rows.iter_mut().zip(keys.iter().zip(&card.keys)) {
                 if key != previous {
                     row.key.set_text(key.clone());
@@ -491,6 +500,11 @@ impl HelpWidgets {
             }
             card.keys = keys;
             card.key_width = width;
+            card.content_width = content_width;
+            resized |= content_changed;
+        }
+        if resized && self.cards_layout != HelpCardsLayout::Stacked {
+            self.arrange_cards(app, self.cards_layout);
         }
     }
 
@@ -545,7 +559,7 @@ impl HelpWidgets {
             HelpCardsLayout::Four => {
                 self.cards_root.row().gap(CARD_GAP);
                 for card in &self.cards {
-                    card.root.grow(1.0);
+                    card.root.grow(1.0).basis(card.content_width).min_width(card.content_width).shrink(0.0);
                     self.cards_root.add(&card.root);
                 }
             }
@@ -554,7 +568,7 @@ impl HelpWidgets {
                 for pair in self.cards.chunks(2) {
                     let row = View::new(app).row().width(Length::Percent(100.0)).gap(CARD_GAP);
                     for card in pair {
-                        card.root.grow(1.0);
+                        card.root.grow(1.0).basis(card.content_width).min_width(card.content_width).shrink(0.0);
                         row.add(&card.root);
                     }
                     self.cards_root.add(&row);
@@ -563,7 +577,7 @@ impl HelpWidgets {
             HelpCardsLayout::Stacked => {
                 self.cards_root.column().gap(STACK_GAP);
                 for card in &self.cards {
-                    card.root.grow(0.0);
+                    card.root.grow(0.0).width(Length::Percent(100.0)).min_width(0.0);
                     self.cards_root.add(&card.root);
                 }
             }

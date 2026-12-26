@@ -372,7 +372,7 @@ pub(crate) enum FloatingLayoutProfile {
 }
 
 /// The Help poster's preferred width.
-const HELP_PREFERRED_WIDTH: u16 = 96;
+const HELP_PREFERRED_WIDTH: u16 = 120;
 /// The Help poster's narrowest preferred width before the viewport clamp.
 const HELP_MIN_WIDTH: u16 = 48;
 /// The Help poster's combined side margin when the viewport has room.
@@ -750,25 +750,25 @@ mod tests {
         let tall =
             floating_panel_layout(ShellViewport { width: 200, height: 100 }, FloatingPanelKind::Help, UiStyle::Solid);
         assert_eq!(tall.profile, FloatingLayoutProfile::Poster);
-        assert_eq!(tall.width, 96, "the poster prefers 96 columns");
+        assert_eq!(tall.width, 120, "the poster prefers 120 columns");
         assert_eq!(tall.height, 96, "the poster keeps a two-row outer margin");
-        assert_eq!(tall.content_width, 96);
+        assert_eq!(tall.content_width, 120);
         assert_eq!(tall.content_height, 94);
         assert_eq!(super::help_body_height(tall.content_height), 91);
 
         let standard =
             floating_panel_layout(ShellViewport { width: 120, height: 24 }, FloatingPanelKind::Help, UiStyle::Solid);
-        assert_eq!(standard.width, 96);
+        assert_eq!(standard.width, 116, "the poster keeps its four-cell side margin");
         assert_eq!(standard.height, 20);
-        assert_eq!(standard.content_width, 96);
+        assert_eq!(standard.content_width, 116);
         assert_eq!(standard.content_height, 18);
         assert_eq!(super::help_body_height(standard.content_height), 15);
 
         let outlined =
             floating_panel_layout(ShellViewport { width: 120, height: 24 }, FloatingPanelKind::Help, UiStyle::Outline);
-        assert_eq!(outlined.width, 96);
+        assert_eq!(outlined.width, 116);
         assert_eq!(outlined.height, 20);
-        assert_eq!(outlined.content_width, 94);
+        assert_eq!(outlined.content_width, 114);
         assert_eq!(outlined.content_height, 16);
         assert_eq!(super::help_body_height(outlined.content_height), 13);
 

@@ -380,7 +380,11 @@ impl ShellState {
             MenuOpenSource::Escape => MenuView::Root { selected: None },
             MenuOpenSource::Help => MenuView::Help,
         };
-        if matches!(self.mode, ShellMode::Menu { .. }) {
+        if let ShellMode::Menu { view, .. } = &mut self.mode {
+            if source == MenuOpenSource::Help && *view != MenuView::Help {
+                *view = MenuView::Help;
+                return vec![ShellEffect::MenuChanged];
+            }
             return Vec::new();
         }
         let return_to = self.capture_suspend_return();

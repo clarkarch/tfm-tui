@@ -541,7 +541,7 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.press("f1");
         let help = app.render();
         for label in ["Lost? Start here.", "MOVE", "EDIT", "VIEW", "GO"] {
-            assert_text_inside(&help, label, 12, 2, 107, 21)?;
+            assert_text_inside(&help, label, 2, 2, 117, 21)?;
         }
 
         app.press("escape");
@@ -1513,6 +1513,84 @@ fn f1_opens_help() -> TestResult {
         text.contains("F1 opens or closes this · ↑/↓ or wheel to scroll"),
         "the pinned footer should show:\n{text}"
     );
+    Ok(())
+}
+
+#[test]
+fn f1_toggles_help_closed_from_the_keyboard() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("help-toggle")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("f1");
+    assert!(app.render().text().contains("Lost? Start here."), "F1 opens Help");
+    app.press("f1");
+    app.advance(Duration::from_millis(60));
+    let text = app.render().text();
+    assert!(!text.contains("Lost? Start here."), "F1 closes Help:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace returns:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn f1_switches_the_root_menu_to_help_and_closes_it() -> TestResult {
+    let app = TestApp::new(120, 24);
+    let config = TempConfig::new("help-root-switch")?;
+    let _shell = build(&app, &config)?;
+
+    app.press("escape");
+    app.press("f1");
+    let help = app.render().text();
+    assert!(help.contains("Lost? Start here."), "F1 switches the root menu to Help:\n{help}");
+    assert!(!help.contains("Quit"), "the root rows leave:\n{help}");
+
+    app.press("f1");
+    app.advance(Duration::from_millis(60));
+    let text = app.render().text();
+    assert!(!text.contains("Lost? Start here."), "F1 closes Help:\n{text}");
+    assert!(text.contains("0 selected"), "the workspace returns:\n{text}");
+    Ok(())
+}
+
+#[test]
+fn help_poster_shows_full_card_and_mouse_and_tip_text() -> TestResult {
+    for width in [100, 120] {
+        let app = TestApp::new(width, 40);
+        let config = TempConfig::new("help-full-text")?;
+        let _shell = build(&app, &config)?;
+
+        app.press("f1");
+        let top = app.render().text();
+        for label in [
+            "Walk around",
+            "Up a folder",
+            "Duplicate",
+            "Hidden files",
+            "Grid or list",
+            "Command palette",
+            "Other pane",
+            "Terminal here",
+        ] {
+            assert!(top.contains(label), "at {width} columns, {label:?} should not truncate:\n{top}");
+        }
+
+        app.press("end");
+        let bottom = app.render().text();
+        for label in [
+            "Right-click",
+            "More actions",
+            "Drag select",
+            "Select multiple",
+            "Ctrl+Drag",
+            "Drop onto folder",
+            "Wheel-click",
+            "shift+clicks highlights tui not files?",
+            "do alt+click or edit your terminal config",
+            "mouse doesnt work on tty?",
+        ] {
+            assert!(bottom.contains(label), "at {width} columns, {label:?} should not truncate:\n{bottom}");
+        }
+    }
     Ok(())
 }
 
