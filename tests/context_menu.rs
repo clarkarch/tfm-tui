@@ -843,7 +843,7 @@ fn the_header_shortcuts_and_customize_row_paint_when_enabled() -> TestResult {
     let text = app.render().text();
     assert!(text.contains("tfm-context-"), "the target header shows the directory:\n{text}");
     assert!(text.contains("Customize This Menu…"), "the customize row shows:\n{text}");
-    assert!(text.contains("ctrl+meta+n"), "shortcut hints show:\n{text}");
+    assert!(text.contains("ctrl+n"), "shortcut hints show:\n{text}");
     Ok(())
 }
 
@@ -870,7 +870,7 @@ fn a_right_click_during_a_search_opens_the_menu() -> TestResult {
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
-    app.press("/");
+    app.press("ctrl+f");
     assert!(wait(&app, "Search"), "the search box opens");
     app.press("a");
     app.advance(Duration::from_millis(60));
@@ -885,7 +885,7 @@ fn a_right_click_during_inline_create_cancels_the_create() -> TestResult {
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(wait(&app, "Untitled.txt"), "the create placeholder opens");
     app.advance(Duration::from_millis(40));
     app.press("x");

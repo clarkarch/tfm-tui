@@ -100,7 +100,7 @@ fn cell_of(app: &TestApp, needle: &str) -> (u16, u16) {
 }
 
 #[test]
-fn f10_opens_the_picker_on_a_focused_file() -> TestResult {
+fn open_with_opens_the_picker_on_a_focused_file() -> TestResult {
     let tree = Tree::new("open")?;
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
@@ -108,7 +108,7 @@ fn f10_opens_the_picker_on_a_focused_file() -> TestResult {
     let (column, row) = cell_of(&app, "alpha.txt");
     app.click(column + 1, row);
     app.render();
-    app.press("f10");
+    app.press("ctrl+shift+o");
     assert!(wait(&app, "Open With"), "the picker opens:\n{}", app.render().text());
     app.press("escape");
     app.advance(Duration::from_millis(60));
@@ -117,12 +117,12 @@ fn f10_opens_the_picker_on_a_focused_file() -> TestResult {
 }
 
 #[test]
-fn f10_without_a_target_toasts() -> TestResult {
+fn open_with_without_a_target_toasts() -> TestResult {
     let tree = Tree::new("none")?;
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
-    app.press("f10");
+    app.press("ctrl+shift+o");
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
         app.render().text().contains("Select one file first.")
@@ -148,7 +148,7 @@ fn the_picker_scrim_matches_the_menu_scrim() -> TestResult {
     let (column, row) = cell_of(&app, "alpha.txt");
     app.click(column + 1, row);
     app.render();
-    app.press("f10");
+    app.press("ctrl+shift+o");
     assert!(wait(&app, "Open With"), "the picker opens:\n{}", app.render().text());
     let picker = app.render();
     let picker_scrim = picker.cell(0, 0).ok_or_else(|| io::Error::other("the picker scrim cell"))?.bg;

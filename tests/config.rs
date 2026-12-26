@@ -752,13 +752,13 @@ fn the_overlay_key_toggles_from_the_file_area_and_the_menu() -> Result<(), Box<d
     let _shell = build_loaded(&app, &file, &tree)?;
 
     assert_eq!(app.debug_overlay(), None);
-    app.press("f9");
+    app.press("ctrl+alt+d");
     assert_eq!(app.debug_overlay(), Some(opentui::native::Corner::TopRight));
     assert!(app.render().text().contains("Debug Information"), "the key shows the panel");
 
     // App-level, so it also fires while the floating menu owns input.
     app.press("escape");
-    app.press("f9");
+    app.press("ctrl+alt+d");
     assert_eq!(app.debug_overlay(), None, "the key hides it again from the menu");
 
     let saved = fs::read_to_string(&file.path)?;

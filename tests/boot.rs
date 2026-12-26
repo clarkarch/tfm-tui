@@ -149,7 +149,7 @@ fn the_wide_shell_renders_its_regions_and_launch_path() {
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
-    app.press("f3");
+    app.press("alt+p");
 
     let frame = app.render();
     let text = frame.text();
@@ -216,7 +216,7 @@ fn a_resize_updates_the_visible_regions() {
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
-    app.press("f3");
+    app.press("alt+p");
     assert!(app.render().text().contains("No preview."));
 
     app.resize(50, 20);
@@ -227,17 +227,17 @@ fn a_resize_updates_the_visible_regions() {
 }
 
 #[test]
-fn f4_opens_and_closes_the_terminal_drawer() {
+fn ctrl_backtick_opens_and_closes_the_terminal_drawer() {
     let app = TestApp::new(80, 20);
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
-    app.press("f4");
+    app.press("ctrl+`");
     let open = app.render().text();
     assert!(open.contains("Terminal ·"), "the terminal is open:\n{open}");
 
-    app.press("f4");
+    app.press("ctrl+`");
     let closed = app.render().text();
     assert!(!closed.contains("Terminal ·"), "the terminal is closed:\n{closed}");
 }
@@ -249,8 +249,8 @@ fn releasing_the_key_that_opened_the_terminal_keeps_it_open() {
     let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
-    app.press("f4");
-    let press = KeyEvent::from_shortcut("f4").expect("f4 parses");
+    app.press("ctrl+`");
+    let press = KeyEvent::from_shortcut("ctrl+`").expect("ctrl+` parses");
     app.key(KeyEvent { kind: KeyEventKind::Release, ..press });
 
     let text = app.render().text();
@@ -264,7 +264,7 @@ fn the_terminal_header_close_button_closes_the_drawer() {
     let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
-    app.press("f4");
+    app.press("ctrl+`");
     let open = app.render();
     let row = u16::try_from(
         open.text().lines().position(|line| line.contains("Terminal ·")).expect("the drawer title is painted"),
@@ -299,7 +299,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     let shell = shell_with_broken_terminal(&app, &tree);
     settle_listing(&app, &shell);
 
-    app.press("f3");
+    app.press("alt+p");
     let initial = app.render();
     let initial_brand = initial.cell(1, 1).expect("the wordmark starts in the second column");
     assert_eq!(initial_brand.symbol, "▀");
@@ -356,7 +356,7 @@ fn changing_the_theme_recolors_existing_widgets() -> Result<(), Box<dyn Error>> 
     assert_eq!(text_cell(&with_notice, "theme changed")?.fg, OpenColor::rgb(0xe3, 0xb3, 0x41));
     assert_eq!(text_cell(&with_notice, "theme changed")?.bg, OpenColor::rgb(0x0d, 0x11, 0x18));
 
-    app.press("f4");
+    app.press("ctrl+`");
     let with_terminal = app.render();
     let terminal_title = text_cell(&with_terminal, "Terminal ·")?;
     assert_eq!(terminal_title.fg, OpenColor::rgb(0x8b, 0x94, 0x9e));
@@ -370,7 +370,7 @@ fn changing_the_mode_recolors_existing_widgets() {
     let tree = TempTree::new().expect("the temporary directory should be created");
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
-    app.press("f3");
+    app.press("alt+p");
 
     let settings = ThemeSettings::new(
         ThemeName::parse("tokyonight").expect("the built-in theme should parse"),

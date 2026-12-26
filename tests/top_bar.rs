@@ -605,7 +605,7 @@ fn a_preview_open_resize_keeps_the_bar_in_the_file_region() -> TestResult {
     let tree = TempTree::new("preview")?;
     let app = TestApp::new(120, 24);
     let _shell = build(&app, &tree);
-    app.press("f3");
+    app.press("alt+p");
 
     let frame = app.render();
     let (crumb_x, _) = find(&frame, "Root")?;

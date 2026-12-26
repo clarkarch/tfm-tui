@@ -76,8 +76,8 @@ define_actions! {
     (Restart, "Restart tfm.", "app.restart", "Restart", "Restart tfm.", &["ctrl+alt+r"]),
     (Menu, "Open the global menu.", "app.menu", "Menu", "Open the main menu.", &["escape"]),
     (Help, "Open help.", "app.help", "Help", "Open the help panel.", &["f1"]),
-    (Palette, "Open the command palette.", "app.palette", "Command palette", "Search commands.", &["ctrl+p"]),
-    (DebugOverlay, "Show native frame statistics.", "app.debug-overlay", "Debug overlay", "Show frame statistics.", &["f9"]),
+    (Palette, "Open the command palette.", "app.palette", "Command palette", "Search commands.", &["ctrl+p", "ctrl+shift+p"]),
+    (DebugOverlay, "Show native frame statistics.", "app.debug-overlay", "Debug overlay", "Show frame statistics.", &["ctrl+alt+d"]),
     (Console, "Show the log console.", "app.console", "Console", "Show the log console.", &["ctrl+shift+l"]),
     (Copy, "Copy the selection.", "file.copy", "Copy", "Copy the selected items.", &["ctrl+c"]),
     (Cut, "Cut the selection.", "file.cut", "Cut", "Cut the selected items.", &["ctrl+x"]),
@@ -87,10 +87,10 @@ define_actions! {
     (DeleteForever, "Delete permanently.", "file.delete-forever", "Delete forever", "Delete items for good.", &["shift+delete"]),
     (Rename, "Rename the focused item.", "file.rename", "Rename", "Rename one item in place.", &["f2"]),
     (Undo, "Undo the latest operation.", "file.undo", "Undo", "Undo the last file change.", &["ctrl+z"]),
-    (Redo, "Redo the undone operation.", "file.redo", "Redo", "Redo the undone change.", &["ctrl+y"]),
-    (NewFile, "Create a new file.", "file.new-file", "New file", "Create a file in place.", &["ctrl+alt+n"]),
+    (Redo, "Redo the undone operation.", "file.redo", "Redo", "Redo the undone change.", &["ctrl+shift+z"]),
+    (NewFile, "Create a new file.", "file.new-file", "New file", "Create a file in place.", &["ctrl+n"]),
     (NewFolder, "Create a new folder.", "file.new-folder", "New folder", "Create a folder in place.", &["ctrl+shift+n"]),
-    (Parent, "Open the parent directory.", "nav.parent", "Parent", "Go up one folder.", &["backspace", "alt+up"]),
+    (Parent, "Open the parent directory.", "nav.parent", "Parent", "Go up one folder.", &["alt+up"]),
     (HistoryBack, "Go back in history.", "nav.back", "Back", "Go to the previous place.", &["alt+left"]),
     (HistoryForward, "Go forward in history.", "nav.forward", "Forward", "Go to the next place.", &["alt+right"]),
     (Home, "Open the home directory.", "nav.home", "Home", "Go to your home folder.", &["alt+home"]),
@@ -113,8 +113,8 @@ define_actions! {
     (ToggleSelection, "Toggle the focused entry.", "select.toggle", "Toggle selection", "Select or deselect one item.", &["space"]),
     (SelectAll, "Select every entry.", "select.all", "Select all", "Select every visible item.", &["ctrl+a"]),
     (ToggleHidden, "Show or hide dotfiles.", "view.hidden", "Hidden files", "Show or hide dotfiles.", &["ctrl+h"]),
-    (ReloadPlaces, "Reload sidebar places.", "view.reload-places", "Refresh places", "Refresh the places sidebar.", &["ctrl+r"]),
-    (TogglePreview, "Show or hide the preview.", "view.preview", "Preview", "Show or hide the preview.", &["f3"]),
+    (ReloadPlaces, "Reload sidebar places.", "view.reload-places", "Refresh places", "Refresh the places sidebar.", &["ctrl+shift+r"]),
+    (TogglePreview, "Show or hide the preview.", "view.preview", "Preview", "Show or hide the preview.", &["alt+p"]),
     (ToggleSidebar, "Show or hide the sidebar.", "view.sidebar", "Sidebar", "Show or hide the sidebar.", &["ctrl+b"]),
     (SwitchView, "Switch grid and list view.", "view.switch", "Switch view", "Switch between grid and list.", &["ctrl+g"]),
     (ZoomIn, "Zoom the grid in.", "view.zoom-in", "Zoom in", "Make tiles bigger.", &["ctrl+="]),
@@ -124,22 +124,22 @@ define_actions! {
     (NextTab, "Go to the next tab.", "tab.next", "Next tab", "Go to the next tab.", &["ctrl+tab"]),
     (PreviousTab, "Go to the previous tab.", "tab.previous", "Previous tab", "Go to the previous tab.", &["ctrl+shift+tab"]),
     (ToggleDualPane, "Toggle the dual pane.", "pane.toggle", "Dual pane", "Show or hide the second pane.", &["ctrl+shift+d"]),
-    (SwitchPane, "Switch the focused pane.", "pane.switch", "Switch pane", "Move focus to the other pane.", &["tab"]),
-    (CopyToOtherPane, "Copy to the other pane.", "pane.copy", "Copy to pane", "Copy the selection to the other pane.", &["f5"]),
-    (MoveToOtherPane, "Move to the other pane.", "pane.move", "Move to pane", "Move the selection to the other pane.", &["f6"]),
-    (OpenInOtherPane, "Open in the other pane.", "pane.open", "Open in other pane", "Open the focused item in the other pane.", &[]),
-    (ToggleTerminal, "Toggle the terminal drawer.", "terminal.toggle", "Terminal", "Open or close the shell.", &["f4", "ctrl+`"]),
-    (ExtractHere, "Extract an archive here.", "archive.extract", "Extract here", "Extract into this folder.", &["f7"]),
-    (CompressTo, "Compress a selection.", "archive.compress", "Compress", "Create an archive.", &["f8"]),
-    (OpenWith, "Open with another app.", "file.open-with", "Open with", "Choose an application.", &["f10"]),
+    (SwitchPane, "Switch the focused pane.", "pane.switch", "Switch pane", "Move focus to the other pane.", &["ctrl+alt+tab"]),
+    (CopyToOtherPane, "Copy to the other pane.", "pane.copy", "Copy to pane", "Copy the selection to the other pane.", &["ctrl+alt+c"]),
+    (MoveToOtherPane, "Move to the other pane.", "pane.move", "Move to pane", "Move the selection to the other pane.", &["ctrl+alt+m"]),
+    (OpenInOtherPane, "Open in the other pane.", "pane.open", "Open in other pane", "Open the focused item in the other pane.", &["ctrl+alt+enter"]),
+    (ToggleTerminal, "Toggle the terminal drawer.", "terminal.toggle", "Terminal", "Open or close the shell.", &["ctrl+`"]),
+    (ExtractHere, "Extract an archive here.", "archive.extract", "Extract here", "Extract into this folder.", &["ctrl+shift+e"]),
+    (CompressTo, "Compress a selection.", "archive.compress", "Compress", "Create an archive.", &["ctrl+shift+a"]),
+    (OpenWith, "Open with another app.", "file.open-with", "Open with", "Choose an application.", &["ctrl+shift+o"]),
     (Properties, "Show item properties.", "file.properties", "Properties", "Show details and permissions.", &["alt+enter"]),
-    (Run, "Run an executable.", "file.run", "Run", "Run the selected program.", &["f11"]),
-    (RunInTerminal, "Run in the terminal.", "file.run-terminal", "Run in terminal", "Run the selected program in the shell.", &["f12"]),
-    (Sort, "Choose a sort mode.", "listing.sort", "Sort", "Change the sort order.", &[]),
-    (Search, "Search the listing.", "listing.search", "Search", "Search the listing.", &["/"]),
-    (ReverseSort, "Reverse the sort order.", "listing.reverse-sort", "Reverse sort", "Reverse the sort direction.", &[]),
-    (RefreshListing, "Refresh this listing.", "listing.refresh", "Refresh listing", "Refresh the current folder.", &[]),
-    (InvertSelection, "Invert the selection.", "select.invert", "Invert selection", "Select the items that aren't.", &[]),
+    (Run, "Run an executable.", "file.run", "Run", "Run the selected program.", &["ctrl+enter"]),
+    (RunInTerminal, "Run in the terminal.", "file.run-terminal", "Run in terminal", "Run the selected program in the shell.", &["ctrl+shift+enter"]),
+    (Sort, "Choose a sort mode.", "listing.sort", "Sort", "Change the sort order.", &["ctrl+shift+s"]),
+    (Search, "Search the listing.", "listing.search", "Search", "Search the listing.", &["ctrl+f"]),
+    (ReverseSort, "Reverse the sort order.", "listing.reverse-sort", "Reverse sort", "Reverse the sort direction.", &["ctrl+alt+s"]),
+    (RefreshListing, "Refresh this listing.", "listing.refresh", "Refresh listing", "Refresh the current folder.", &["f5", "ctrl+r"]),
+    (InvertSelection, "Invert the selection.", "select.invert", "Invert selection", "Select the items that aren't.", &["ctrl+shift+i"]),
     (EmptyTrash, "Empty Trash.", "trash.empty", "Empty Trash", "Permanently empty Trash.", &[]),
     (Restore, "Restore trashed items.", "trash.restore", "Restore", "Restore items to where they were.", &[]),
     (Eject, "Eject a device.", "device.eject", "Eject", "Safely remove a device.", &[]),
@@ -167,10 +167,10 @@ mod tests {
         assert_eq!(action.command_name(), "app.debug-overlay");
         assert_eq!(action.label(), "Debug overlay");
         assert_eq!(action.help(), "Show frame statistics.");
-        assert_eq!(action.default_bindings(), ["f9"]);
+        assert_eq!(action.default_bindings(), ["ctrl+alt+d"]);
         assert!(action.is_app_level());
         for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
-            assert_eq!(preset.bindings().get(action), ["f9"], "{preset:?} keeps the default");
+            assert_eq!(preset.bindings().get(action), ["ctrl+alt+d"], "{preset:?} keeps the default");
         }
     }
 
@@ -198,7 +198,11 @@ mod tests {
         for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
             assert_eq!(preset.bindings().get(action), ["ctrl+shift+l"], "{preset:?} binds the console");
         }
-        assert_eq!(Action::RunInTerminal.default_bindings(), ["f12"], "the console does not steal an existing binding");
+        assert_eq!(
+            Action::RunInTerminal.default_bindings(),
+            ["ctrl+shift+enter"],
+            "the console does not steal an existing binding"
+        );
     }
 
     #[test]

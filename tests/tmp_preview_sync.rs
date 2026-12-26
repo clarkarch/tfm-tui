@@ -73,7 +73,7 @@ fn preview_toggle_resyncs_tile_geometry() -> TestResult {
     let before = app.render();
     let (x_before, _) = find(&before, "f005.txt")?;
 
-    app.press("f3");
+    app.press("alt+p");
     let _ = app.render();
     for _ in 0..10 {
         app.advance(Duration::from_millis(100));

@@ -1274,7 +1274,7 @@ fn escape_in_the_terminal_does_not_open_the_menu() -> TestResult {
     let config = TempConfig::new("terminal-escape")?;
     let _shell = build(&app, &config)?;
 
-    app.press("f4");
+    app.press("ctrl+`");
     app.press("escape");
 
     let text = app.render().text();

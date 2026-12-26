@@ -338,7 +338,7 @@ impl ValidationError {
     }
 
     pub(super) fn keymap_preset() -> Self {
-        Self { expected: "one of tfm, yazi", fallback: "'tfm'" }
+        Self { expected: "one of tfm, explorer, finder, nautilus, dolphin, thunar, yazi", fallback: "'tfm'" }
     }
 
     pub(super) fn advanced_debug_overlay() -> Self {

@@ -964,7 +964,7 @@ const KEYMAP_PRESET_SPEC: SettingSpec = SettingSpec {
     label: "Keymap preset",
     category: SettingsCategory::Keys,
     default_text: "tfm",
-    help: "Choose the TfM or Yazi shortcuts.",
+    help: "Choose the TfM, Explorer, Finder, Nautilus, Dolphin, Thunar, or Yazi shortcuts.",
     tradeoff: Some("Switching presets replaces every shortcut you did not set yourself."),
     presentation: SettingsPresentation::Choice,
     gate: None,
@@ -2985,6 +2985,18 @@ mod tests {
         for override_key in crate::theme::ThemeOverrides::keys() {
             assert_eq!(key("appearance", override_key), Some(ConfigKey::ThemeOverride(override_key)));
         }
+    }
+
+    #[test]
+    fn keymap_preset_accepts_every_named_preset() {
+        use super::SettingValue;
+        use crate::keys::presets::KeymapPreset;
+
+        for preset in KeymapPreset::ALL {
+            let value = Value::String(preset.as_str().to_owned());
+            assert_eq!(validate(ConfigKey::KeymapPreset, &value), Ok(SettingValue::KeymapPreset(preset)));
+        }
+        assert!(validate(ConfigKey::KeymapPreset, &Value::String("unknown".to_owned())).is_err());
     }
 
     #[test]

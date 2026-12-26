@@ -103,7 +103,7 @@ show-free-space = false                    # Show free space beside each drive i
 [preview]
 # Preview pane settings.
 preview-width = 40                         # Preview pane width in cells, from 20 to 80.
-preview-enabled = false                    # Start with the preview pane open. F3 toggles it any time.
+preview-enabled = false                    # Start with the preview pane open. Alt+P toggles it any time.
 wrap = "none"                              # Wrap preview code and Markdown fences by character or word, or keep one line.
 line-numbers = false                       # Show the line-number gutter beside code.
 markdown-style = "rendered"                # Show Markdown rendered, or as its source text.
@@ -170,7 +170,7 @@ animation = true                           # Slide a new toast in and fade it ou
 
 [keys]
 # Keybinding settings.
-preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
+preset = "tfm"                             # Choose the TfM, Explorer, Finder, Nautilus, Dolphin, Thunar, or Yazi shortcuts.
 # One list per action. An empty list unbinds the action.
 # Aliases like enter/return and ctrl/control mean the same key.
 # One item may be a comma list of keys, such as ctrl+a,ctrl+b.
@@ -178,8 +178,8 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "app.restart" = ["ctrl+alt+r"]           # Restart tfm.
 # "app.menu" = ["escape"]                  # Open the main menu.
 # "app.help" = ["f1"]                      # Open the help panel.
-# "app.palette" = ["ctrl+p"]               # Search commands.
-# "app.debug-overlay" = ["f9"]             # Show frame statistics.
+# "app.palette" = ["ctrl+p", "ctrl+shift+p"] # Search commands.
+# "app.debug-overlay" = ["ctrl+alt+d"]     # Show frame statistics.
 # "app.console" = ["ctrl+shift+l"]         # Show the log console.
 # "file.copy" = ["ctrl+c"]                 # Copy the selected items.
 # "file.cut" = ["ctrl+x"]                  # Cut the selected items.
@@ -189,10 +189,10 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "file.delete-forever" = ["shift+delete"] # Delete items for good.
 # "file.rename" = ["f2"]                   # Rename one item in place.
 # "file.undo" = ["ctrl+z"]                 # Undo the last file change.
-# "file.redo" = ["ctrl+y"]                 # Redo the undone change.
-# "file.new-file" = ["ctrl+alt+n"]         # Create a file in place.
+# "file.redo" = ["ctrl+shift+z"]           # Redo the undone change.
+# "file.new-file" = ["ctrl+n"]             # Create a file in place.
 # "file.new-folder" = ["ctrl+shift+n"]     # Create a folder in place.
-# "nav.parent" = ["backspace", "alt+up"]   # Go up one folder.
+# "nav.parent" = ["alt+up"]                # Go up one folder.
 # "nav.back" = ["alt+left"]                # Go to the previous place.
 # "nav.forward" = ["alt+right"]            # Go to the next place.
 # "nav.home" = ["alt+home"]                # Go to your home folder.
@@ -215,8 +215,8 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "select.toggle" = ["space"]              # Select or deselect one item.
 # "select.all" = ["ctrl+a"]                # Select every visible item.
 # "view.hidden" = ["ctrl+h"]               # Show or hide dotfiles.
-# "view.reload-places" = ["ctrl+r"]        # Refresh the places sidebar.
-# "view.preview" = ["f3"]                  # Show or hide the preview.
+# "view.reload-places" = ["ctrl+shift+r"]  # Refresh the places sidebar.
+# "view.preview" = ["alt+p"]               # Show or hide the preview.
 # "view.sidebar" = ["ctrl+b"]              # Show or hide the sidebar.
 # "view.switch" = ["ctrl+g"]               # Switch between grid and list.
 # "view.zoom-in" = ["ctrl+="]              # Make tiles bigger.
@@ -226,22 +226,22 @@ preset = "tfm"                             # Choose the TfM or Yazi shortcuts.
 # "tab.next" = ["ctrl+tab"]                # Go to the next tab.
 # "tab.previous" = ["ctrl+shift+tab"]      # Go to the previous tab.
 # "pane.toggle" = ["ctrl+shift+d"]         # Show or hide the second pane.
-# "pane.switch" = ["tab"]                  # Move focus to the other pane.
-# "pane.copy" = ["f5"]                     # Copy the selection to the other pane.
-# "pane.move" = ["f6"]                     # Move the selection to the other pane.
-# "pane.open" = []                         # Open the focused item in the other pane.
-# "terminal.toggle" = ["f4", "ctrl+`"]     # Open or close the shell.
-# "archive.extract" = ["f7"]               # Extract into this folder.
-# "archive.compress" = ["f8"]              # Create an archive.
-# "file.open-with" = ["f10"]               # Choose an application.
+# "pane.switch" = ["ctrl+alt+tab"]         # Move focus to the other pane.
+# "pane.copy" = ["ctrl+alt+c"]             # Copy the selection to the other pane.
+# "pane.move" = ["ctrl+alt+m"]             # Move the selection to the other pane.
+# "pane.open" = ["ctrl+alt+enter"]         # Open the focused item in the other pane.
+# "terminal.toggle" = ["ctrl+`"]           # Open or close the shell.
+# "archive.extract" = ["ctrl+shift+e"]     # Extract into this folder.
+# "archive.compress" = ["ctrl+shift+a"]    # Create an archive.
+# "file.open-with" = ["ctrl+shift+o"]      # Choose an application.
 # "file.properties" = ["alt+enter"]        # Show details and permissions.
-# "file.run" = ["f11"]                     # Run the selected program.
-# "file.run-terminal" = ["f12"]            # Run the selected program in the shell.
-# "listing.sort" = []                      # Change the sort order.
-# "listing.search" = ["/"]                 # Search the listing.
-# "listing.reverse-sort" = []              # Reverse the sort direction.
-# "listing.refresh" = []                   # Refresh the current folder.
-# "select.invert" = []                     # Select the items that aren't.
+# "file.run" = ["ctrl+enter"]              # Run the selected program.
+# "file.run-terminal" = ["ctrl+shift+enter"] # Run the selected program in the shell.
+# "listing.sort" = ["ctrl+shift+s"]        # Change the sort order.
+# "listing.search" = ["ctrl+f"]            # Search the listing.
+# "listing.reverse-sort" = ["ctrl+alt+s"]  # Reverse the sort direction.
+# "listing.refresh" = ["f5", "ctrl+r"]     # Refresh the current folder.
+# "select.invert" = ["ctrl+shift+i"]       # Select the items that aren't.
 # "trash.empty" = []                       # Permanently empty Trash.
 # "trash.restore" = []                     # Restore items to where they were.
 # "device.eject" = []                      # Safely remove a device.

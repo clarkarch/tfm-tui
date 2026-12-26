@@ -12,7 +12,6 @@ use crate::config::schema::{
 };
 use crate::config::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, PostEffect};
 use crate::keys::action::Action;
-use crate::keys::presets::KeymapPreset;
 
 impl SettingsModel {
     /// The stable row id for one schema key.
@@ -318,10 +317,7 @@ impl SettingsModel {
             // Reset, clear, and binding rows are built by their own modules;
             // this arm only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => String::new(),
-            SettingsRowId::KeymapPreset => match context.keys().preset() {
-                KeymapPreset::Tfm => "Tfm".to_owned(),
-                KeymapPreset::Yazi => "Yazi".to_owned(),
-            },
+            SettingsRowId::KeymapPreset => context.keys().preset().label().to_owned(),
             SettingsRowId::Fun(FunKey::PostProcessing) => context.fun().effect().label().to_owned(),
             SettingsRowId::Fun(FunKey::AnimatedEffect) => on_off(context.fun().animated()),
             SettingsRowId::Fun(FunKey::Intensity) => format!("{}%", context.fun().intensity()),

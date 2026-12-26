@@ -68,23 +68,24 @@ tfm [OPTIONS] [PATH]
 
 ## Keys
 
-- `enter` open · `f2` rename · `f3` preview · `f1` help · `escape` menu
-- `ctrl+p` command palette · `ctrl+q` quit
+- `enter` open · `f2` rename · `alt+p` preview · `f1` help · `escape` menu
+- `ctrl+p` or `ctrl+shift+p` command palette · `ctrl+q` quit
 - `ctrl+c` / `ctrl+x` / `ctrl+v` / `ctrl+d` copy, cut, paste, duplicate
-- `ctrl+z` / `ctrl+y` undo, redo
+- `ctrl+z` / `ctrl+shift+z` undo, redo
 - `delete` trash · `shift+delete` delete forever · `alt+enter` properties
-- `tab` switch pane · `ctrl+shift+d` dual pane · `f5` / `f6` copy or move to
-  other pane
+- `ctrl+alt+tab` switch pane · `ctrl+shift+d` dual pane ·
+  `ctrl+alt+c` / `ctrl+alt+m` copy or move to other pane
 - `ctrl+t` / `ctrl+w` new or close tab
-- `backspace` / `alt+up` parent · `alt+left` / `alt+right` history
+- `alt+up` parent · `alt+left` / `alt+right` history
 - `alt+home` home · `ctrl+l` path
 - `ctrl+h` hidden files · `ctrl+b` sidebar · `ctrl+g` grid/list
-- `ctrl+=` / `ctrl+-` zoom · `/` search
+- `ctrl+=` / `ctrl+-` zoom · `ctrl+f` search · `f5` or `ctrl+r` refresh
 - `arrows` move · `space` select · `ctrl+a` select all
-- `shift+arrows` extend selection · `ctrl+alt+n` new file ·
+- `shift+arrows` extend selection · `ctrl+n` new file ·
   `ctrl+shift+n` new folder
 
-All keys are remappable.
+All keys are remappable. Presets also cover Explorer, Finder, Nautilus,
+Dolphin, Thunar, and Yazi.
 
 ## Config
 

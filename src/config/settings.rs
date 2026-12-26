@@ -733,7 +733,7 @@ impl SettingsModel {
                 })
             }
             SettingsRowId::KeymapPreset => {
-                let choices = [KeymapPreset::Tfm, KeymapPreset::Yazi];
+                let choices = KeymapPreset::ALL;
                 let current_index = choices.iter().position(|choice| *choice == context.keys().preset())?;
                 let next_index = next_index(current_index, choices.len(), direction)?;
                 let preset = *choices.get(next_index)?;
@@ -1645,6 +1645,35 @@ mod tests {
             .adjust(SettingsRowId::SidebarTitle, SettingDirection::Previous, &context)
             .expect("the title should cycle back");
         assert_eq!(adjustment.change, ConfigChange::SidebarTitle(crate::config::SidebarTitle::None));
+    }
+
+    #[test]
+    fn the_keymap_preset_row_cycles_every_preset() {
+        use crate::keys::presets::KeymapPreset;
+
+        let model = model();
+        let mut current = KeymapPreset::default();
+        let mut seen = vec![current];
+        for _ in 1..KeymapPreset::ALL.len() {
+            let context =
+                SettingsContext::new(SettingsInputs { keys: KeyConfig::new(current, Vec::new()), ..inputs() });
+            let adjustment = model
+                .adjust(SettingsRowId::KeymapPreset, SettingDirection::Next, &context)
+                .expect("the preset should cycle");
+            let ConfigChange::KeymapPreset(next) = adjustment.change else {
+                panic!("the preset row should emit a preset change");
+            };
+            current = next;
+            seen.push(current);
+        }
+        assert_eq!(seen, KeymapPreset::ALL);
+        let context = SettingsContext::new(SettingsInputs { keys: KeyConfig::new(current, Vec::new()), ..inputs() });
+        let adjustment = model
+            .adjust(SettingsRowId::KeymapPreset, SettingDirection::Next, &context)
+            .expect("the preset should wrap");
+        assert_eq!(adjustment.change, ConfigChange::KeymapPreset(KeymapPreset::Tfm));
+        let rows = model.rows("", &context, Some(super::SettingsCategory::Keys));
+        assert_eq!(rows[0].value, current.label());
     }
 
     #[test]

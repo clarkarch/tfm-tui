@@ -170,7 +170,7 @@ fn creating_a_file_waits_for_the_placeholder_and_commits() -> TestResult {
     let tree = Tree::new("create")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled.txt")));
     for _ in 0..12 {
         app.press("backspace");
@@ -188,7 +188,7 @@ fn cancelling_a_create_removes_the_placeholder() -> TestResult {
     let tree = Tree::new("cancel")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled")));
     app.press("escape");
     assert!(app.wait_until(Duration::from_secs(5), || !tree.0.join("Untitled.txt").exists()));
@@ -615,7 +615,7 @@ fn undo_and_redo_a_rename() -> TestResult {
     assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("beta.txt").exists()));
     assert!(press_until(&app, "ctrl+z", || tree.0.join("alpha.txt").exists()), "undo restores the old name");
     assert!(!tree.0.join("beta.txt").exists());
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("beta.txt").exists()), "redo applies the new name");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("beta.txt").exists()), "redo applies the new name");
     Ok(())
 }
 
@@ -624,7 +624,7 @@ fn undo_a_create_removes_it() -> TestResult {
     let tree = Tree::new("undo-create")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled")));
     app.press("enter");
     // The placeholder already exists, so retry the undo until the commit owns
@@ -859,7 +859,7 @@ fn undo_a_replace_restores_the_victim() -> TestResult {
     );
     assert!(wait_for_batch(&app, "Undo"), "the undo batch settles");
     assert!(
-        press_until(&app, "ctrl+y", || fs::read(tree.0.join("sub/alpha.txt")).is_ok_and(|b| b == b"alpha")),
+        press_until(&app, "ctrl+shift+z", || fs::read(tree.0.join("sub/alpha.txt")).is_ok_and(|b| b == b"alpha")),
         "redo lands the replacement"
     );
     assert!(wait_for_batch(&app, "Redo"), "the redo batch settles");
@@ -912,7 +912,7 @@ fn redo_trash_keeps_its_info() -> TestResult {
     assert!(wait_for_batch(&app, "Trash"), "the trash batch settles");
     assert!(press_until(&app, "ctrl+z", || tree.0.join("alpha.txt").exists()), "undo restores");
     assert!(wait_for_batch(&app, "Undo"), "the undo batch settles");
-    assert!(press_until(&app, "ctrl+y", || !tree.0.join("alpha.txt").exists()), "redo re-trashes");
+    assert!(press_until(&app, "ctrl+shift+z", || !tree.0.join("alpha.txt").exists()), "redo re-trashes");
     assert!(wait_for_batch(&app, "Redo"), "the redo batch settles");
     let info = tree.1.join(".local/share/Trash/info");
     let names: Vec<_> = fs::read_dir(&info)?.filter_map(Result::ok).map(|e| e.file_name()).collect();
@@ -954,7 +954,7 @@ fn redo_a_restore_leaves_no_orphan_info() -> TestResult {
         app.render().text()
     );
     assert!(wait_for_batch(&app, "Undo"), "the undo batch settles");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("alpha.txt").exists()), "redo restores again");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("alpha.txt").exists()), "redo restores again");
     assert!(wait_for_batch(&app, "Redo"), "the redo batch settles");
     let info = tree.1.join(".local/share/Trash/info");
     let names: Vec<_> = fs::read_dir(&info)?.filter_map(Result::ok).map(|e| e.file_name()).collect();
@@ -992,8 +992,8 @@ fn two_rapid_creates_leave_no_orphan_placeholder() -> TestResult {
     let tree = Tree::new("rapid-create")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled")), "one editor opens");
     for _ in 0..12 {
         app.press("backspace");
@@ -1057,7 +1057,7 @@ fn redo_after_undo_copy_recreates_it() -> TestResult {
     app.press("ctrl+v");
     assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("alpha (copy).txt").exists()));
     assert!(press_until(&app, "ctrl+z", || !tree.0.join("alpha (copy).txt").exists()), "undo removes it");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("alpha (copy).txt").exists()), "redo recreates it");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("alpha (copy).txt").exists()), "redo recreates it");
     Ok(())
 }
 
@@ -1066,11 +1066,11 @@ fn redo_after_undo_create_recreates_it() -> TestResult {
     let tree = Tree::new("redo-create")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled")));
     app.press("enter");
     assert!(press_until(&app, "ctrl+z", || !tree.0.join("Untitled.txt").exists()), "undo removes it");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("Untitled.txt").exists()), "redo recreates it");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("Untitled.txt").exists()), "redo recreates it");
     Ok(())
 }
 
@@ -1080,7 +1080,7 @@ fn creating_over_the_default_name_uses_the_first_copy_suffix() -> TestResult {
     fs::write(tree.0.join("Untitled.txt"), b"x")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(
         app.wait_until(Duration::from_secs(5), || tree.0.join("Untitled (copy).txt").exists()),
         "the first collision is (copy), not (copy 2):\n{}",
@@ -1098,7 +1098,7 @@ fn redo_after_undo_of_a_dotless_file_creates_a_file() -> TestResult {
     let tree = Tree::new("redo-dotless-file")?;
     let app = TestApp::new(120, 30);
     let _shell = build(&app, &tree);
-    app.press("ctrl+alt+n");
+    app.press("ctrl+n");
     assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Untitled")));
     for _ in 0..20 {
         app.press("backspace");
@@ -1109,7 +1109,7 @@ fn redo_after_undo_of_a_dotless_file_creates_a_file() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("README").is_file()));
     assert!(press_until(&app, "ctrl+z", || !tree.0.join("README").exists()), "undo removes it");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("README").exists()), "redo recreates it");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("README").exists()), "redo recreates it");
     assert!(tree.0.join("README").is_file(), "a dotless file redo is still a file");
     assert!(!tree.0.join("README").is_dir());
     Ok(())
@@ -1135,7 +1135,7 @@ fn redo_after_undo_of_a_dotted_folder_creates_a_folder() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("v1.2").is_dir()));
     assert!(press_until(&app, "ctrl+z", || !tree.0.join("v1.2").exists()), "undo removes it");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("v1.2").exists()), "redo recreates it");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("v1.2").exists()), "redo recreates it");
     assert!(tree.0.join("v1.2").is_dir(), "a dotted folder redo is still a folder");
     assert!(!tree.0.join("v1.2").is_file());
     Ok(())

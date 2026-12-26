@@ -361,7 +361,7 @@ fn an_older_transient_timer_cannot_clear_the_newer_message() -> TestResult {
     assert!(app.wait_until(Duration::from_secs(5), || handle.settled_count() > settled), "the first folder opens");
     app.advance(Duration::from_millis(2000));
     let settled = handle.settled_count();
-    app.press("backspace");
+    app.press("alt+up");
     assert!(app.wait_until(Duration::from_secs(5), || handle.settled_count() > settled), "the parent opens again");
     app.advance(Duration::from_millis(100));
     let (x, y) = find(&app.render(), "second")?;

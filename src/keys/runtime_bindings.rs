@@ -131,8 +131,8 @@ mod tests {
         KeyEvent::new(KeyCode::Char('q'), Modifiers::CTRL)
     }
 
-    /// The press a shortcut names, translating the alias spellings that
-    /// `Shortcut::parse` does not know.
+    /// The press a shortcut names, translating the alias and punctuation
+    /// spellings that `Shortcut::parse` does not know.
     fn press(shortcut: &str) -> KeyEvent {
         let translated: String = shortcut
             .split('+')
@@ -143,13 +143,32 @@ mod tests {
                     "pgdown" => "pagedown",
                     "pgup" => "pageup",
                     "enter" => "return",
+                    "plus" => "+",
+                    "minus" => "-",
+                    "period" => ".",
+                    "comma" => ",",
+                    "slash" => "/",
+                    "backslash" => "\\",
+                    "semicolon" => ";",
+                    "quote" => "'",
+                    "backquote" => "`",
+                    "leftbracket" => "[",
+                    "rightbracket" => "]",
+                    "equal" => "=",
+                    "lt" => "<",
+                    "gt" => ">",
                     other => other,
                 }
                 .to_owned()
             })
             .collect::<Vec<_>>()
             .join("+");
-        KeyEvent::from_shortcut(&translated).unwrap_or_else(|| panic!("{shortcut:?} should parse as {translated:?}"))
+        let mut event = KeyEvent::from_shortcut(&translated)
+            .unwrap_or_else(|| panic!("{shortcut:?} should parse as {translated:?}"));
+        if shortcut.split('+').any(|part| part.eq_ignore_ascii_case("shift")) {
+            event.modifiers |= Modifiers::SHIFT;
+        }
+        event
     }
 
     fn table_for(action: Action, shortcuts: &[&str]) -> BindingTable {
@@ -206,7 +225,7 @@ mod tests {
 
     #[test]
     fn every_preset_shortcut_binds_and_fires() {
-        for preset in [KeymapPreset::Tfm, KeymapPreset::Yazi] {
+        for preset in KeymapPreset::ALL {
             let app = TestApp::new(20, 5);
             let table = preset.bindings();
             let (bindings, errors) = KeyBindings::new(&app.proxy(), &table);
@@ -220,6 +239,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tricky_preset_keys_match_terminal_events() {
+        let cases = [
+            ("ctrl+plus", KeyEvent::new(KeyCode::Char('+'), Modifiers::CTRL)),
+            ("ctrl+minus", KeyEvent::new(KeyCode::Char('-'), Modifiers::CTRL)),
+            ("ctrl+period", KeyEvent::new(KeyCode::Char('.'), Modifiers::CTRL)),
+            ("/", KeyEvent::new(KeyCode::Char('/'), Modifiers::NONE)),
+            ("~", KeyEvent::new(KeyCode::Char('~'), Modifiers::NONE)),
+            ("alt+.", KeyEvent::new(KeyCode::Char('.'), Modifiers::ALT)),
+            ("ctrl+]", KeyEvent::new(KeyCode::Char(']'), Modifiers::CTRL)),
+            ("ctrl+[", KeyEvent::new(KeyCode::Char('['), Modifiers::CTRL)),
+            ("shift+delete", KeyEvent::new(KeyCode::Delete, Modifiers::SHIFT)),
+            ("shift+del", KeyEvent::new(KeyCode::Delete, Modifiers::SHIFT)),
+            ("shift+insert", KeyEvent::new(KeyCode::Insert, Modifiers::SHIFT)),
+        ];
+        for (shortcut, event) in cases {
+            let app = TestApp::new(20, 5);
+            let (bindings, errors) = KeyBindings::new(&app.proxy(), &table_for(Action::Quit, &[shortcut]));
+            assert_eq!(errors.len(), 0, "{shortcut:?} should parse");
+            assert!(
+                bindings.keymap().handle_key(&event).prevent_default,
+                "{shortcut:?} should match the terminal event {event:?}"
+            );
         }
     }
 
@@ -275,8 +320,7 @@ mod tests {
         let app = TestApp::new(20, 5);
         let (bindings, _) = KeyBindings::new(&app.proxy(), &BindingTable::defaults());
 
-        let result =
-            bindings.keymap().handle_key(&KeyEvent::new(KeyCode::Char('z'), Modifiers::CTRL | Modifiers::SHIFT));
+        let result = bindings.keymap().handle_key(&KeyEvent::new(KeyCode::Char('z'), Modifiers::CTRL | Modifiers::ALT));
 
         assert!(!result.prevent_default);
     }

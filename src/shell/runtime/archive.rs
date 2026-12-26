@@ -17,12 +17,12 @@
 //!
 //! ## Invariants
 //!
-//! - Inside an archive the file-area menu stays disabled; `f7` is the
-//!   single-member path and targets the archive file's real parent.
+//! - Inside an archive the file-area menu stays disabled; `ctrl+shift+e` is
+//!   the single-member path and targets the archive file's real parent.
 //! - Archive members are never compression sources.
 //! - A stage is only handed to the landing batch after its extraction job
 //!   settled successfully.
-//! - Opening a member runs the same extraction prelude as `f7`, so the landing
+//! - Opening a member runs the same extraction prelude as `ctrl+shift+e`, so the landing
 //!   registers the same undo step.
 //! - The UI thread reads stage directory names, never archive bytes.
 
@@ -42,7 +42,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 impl ShellRuntime {
-    /// `f7`: extract the selected archives here, or one member from the open
+    /// `ctrl+shift+e`: extract the selected archives here, or one member from the open
     /// archive to the archive file's real parent.
     pub(super) fn extract_action(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
@@ -77,7 +77,7 @@ impl ShellRuntime {
         }
     }
 
-    /// `f8`: choose a format, then compress the real selection into one archive.
+    /// `ctrl+shift+a`: choose a format, then compress the real selection into one archive.
     pub(super) fn compress_action(&mut self, cx: &mut Cx<'_>) {
         let app = cx.app();
         if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {

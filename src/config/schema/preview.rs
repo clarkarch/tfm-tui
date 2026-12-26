@@ -58,7 +58,7 @@ pub(super) const ENABLED_SPEC: SettingSpec = SettingSpec {
     label: "Preview",
     category: SettingsCategory::Preview,
     default_text: "false",
-    help: "Start with the preview pane open. F3 toggles it any time.",
+    help: "Start with the preview pane open. Alt+P toggles it any time.",
     tradeoff: None,
     presentation: super::SettingsPresentation::Choice,
     gate: None,

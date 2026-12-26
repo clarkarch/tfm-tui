@@ -422,7 +422,7 @@ fn ctrl_r_reloads_the_place_sources() -> TestResult {
 
     TempTree::dir(&tree.home, "later")?;
     tree.write_bookmark("later", "later")?;
-    app.press("ctrl+r");
+    app.press("ctrl+shift+r");
     app.advance(Duration::from_millis(220));
 
     let text = app.render().text();
@@ -632,13 +632,13 @@ fn recent_starred_and_trash_places_render_and_open() -> TestResult {
     assert!(text.contains("recent.txt"), "the recent listing loads from the xbel:\n{text}");
     assert!(text.contains("0 selected"), "the listing counts:\n{text}");
 
-    // A virtual place has no filesystem parent; backspace goes home.
+    // A virtual place has no filesystem parent; alt+up goes home.
     app.press("right");
     let settled = shell.settled_count();
-    app.press("backspace");
+    app.press("alt+up");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "home loads");
     let frame = app.render();
-    assert!(frame.row(0).contains("Home"), "backspace from recent goes home:\n{}", frame.text());
+    assert!(frame.row(0).contains("Home"), "alt+up from recent goes home:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Starred")?;
     let settled = shell.settled_count();
@@ -857,7 +857,7 @@ fn a_reload_keeps_the_cursor_on_its_place_identity() -> TestResult {
 
     TempTree::dir(&tree.home, "later")?;
     tree.write_bookmark("later", "later")?;
-    app.press("ctrl+r");
+    app.press("ctrl+shift+r");
 
     let frame = app.render();
     assert!(frame.text().contains("later"), "the reload picked up the bookmark:\n{}", frame.text());
@@ -974,7 +974,7 @@ fn a_reload_that_drops_the_cursor_place_repairs_and_announces() -> TestResult {
     let cursor = background(&app.render(), "proj")?;
 
     fs::remove_dir_all(tree.home.join("projects"))?;
-    app.press("ctrl+r");
+    app.press("ctrl+shift+r");
     app.advance(Duration::from_millis(220));
 
     let frame = app.render();

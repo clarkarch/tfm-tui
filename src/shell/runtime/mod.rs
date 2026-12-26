@@ -3726,7 +3726,7 @@ mod tests {
 
         let text = app.render().text();
         assert!(text.contains("Debug overlay"), "the cheat sheet lists the action:\n{text}");
-        assert!(text.contains("f9"), "the cheat sheet shows the live binding");
+        assert!(text.contains("ctrl+alt+d"), "the cheat sheet shows the live binding");
     }
 
     #[test]
@@ -4254,7 +4254,7 @@ mod tests {
     }
 
     #[test]
-    fn f5_copies_the_selection_into_the_other_pane_and_f6_moves_it() {
+    fn pane_copy_copies_the_selection_into_the_other_pane_and_pane_move_moves_it() {
         use crate::browser::Event as BrowserEvent;
         use crate::fs::location::Location;
 
@@ -4286,14 +4286,14 @@ mod tests {
         };
 
         runtime.borrow_mut().transfer_to_other_pane(&app, false);
-        assert!(drive(&destination.join("copy.txt")), "f5 copies into the other pane");
+        assert!(drive(&destination.join("copy.txt")), "pane.copy copies into the other pane");
         assert!(tree.root.join("copy.txt").exists(), "a copy keeps the source");
 
         runtime.borrow_mut().in_pane(&app, PaneSide::First, false, |this| {
             this.apply_browser_event(&app, BrowserEvent::SetSelection(vec![tree.root.join("move.txt")]));
         });
         runtime.borrow_mut().transfer_to_other_pane(&app, true);
-        assert!(drive(&destination.join("move.txt")), "f6 moves into the other pane");
+        assert!(drive(&destination.join("move.txt")), "pane.move moves into the other pane");
         assert!(app.wait_until(Duration::from_secs(5), || runtime.borrow().batches.is_empty()), "the batches settle");
         assert!(!tree.root.join("move.txt").exists(), "a move removes the source");
     }
@@ -6224,7 +6224,7 @@ mod tests {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
-        app.press("f4");
+        app.press("ctrl+`");
         let _ = app.render();
         let cell = terminal_cell(&app, &runtime);
         let frame = app.render();
@@ -6240,7 +6240,7 @@ mod tests {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
-        app.press("f4");
+        app.press("ctrl+`");
         assert!(runtime.borrow().state.terminal_open());
 
         let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 1, status: Exit::Code(0) });
@@ -6253,7 +6253,7 @@ mod tests {
         );
 
         let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalKeepOpenOnExit(true));
-        app.press("f4");
+        app.press("ctrl+`");
         let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 2, status: Exit::Code(0) });
         assert!(
             app.wait_until(Duration::from_secs(5), || {
@@ -6265,8 +6265,8 @@ mod tests {
         assert!(runtime.borrow().state.terminal_open(), "keep on exit keeps the final screen");
 
         let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalKeepOpenOnExit(false));
-        app.press("f4");
-        app.press("f4");
+        app.press("ctrl+`");
+        app.press("ctrl+`");
         let _ = app.proxy().send(super::RuntimeEvent::TerminalExited { id: 3, status: Exit::Code(7) });
         assert!(
             app.wait_until(Duration::from_secs(5), || {
@@ -6282,9 +6282,9 @@ mod tests {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
-        app.press("f4");
-        assert!(runtime.borrow().terminal.is_running(), "f4 opens a shell");
-        // While the terminal owns focus, f4 goes to the shell, so hide the
+        app.press("ctrl+`");
+        assert!(runtime.borrow().terminal.is_running(), "ctrl+` opens a shell");
+        // While the terminal owns focus, ctrl+` goes to the shell, so hide the
         // drawer through the state event the key would produce.
         let _ = app.proxy().send(super::RuntimeEvent::State(ShellEvent::ToggleTerminal));
         app.advance(Duration::ZERO);
@@ -6311,9 +6311,9 @@ mod tests {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
         let runtime = thumbnail_runtime(&app, &tree);
-        app.press("f4");
+        app.press("ctrl+`");
         assert!(runtime.borrow().state.terminal_open());
-        assert!(runtime.borrow().terminal.is_running(), "f4 starts a shell");
+        assert!(runtime.borrow().terminal.is_running(), "ctrl+` starts a shell");
 
         let effects = runtime.borrow_mut().state.apply_config_change(ConfigChange::TerminalEnabled(false));
         for effect in effects {
@@ -6348,8 +6348,8 @@ mod tests {
         assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=0")));
         assert!(runtime.borrow().dnd_hover.is_none(), "a closed drawer takes no hover");
 
-        app.press("f4");
-        assert!(runtime.borrow().state.terminal_open(), "f4 opens the drawer");
+        app.press("ctrl+`");
+        assert!(runtime.borrow().state.terminal_open(), "ctrl+` opens the drawer");
         let cell = terminal_cell(&app, &runtime);
         dnd_reply(&app, &dnd_frame(&format!("t=m:x={}:y={}", cell.0, cell.1)));
         assert!(dnd_frames(&app).iter().any(|frame| frame.starts_with(b"\x1b]72;t=m:o=2")));

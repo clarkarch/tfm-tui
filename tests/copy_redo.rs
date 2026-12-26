@@ -114,7 +114,7 @@ fn a_second_redo_cycle_of_a_copy_still_recreates_it() -> TestResult {
     app.press("ctrl+v");
     assert!(app.wait_until(Duration::from_secs(5), || tree.0.join("alpha (copy).txt").exists()));
     assert!(press_until(&app, "ctrl+z", || !tree.0.join("alpha (copy).txt").exists()), "first undo");
-    assert!(press_until(&app, "ctrl+y", || tree.0.join("alpha (copy).txt").exists()), "first redo");
+    assert!(press_until(&app, "ctrl+shift+z", || tree.0.join("alpha (copy).txt").exists()), "first redo");
     let names = || {
         fs::read_dir(&tree.0)
             .map(|entries| entries.filter_map(Result::ok).map(|e| e.file_name()).collect::<Vec<_>>())
@@ -126,7 +126,7 @@ fn a_second_redo_cycle_of_a_copy_still_recreates_it() -> TestResult {
     assert!(wait_for_batch(&app, "Undo"), "second undo settles");
     println!("after second undo: {:?}", names());
     assert!(
-        press_until(&app, "ctrl+y", || tree.0.join("alpha (copy).txt").exists()),
+        press_until(&app, "ctrl+shift+z", || tree.0.join("alpha (copy).txt").exists()),
         "second redo must recreate the copy; names {:?}",
         names()
     );

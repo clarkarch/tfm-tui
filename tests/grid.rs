@@ -507,7 +507,7 @@ fn ctrl_click_toggles_membership_and_shift_click_extends() -> TestResult {
 }
 
 #[test]
-fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
+fn a_double_click_opens_a_directory_and_parent_returns() -> TestResult {
     let tree = three_entries("double")?;
     let app = TestApp::new(120, 24);
     let shell = shell_with_places(&app, &tree.target(), tree.places());
@@ -526,12 +526,12 @@ fn a_double_click_opens_a_directory_and_backspace_returns() -> TestResult {
     assert!(text.contains("0 selected"), "the empty folder loaded:\n{text}");
 
     let settled = shell.settled_count();
-    app.press("backspace");
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "backspace returns");
+    app.press("alt+up");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "alt+up returns");
     app.advance(Duration::from_millis(2600));
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("alpha.txt"), "backspace returned to the parent:\n{text}");
+    assert!(text.contains("alpha.txt"), "alt+up returned to the parent:\n{text}");
     assert!(text.contains("0 selected"), "the parent listing restored:\n{text}");
     Ok(())
 }
@@ -1432,8 +1432,8 @@ fn the_preset_row_switches_keys_without_touching_the_view() -> TestResult {
     settle_listing(&app, &shell);
 
     open_keys_rows(&app);
-    app.press("right");
-    assert!(app.render().text().contains("Yazi"), "the preset row shows Yazi");
+    app.press("left");
+    assert!(app.render().text().contains("Yazi"), "the preset row wraps to Yazi");
     let saved = fs::read_to_string(&config)?;
     assert!(!saved.contains("preset"), "the preset stays in this session:\n{saved}");
 
@@ -1812,19 +1812,19 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
 }
 
 #[test]
-fn the_preview_starts_closed_and_f3_opens_it() -> TestResult {
+fn the_preview_starts_closed_and_alt_p_opens_it() -> TestResult {
     let tree = three_entries("previewtoggle")?;
     let app = TestApp::new(120, 24);
     let shell = shell_with_places(&app, &tree.target(), tree.places());
     settle_listing(&app, &shell);
     assert!(!starts_at(&app.render(), 81, 0, "No preview."), "the preview starts closed");
 
-    app.press("f3");
+    app.press("alt+p");
     let frame = app.render();
-    assert!(starts_at(&frame, 81, 0, "No preview."), "f3 opens the preview:\n{}", frame.text());
+    assert!(starts_at(&frame, 81, 0, "No preview."), "alt+p opens the preview:\n{}", frame.text());
 
-    app.press("f3");
-    assert!(!starts_at(&app.render(), 81, 0, "No preview."), "f3 closes it again");
+    app.press("alt+p");
+    assert!(!starts_at(&app.render(), 81, 0, "No preview."), "alt+p closes it again");
     Ok(())
 }
 
@@ -2171,7 +2171,7 @@ fn a_navigation_reset_returns_to_the_top_row() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the subfolder opens");
     let settled = shell.settled_count();
-    app.press("backspace");
+    app.press("alt+up");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the parent opens again");
 
     let text = app.render().text();
@@ -2650,8 +2650,8 @@ fn a_rebuild_under_a_stationary_pointer_does_not_hover_a_tile() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder opens");
     let settled = shell.settled_count();
-    app.press("backspace");
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "backspace returns");
+    app.press("alt+up");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "alt+up returns");
 
     let returned = app.render();
     let under = returned.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?.bg;

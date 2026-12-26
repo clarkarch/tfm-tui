@@ -215,7 +215,7 @@ fn the_escape_menu_returns_file_focus() -> TestResult {
 fn a_search_box_returns_file_focus() -> TestResult {
     let (_tree, app, shell) = build("search")?;
     seed_focus(&app);
-    app.press("/");
+    app.press("ctrl+f");
     app.advance(Duration::from_millis(60));
     app.type_text("alpha");
     app.advance(Duration::from_millis(300));
@@ -236,7 +236,7 @@ fn entering_a_folder_and_going_back_keeps_focus() -> TestResult {
     app.press("enter");
     app.advance(Duration::from_millis(300));
     assert_files_focus(&app, &shell, "entering a folder");
-    app.press("backspace");
+    app.press("alt+up");
     app.advance(Duration::from_millis(300));
     assert_files_focus(&app, &shell, "going back");
     Ok(())
@@ -382,7 +382,7 @@ fn a_file_click_with_the_menu_open_reclaims_focus() -> TestResult {
 fn a_file_click_while_the_search_box_is_open_keeps_typing_in_the_box() -> TestResult {
     let (_tree, app, shell) = build("search-click")?;
     seed_focus(&app);
-    app.press("/");
+    app.press("ctrl+f");
     app.advance(Duration::from_millis(60));
     app.type_text("alpha");
     app.advance(Duration::from_millis(400));
