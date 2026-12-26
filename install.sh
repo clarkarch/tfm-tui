@@ -237,6 +237,7 @@ render_wordmark() {
 }
 
 block_header() {
+    printf '\n'
     render_wordmark
     printf '\n'
 }
