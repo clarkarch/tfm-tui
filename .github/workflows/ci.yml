@@ -78,6 +78,32 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --no-deps
 
+  installer:
+    name: Installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck and dash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck dash
+
+      - name: Check installer syntax
+        run: sh -n install.sh
+
+      - name: ShellCheck installer
+        run: shellcheck --shell=sh install.sh
+
+      - name: Test installer under dash
+        run: dash tests/install.sh
+
+      - name: Test installer under bash
+        run: bash tests/install.sh
+
   release-build:
     name: Release build
     needs: checks

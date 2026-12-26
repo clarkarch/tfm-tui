@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Show Rust versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Smoke-test built binary
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test "$(target/release/tfm --version)" = "tfm v${version}"
+
+      - name: Package archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          gzip -n -9 -c target/release/tfm > "dist/tfm-${version}-linux-${{ matrix.arch }}.gz"
+
+      - name: Test local install of archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          archive="tfm-${version}-linux-${{ matrix.arch }}.gz"
+          fixture="$RUNNER_TEMP/tfm-fixture"
+          install_dir="$RUNNER_TEMP/tfm-local"
+          rm -rf "$fixture" "$install_dir"
+          mkdir -p "$fixture/releases/download/v${version}" "$install_dir"
+          cp "dist/${archive}" "$fixture/releases/download/v${version}/"
+          (
+            cd "$fixture/releases/download/v${version}"
+            sha256sum "${archive}" > SHA256SUMS
+          )
+          sed "s|^RELEASE_BASE_URL=.*|RELEASE_BASE_URL=\"file://${fixture}/releases\"|" install.sh > "$RUNNER_TEMP/install-local.sh"
+          sh "$RUNNER_TEMP/install-local.sh" --version "${version}" --dir "${install_dir}"
+          test "$("${install_dir}/tfm" --version)" = "tfm v${version}"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfm-${{ matrix.arch }}
+          path: dist/tfm-*-linux-${{ matrix.arch }}.gz
+          retention-days: 1
+
+  publish:
+    name: Publish release assets
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Build checksums and stamped installer
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test -f "dist/tfm-${version}-linux-x86_64.gz"
+          test -f "dist/tfm-${version}-linux-aarch64.gz"
+          (
+            cd dist
+            sha256sum "tfm-${version}-linux-x86_64.gz" "tfm-${version}-linux-aarch64.gz" > SHA256SUMS
+          )
+          sed "s|^DEFAULT_RELEASE_TAG=.*|DEFAULT_RELEASE_TAG=\"${GITHUB_REF_NAME}\"|" install.sh > dist/install.sh
+          chmod 0755 dist/install.sh
+          grep -qx "DEFAULT_RELEASE_TAG=\"${GITHUB_REF_NAME}\"" dist/install.sh
+          ls -l dist
+
+      - name: Publish assets on tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" dist/tfm-*.gz dist/SHA256SUMS dist/install.sh --clobber
+          else
+            gh release create "${tag}" dist/tfm-*.gz dist/SHA256SUMS dist/install.sh \
+              --title "${tag}" --generate-notes --verify-tag
+          fi

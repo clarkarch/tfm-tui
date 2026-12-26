@@ -34,12 +34,45 @@ Terminal file manager for Linux, written in Rust.
 ## Requirements
 
 - Linux.
+- Prebuilt releases: x86_64 or aarch64 with glibc 2.35 or newer.
 - Modern terminal with image support.
 
 ## Install
 
 ```sh
-cargo install tfm-tui
+curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh
+```
+
+Install a pinned release. The release's own script defaults to that tag:
+
+```sh
+curl -fsSL https://github.com/clarkarch/tfm-tui/releases/download/v2.0.0/install.sh | sh
+```
+
+Choose another directory with `--dir`, or pass any flag through `sh -s --`:
+
+```sh
+curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --dir "$HOME/bin"
+```
+
+Re-run the installer to upgrade. It verifies SHA-256, smoke-tests the binary, and replaces it atomically without prompts.
+
+Remove the binary and its settings, sessions, and caches:
+
+```sh
+curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+Keep settings, sessions, and caches:
+
+```sh
+curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --uninstall --keep-data
+```
+
+Install from source instead:
+
+```sh
+cargo install --locked tfm-tui
 ```
 
 ## Build
