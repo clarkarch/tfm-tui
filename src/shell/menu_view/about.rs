@@ -17,6 +17,7 @@
 //!
 //! ## Invariants
 //!
+//! - Rows use the same centered 39-cell block as the Properties dialog.
 //! - Main-page labels use 14 cells; Credits labels use 20 cells.
 //! - Values truncate before a fixed two-cell trailing marker slot.
 //! - The Back row is fixed above the Credits scroller.
@@ -40,6 +41,8 @@ use std::cell::Cell;
 
 /// The hero logo cell slot.
 const LOGO_SLOT: IconSlotSize = IconSlotSize::new(8, 4);
+/// The centered label/value block width, shared with the Properties dialog.
+const ROW_BLOCK_WIDTH: u16 = 39;
 /// The main-page label column.
 const MAIN_LABEL_WIDTH: u16 = 14;
 /// The Credits-page label column.
@@ -182,7 +185,6 @@ pub(super) struct AboutWidgets {
     headings: Vec<HeadingWidget>,
     credits_scroll: ScrollBox,
     wheel_stride: Rc<Cell<u16>>,
-    content_width: u16,
     content_height: u16,
     page: AboutPage,
     theme: OpenTheme,
@@ -210,12 +212,16 @@ fn mount_logo_into(icon: &mut IconView, bytes: &[u8]) {
 }
 
 fn build_heading(app: &App, theme: &OpenTheme, title: &str) -> HeadingWidget {
-    let text = Text::new(app, format!(" {title}"))
-        .fg(theme.muted)
+    let text = Text::new(app, title).fg(theme.muted).width(ROW_BLOCK_WIDTH).truncate(true).selectable(false);
+    let inner = View::new(app).row().height(1).width(ROW_BLOCK_WIDTH).shrink(0.0).bg(theme.surface).child(&text);
+    let root = View::new(app)
+        .row()
+        .height(1)
         .width(Length::Percent(100.0))
-        .truncate(true)
-        .selectable(false);
-    let root = View::new(app).row().height(1).width(Length::Percent(100.0)).shrink(0.0).bg(theme.surface).child(&text);
+        .justify(Justify::Center)
+        .shrink(0.0)
+        .bg(theme.surface)
+        .child(&inner);
     HeadingWidget { root, text }
 }
 
@@ -224,11 +230,11 @@ fn build_main_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, field: MainFie
     let row = build_labeled_row(
         app,
         &LabeledRowSpec {
-            label: &format!(" {}", field.label()),
+            label: field.label(),
             value: &field.value(&UpdateStatus::Idle),
             label_width: MAIN_LABEL_WIDTH,
-            value_budget: 24,
-            width: RowWidth::Fill,
+            value_budget: ROW_BLOCK_WIDTH - MAIN_LABEL_WIDTH - MARKER_WIDTH,
+            width: RowWidth::FixedCenter(ROW_BLOCK_WIDTH),
             marker: Some((field.marker(), MARKER_WIDTH)),
             label_fg: theme.foreground,
             value_fg: theme.muted,
@@ -257,11 +263,11 @@ fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: Cred
     let row = build_labeled_row(
         app,
         &LabeledRowSpec {
-            label: &format!(" {}", credit.label()),
+            label: credit.label(),
             value: credit.value(),
             label_width: CREDITS_LABEL_WIDTH,
-            value_budget: 18,
-            width: RowWidth::Fill,
+            value_budget: ROW_BLOCK_WIDTH - CREDITS_LABEL_WIDTH - MARKER_WIDTH,
+            width: RowWidth::FixedCenter(ROW_BLOCK_WIDTH),
             marker: Some((credit.marker(), MARKER_WIDTH)),
             label_fg: theme.foreground,
             value_fg: theme.muted,
@@ -366,7 +372,6 @@ pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme
         headings,
         credits_scroll,
         wheel_stride,
-        content_width: 46,
         content_height: 14,
         page: AboutPage::Main,
         theme: *theme,
@@ -401,7 +406,6 @@ impl AboutWidgets {
 
     /// Size the pages and the Credits scroller for the live content box.
     pub(super) fn apply_layout(&mut self, content_width: u16, content_height: u16) {
-        self.content_width = content_width;
         self.content_height = content_height;
         let body_height = content_height.saturating_sub(2);
         self.root.width(content_width).height(body_height);
@@ -445,8 +449,8 @@ impl AboutWidgets {
         self.paint(view, &status, palette);
     }
 
-    fn value_room(&self, label_width: u16) -> u16 {
-        self.content_width.saturating_sub(label_width).saturating_sub(MARKER_WIDTH)
+    fn value_room(label_width: u16) -> u16 {
+        ROW_BLOCK_WIDTH.saturating_sub(label_width).saturating_sub(MARKER_WIDTH)
     }
 
     fn paint(&self, view: AboutView, status: &UpdateStatus, palette: &AboutPalette) {
@@ -464,12 +468,11 @@ impl AboutWidgets {
             AboutView::Main { selected } => Some(selected),
             AboutView::Credits { .. } => None,
         };
-        let main_budget = self.value_room(MAIN_LABEL_WIDTH);
+        let main_budget = Self::value_room(MAIN_LABEL_WIDTH);
         for widget in &self.main_rows {
             let selectable = widget.field.row();
             let selected = selectable.is_some_and(|row| main_selected == Some(row));
-            let prefix = if selected { "▸" } else { " " };
-            let label = format!("{prefix}{}", widget.field.label());
+            let label = if selected { format!("▸{}", widget.field.label()) } else { widget.field.label().to_owned() };
             let value = widget.field.value(status);
             let marker = widget.field.marker();
             paint_labeled(
@@ -488,12 +491,12 @@ impl AboutWidgets {
             AboutView::Credits { selected } => Some(selected),
             AboutView::Main { .. } => None,
         };
-        let credit_budget = self.value_room(CREDITS_LABEL_WIDTH);
+        let credit_budget = Self::value_room(CREDITS_LABEL_WIDTH);
         let back_selected = credit_selected == Some(CreditRow::Back);
-        let back_label = format!("{}← About", if back_selected { "▸" } else { " " });
+        let back_label = if back_selected { "▸← About" } else { "← About" };
         paint_labeled(
             &self.back_row.row,
-            &back_label,
+            back_label,
             "",
             "",
             CREDITS_LABEL_WIDTH,
@@ -503,8 +506,8 @@ impl AboutWidgets {
         );
         for widget in &self.credit_rows {
             let selected = credit_selected == Some(widget.credit);
-            let prefix = if selected { "▸" } else { " " };
-            let label = format!("{prefix}{}", widget.credit.label());
+            let label =
+                if selected { format!("▸{}", widget.credit.label()) } else { widget.credit.label().to_owned() };
             paint_labeled(
                 &widget.row,
                 &label,
@@ -682,6 +685,7 @@ mod tests {
         let website_line = text.lines().position(|line| line.contains("Website")).expect("website row");
         let source = text.lines().nth(website_line).expect("line");
         let column = source[..source.find("Website").expect("website")].chars().count();
+        assert_eq!(column, 4, "the row block centers in the 46-cell panel like Properties");
         let cell = frame
             .cell(u32::try_from(column).expect("column"), u32::try_from(website_line).expect("row"))
             .expect("cell");
@@ -703,7 +707,6 @@ mod tests {
         let app = TestApp::new(46, 16);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
-        widgets.apply_layout(36, 16);
         let text = app.render().text();
         let website = text.lines().find(|line| line.contains("Website")).expect("website row");
         assert!(website.contains('…'), "the long URL truncates with the ellipsis:\n{website}");

@@ -2,9 +2,8 @@
 //!
 //! ## States
 //!
-//! One row is built once with a [`RowWidth`]: either a fixed centered column
-//! block or a full-width filling row. An optional trailing marker slot is
-//! reserved after the value.
+//! One row is built once with a [`RowWidth`] fixed centered column block. An
+//! optional trailing marker slot is reserved after the value.
 //!
 //! ## Events
 //!
@@ -34,8 +33,6 @@ use opentui::prelude::{
 pub(crate) enum RowWidth {
     /// A fixed-width inner row centered in the full row.
     FixedCenter(u16),
-    /// An inner row that fills the available width.
-    Fill,
 }
 
 /// The initial content and palette for one label/value row.
@@ -72,7 +69,7 @@ pub(crate) struct LabeledRowSpec<'a> {
 pub(crate) struct LabeledRow {
     /// The outer full-width row.
     pub(crate) root: View,
-    /// The inner fixed or filling row.
+    /// The inner fixed-width centered row.
     pub(crate) inner: View,
     /// The label text.
     pub(crate) label: Text,
@@ -84,15 +81,9 @@ pub(crate) struct LabeledRow {
 
 /// Build one shared label/value row.
 pub(crate) fn build_labeled_row(app: &App, spec: &LabeledRowSpec<'_>) -> LabeledRow {
-    let root = View::new(app).row().height(1).width(Length::Percent(100.0)).shrink(0.0);
-    if matches!(spec.width, RowWidth::FixedCenter(_)) {
-        root.justify(Justify::Center);
-    }
-    let inner = View::new(app).row().height(1).shrink(0.0).bg(spec.background).mouse_pointer(spec.pointer);
-    match spec.width {
-        RowWidth::FixedCenter(width) => inner.width(width),
-        RowWidth::Fill => inner.width(Length::Percent(100.0)),
-    };
+    let root = View::new(app).row().height(1).width(Length::Percent(100.0)).justify(Justify::Center).shrink(0.0);
+    let RowWidth::FixedCenter(width) = spec.width;
+    let inner = View::new(app).row().height(1).width(width).shrink(0.0).bg(spec.background).mouse_pointer(spec.pointer);
     let label = Text::new(app, truncate_chars(spec.label, usize::from(spec.label_width)))
         .height(1)
         .width(spec.label_width)
@@ -196,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn properties_geometry_stays_centered_10_and_28_while_about_fills_its_row() {
+    fn properties_and_about_share_the_centered_39_cell_block() {
         let app = TestApp::new(60, 2);
         let theme = Theme::dark();
         let props = build_labeled_row(
@@ -224,15 +215,15 @@ mod tests {
         assert_eq!(label_column, 11, "the 39-cell block centers in 60 columns");
         assert_eq!(value_column, label_column + 10, "the label column is 10 cells");
 
-        let about_app = TestApp::new(40, 2);
+        let about_app = TestApp::new(46, 2);
         let about = build_labeled_row(
             &about_app,
             &LabeledRowSpec {
                 label: "Label",
                 value: "Value",
                 label_width: 14,
-                value_budget: 24,
-                width: RowWidth::Fill,
+                value_budget: 23,
+                width: RowWidth::FixedCenter(39),
                 marker: Some(("↗", 2)),
                 label_fg: theme.muted,
                 value_fg: theme.accent,
@@ -249,19 +240,19 @@ mod tests {
         let (about_label, _) = columns(&about_frame, "Label");
         let (about_value, _) = columns(&about_frame, "Value");
         let (about_marker, _) = columns(&about_frame, "↗");
-        assert_eq!(about_label, 0, "About fills the row from the left edge");
-        assert_eq!(about_value, 14, "the About label column is 14 cells");
-        assert_eq!(about_marker, 39, "the marker sits in the rightmost two-cell slot");
+        assert_eq!(about_label, 4, "About centers the same 39-cell block as Properties");
+        assert_eq!(about_value, 18, "the About label column is 14 cells");
+        assert_eq!(about_marker, 42, "the marker sits in the rightmost two-cell slot");
 
-        let credits_app = TestApp::new(40, 2);
+        let credits_app = TestApp::new(46, 2);
         let credits = build_labeled_row(
             &credits_app,
             &LabeledRowSpec {
                 label: "tree-sitter-toml-ng",
                 value: "crates.io",
                 label_width: 20,
-                value_budget: 18,
-                width: RowWidth::Fill,
+                value_budget: 17,
+                width: RowWidth::FixedCenter(39),
                 marker: Some(("↗", 2)),
                 label_fg: theme.muted,
                 value_fg: theme.accent,
@@ -275,13 +266,13 @@ mod tests {
         let credits_frame = credits_app.render();
         let (credits_label, _) = columns(&credits_frame, "tree-sitter-toml-ng");
         let (credits_value, _) = columns(&credits_frame, "crates.io");
-        assert_eq!(credits_label, 0, "the longest crate label fits its 20-cell column");
-        assert_eq!(credits_value, 20, "the Credits value column starts after 20 label cells");
+        assert_eq!(credits_label, 4, "the longest crate label fits its 20-cell column");
+        assert_eq!(credits_value, 24, "the Credits value column starts after 20 label cells");
     }
 
     #[test]
     fn the_shared_clickable_row_stops_propagation_and_activates() {
-        let app = TestApp::new(40, 2);
+        let app = TestApp::new(46, 2);
         let theme = Theme::dark();
         let row = build_labeled_row(
             &app,
@@ -289,8 +280,8 @@ mod tests {
                 label: " Owner",
                 value: "tfm",
                 label_width: 14,
-                value_budget: 24,
-                width: RowWidth::Fill,
+                value_budget: 23,
+                width: RowWidth::FixedCenter(39),
                 marker: Some(("↗", 2)),
                 label_fg: theme.muted,
                 value_fg: theme.accent,
@@ -306,7 +297,7 @@ mod tests {
         app.root().add(&row.root);
         let frame = app.render();
         let (x, y) = columns(&frame, "tfm");
-        assert_eq!(x, 14);
+        assert_eq!(x, 18);
         assert_eq!(y, 0);
         app.click(u16::try_from(x).expect("column"), u16::try_from(y).expect("row"));
         assert_eq!(clicks.get(), 1, "one click activates one row");
@@ -341,7 +332,7 @@ mod tests {
 
     #[test]
     fn painting_with_the_option_palette_uses_selected_and_resting_colors() {
-        let app = TestApp::new(40, 2);
+        let app = TestApp::new(46, 2);
         let theme = Theme::dark();
         let resolved = resolved();
         let surface = crate::shell::theme_adapter::to_open_color(resolved.surface_raised);
@@ -351,8 +342,8 @@ mod tests {
                 label: " Credits",
                 value: "OpenTUI",
                 label_width: 14,
-                value_budget: 24,
-                width: RowWidth::Fill,
+                value_budget: 23,
+                width: RowWidth::FixedCenter(39),
                 marker: Some(("›", 2)),
                 label_fg: theme.muted,
                 value_fg: theme.accent,
