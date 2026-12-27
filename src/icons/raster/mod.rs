@@ -171,6 +171,22 @@ mod tests {
     }
 
     #[test]
+    fn flattening_pixels_composites_over_the_background() {
+        let pixels = super::RgbaPixels::from_rgba(3, 1, vec![0, 0, 0, 0, 200, 40, 20, 255, 200, 40, 20, 128])
+            .expect("the pixels are valid");
+
+        let flattened = pixels.flattened(Color::from_rgb(10, 20, 30));
+
+        assert_eq!(
+            flattened.bytes(),
+            &[10, 20, 30, 255, 200, 40, 20, 255, 105, 30, 25, 255],
+            "transparent pixels take the backdrop, opaque pixels stay, partial pixels blend"
+        );
+        let over_none = pixels.flattened(Color::from_rgb(10, 20, 30));
+        assert!(over_none.bytes().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
     fn straight_alpha_keeps_transparent_pixels_transparent() {
         let pixels = rasterizer()
             .rasterize(

@@ -3993,6 +3993,39 @@ mod tests {
     }
 
     #[test]
+    fn a_transparent_preview_image_mounts_opaque_over_the_pane_surface() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("photo.png"), thumbnail_png()).expect("the fixture writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::FocusFirst);
+        open_preview(&app, &runtime);
+        assert_eq!(wait_preview_body(&app, &runtime, "image"), "image", "the image preview mounts");
+
+        let mut mounted = None;
+        for _ in 0..1000 {
+            let _ = app.render();
+            app.advance(Duration::from_millis(10));
+            mounted = runtime.borrow_mut().view.preview_mut().image_pixels();
+            if mounted.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let pixels = mounted.expect("the preview thumbnail mounts");
+        let surface = crate::shell::theme_adapter::to_open_color(runtime.borrow().published_theme.surface_raised);
+        let expected = crate::icons::raster::RgbaPixels::from_rgba(1, 1, vec![180, 180, 180, 180])
+            .expect("the fixture pixel is valid")
+            .flattened(runtime.borrow().published_theme.surface_raised);
+        assert_eq!(
+            &pixels[..4],
+            expected.bytes(),
+            "the semi-transparent fixture blends over the preview surface, not terminal bg {surface:?}"
+        );
+        assert_eq!(pixels[3], 255, "the flattened preview image is opaque");
+    }
+
+    #[test]
     fn a_reused_slot_with_a_different_image_clears_the_old_raster() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();

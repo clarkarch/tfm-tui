@@ -37,9 +37,11 @@
 use super::{RuntimeEvent, ShellLayout, ShellRuntime, ThumbnailDecision};
 use crate::browser::Focus;
 use crate::config::preview::{InfoMode, MarkdownStyle};
+use crate::config::{TransparentBg, UiStyle};
 use crate::fs::listing::{Entry, EntryAccess, EntryKind};
 use crate::fs::location::Location;
 use crate::preview::{ContentKey, FOLDER_CAP};
+use crate::theme::{Color, ResolvedTheme};
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, ScrollAction};
 use std::path::{Path, PathBuf};
@@ -64,6 +66,22 @@ fn preview_denied(target: &crate::preview::PreviewTarget, content: Option<&crate
 
 /// The debounce before a newly focused item is read.
 const DEBOUNCE: Duration = Duration::from_millis(60);
+
+/// The opaque surface behind a preview image, or `None` when the transparent
+/// canvas should show the terminal background through it.
+fn preview_image_background(
+    transparent_bg: TransparentBg,
+    ui_style: UiStyle,
+    resolved: &ResolvedTheme,
+) -> Option<Color> {
+    if transparent_bg == TransparentBg::Force {
+        return None;
+    }
+    Some(match ui_style {
+        UiStyle::Solid => resolved.surface_raised,
+        UiStyle::Outline => crate::shell::theme_adapter::canvas_color(resolved, TransparentBg::Off),
+    })
+}
 
 /// One background preview read.
 struct PreviewJob {
@@ -595,6 +613,27 @@ impl ShellRuntime {
         )
     }
 
+    /// Mount preview pixels over the pane surface so a transparent image
+    /// cannot show a terminal-background square through its alpha hole.
+    fn mount_preview_image(&mut self, pixels: &crate::thumbs::ThumbnailPixels) -> bool {
+        let fit = self.thumbs.image_fit();
+        let raster_generation = self.icon_runtime.generation();
+        let shade = self.icon_runtime.scrim_shade();
+        let mode = self.state.icons().mode();
+        let background =
+            preview_image_background(self.state.transparent_bg(), self.state.ui_style(), &self.published_theme);
+        let flattened = background.map(|background| pixels.flattened(background));
+        let source = flattened.as_ref().unwrap_or(pixels);
+        let image = self.view.preview_mut().image_mut();
+        self.icon_runtime.apply_protocol(image, mode);
+        image.set_scrim_shade(shade);
+        if image.mount_thumbnail(source, fit, raster_generation).is_ok() {
+            self.view.preview_mut().show_image();
+            return true;
+        }
+        false
+    }
+
     /// One preview thumbnail settled.
     pub(super) fn preview_thumbnail_ready(
         &mut self,
@@ -605,24 +644,16 @@ impl ShellRuntime {
         if !self.preview.accepts(generation) {
             return;
         }
-        let fit = self.thumbs.image_fit();
-        let raster_generation = self.icon_runtime.generation();
-        let shade = self.icon_runtime.scrim_shade();
-        let mode = self.state.icons().mode();
-        let image = self.view.preview_mut().image_mut();
-        self.icon_runtime.apply_protocol(image, mode);
-        image.set_scrim_shade(shade);
-        let mounted = image.mount_thumbnail(pixels, fit, raster_generation);
-        if mounted.is_ok() {
+        if self.mount_preview_image(pixels) {
             self.preview.thumbnail = Some(key.clone());
-            self.view.preview_mut().show_image();
         }
     }
 
-    /// Re-mount the visible preview thumbnail after the scrim shade changed.
+    /// Re-mount the visible preview thumbnail after the scrim shade or the
+    /// pane surface changed.
     ///
     /// The pixels come from the unshaded cache; only the mounted copy carries
-    /// the new shade, so the scrim never rewrites the shared cache.
+    /// the new shade and surface, so changes never rewrite the shared cache.
     pub(super) fn remount_preview_thumbnail(&mut self) {
         let Some(key) = self.preview.thumbnail.clone() else {
             return;
@@ -630,16 +661,7 @@ impl ShellRuntime {
         let Some(pixels) = self.thumbs.cached_pixels(&key) else {
             return;
         };
-        let fit = self.thumbs.image_fit();
-        let raster_generation = self.icon_runtime.generation();
-        let shade = self.icon_runtime.scrim_shade();
-        let mode = self.state.icons().mode();
-        let image = self.view.preview_mut().image_mut();
-        self.icon_runtime.apply_protocol(image, mode);
-        image.set_scrim_shade(shade);
-        if image.mount_thumbnail(&pixels, fit, raster_generation).is_ok() {
-            self.view.preview_mut().show_image();
-        }
+        let _ = self.mount_preview_image(&pixels);
     }
 
     /// One preview thumbnail failed; say so instead of leaving a blank slot.
@@ -748,13 +770,38 @@ impl ShellRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_key_is_current, resolve_target, scroll_action};
+    use super::{cached_key_is_current, preview_image_background, resolve_target, scroll_action};
+    use crate::config::{TransparentBg, UiStyle};
     use crate::fs::listing::{Entry, EntryAccess, EntryKind};
     use crate::fs::location::Location;
     use crate::keys::action::Action;
     use crate::preview::{ContentKey, PreviewTarget};
+    use crate::theme::{TerminalThemeInput, ThemeSettings, resolve};
     use opentui::prelude::ScrollAction;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_preview_image_flattens_onto_the_pane_surface_except_under_force() {
+        let resolved = *resolve(&ThemeSettings::default(), &TerminalThemeInput::new())
+            .expect("the default theme resolves")
+            .theme();
+
+        assert_eq!(
+            preview_image_background(TransparentBg::Off, UiStyle::Solid, &resolved),
+            Some(resolved.surface_raised),
+            "solid off paints the preview pane surface"
+        );
+        assert_eq!(
+            preview_image_background(TransparentBg::Off, UiStyle::Outline, &resolved),
+            Some(crate::shell::theme_adapter::canvas_color(&resolved, TransparentBg::Off)),
+            "outline off paints the workspace canvas behind the preview"
+        );
+        assert_eq!(
+            preview_image_background(TransparentBg::Force, UiStyle::Solid, &resolved),
+            None,
+            "force keeps alpha so the terminal background shows through"
+        );
+    }
 
     fn entry(size: Option<u64>, modified: Option<std::time::SystemTime>) -> Entry {
         Entry {

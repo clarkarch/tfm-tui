@@ -218,6 +218,12 @@ impl PreviewView {
         &mut self.image
     }
 
+    /// The mounted preview image's pixels, for tests.
+    #[cfg(test)]
+    pub(crate) fn image_pixels(&self) -> Option<Vec<u8>> {
+        self.image.mounted_pixels()
+    }
+
     /// Repaint the header and reserve its rows.
     pub(crate) fn show_info(&mut self, paint: &InfoPaint<'_>) {
         self.name.set_text(paint.name.unwrap_or_default().to_owned());

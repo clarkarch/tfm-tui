@@ -576,6 +576,9 @@ impl ShellRuntime {
         // black today, so a future tinted fill needs no new call site.
         let _ = super::effects::scrim::sync(self, cx.app());
         self.repaint_icon_surfaces(cx.app());
+        // A transparent preview image is flattened onto the pane surface, so
+        // the cached pixels mount again over the new surface color.
+        self.remount_preview_thumbnail();
     }
 }
 

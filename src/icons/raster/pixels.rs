@@ -1,6 +1,7 @@
 //! Raster pixel and coverage buffers with their validated constructors.
 
 use super::errors::RasterError;
+use crate::theme::Color;
 
 const MAX_RASTER_DIMENSION: u32 = 256;
 const MIN_RASTER_DIMENSION: u32 = 1;
@@ -157,6 +158,42 @@ impl RgbaPixels {
         let mut bytes = Vec::with_capacity(self.bytes.len());
         for &[red, green, blue, alpha] in self.bytes.as_chunks::<4>().0 {
             bytes.extend_from_slice(&[channel(red), channel(green), channel(blue), alpha]);
+        }
+        Self { width: self.width, height: self.height, bytes }
+    }
+
+    /// Composite the pixels over `background` and return straight-alpha RGBA.
+    ///
+    /// An opaque background makes the result fully opaque. A translucent one
+    /// stays translucent where the source does not cover it.
+    #[must_use]
+    pub fn flattened(&self, background: Color) -> Self {
+        let (red_bg, green_bg, blue_bg) = (background.red(), background.green(), background.blue());
+        let background_alpha = u32::from(background.alpha());
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        for &[red, green, blue, alpha] in self.bytes.as_chunks::<4>().0 {
+            let foreground_alpha = u32::from(alpha);
+            let inverse = 255_u32.saturating_sub(foreground_alpha);
+            let foreground_weight = foreground_alpha * 255;
+            let background_weight = background_alpha * inverse;
+            let denominator = foreground_weight + background_weight;
+            if denominator == 0 {
+                bytes.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let channel = |foreground: u8, backdrop: u8| -> u8 {
+                let weighted = u32::from(foreground) * foreground_weight
+                    + u32::from(backdrop) * background_weight
+                    + denominator / 2;
+                u8::try_from(weighted / denominator).unwrap_or(255)
+            };
+            let out_alpha = u8::try_from((denominator + 127) / 255).unwrap_or(255);
+            bytes.extend_from_slice(&[
+                channel(red, red_bg),
+                channel(green, green_bg),
+                channel(blue, blue_bg),
+                out_alpha,
+            ]);
         }
         Self { width: self.width, height: self.height, bytes }
     }
