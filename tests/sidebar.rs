@@ -632,13 +632,13 @@ fn recent_starred_and_trash_places_render_and_open() -> TestResult {
     assert!(text.contains("recent.txt"), "the recent listing loads from the xbel:\n{text}");
     assert!(text.contains("0 selected"), "the listing counts:\n{text}");
 
-    // A virtual place has no filesystem parent; alt+up goes home.
+    // A virtual place has no filesystem parent; backspace goes home.
     app.press("right");
     let settled = shell.settled_count();
-    app.press("alt+up");
+    app.press("backspace");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "home loads");
     let frame = app.render();
-    assert!(frame.row(0).contains("Home"), "alt+up from recent goes home:\n{}", frame.text());
+    assert!(frame.row(0).contains("Home"), "backspace from recent goes home:\n{}", frame.text());
 
     let (x, y) = find_sidebar(&app.render(), "Starred")?;
     let settled = shell.settled_count();

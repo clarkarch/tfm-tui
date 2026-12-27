@@ -142,6 +142,7 @@ const EXPLORER_OVERRIDES: &[(Action, &[&str])] = &[
     (Action::Trash, &["delete", "ctrl+d"]),
     (Action::Redo, &["ctrl+y"]),
     (Action::PathEditor, &["alt+d", "ctrl+l", "f4"]),
+    (Action::Parent, &["alt+up"]),
     (Action::HistoryBack, &["alt+left", "backspace"]),
     (Action::Search, &["ctrl+e", "ctrl+f", "f3"]),
     (Action::ToggleSelection, &["ctrl+space"]),
@@ -206,6 +207,7 @@ const DOLPHIN_OVERRIDES: &[(Action, &[&str])] = &[
     (Action::Copy, &["ctrl+c", "ctrl+insert"]),
     (Action::Paste, &["ctrl+v", "shift+insert"]),
     (Action::PathEditor, &["ctrl+l", "alt+d", "f6"]),
+    (Action::Parent, &["alt+up"]),
     (Action::HistoryBack, &["alt+left", "backspace"]),
     (Action::Search, &["ctrl+f", "ctrl+i", "/"]),
     (Action::InvertSelection, &["ctrl+shift+a"]),
@@ -233,6 +235,7 @@ const THUNAR_OVERRIDES: &[(Action, &[&str])] = &[
     (Action::Copy, &["ctrl+c", "ctrl+insert"]),
     (Action::Paste, &["ctrl+v", "shift+insert"]),
     (Action::Duplicate, &[]),
+    (Action::Parent, &["alt+up"]),
     (Action::HistoryBack, &["alt+left", "backspace"]),
     (Action::PathEditor, &["ctrl+l", "alt+d"]),
     (Action::Open, &["enter", "ctrl+o"]),
@@ -474,7 +477,7 @@ mod tests {
         assert_eq!(table.get(Action::OpenWith), ["ctrl+shift+o"]);
         assert_eq!(table.get(Action::Run), ["ctrl+enter"]);
         assert_eq!(table.get(Action::RunInTerminal), ["ctrl+shift+enter"]);
-        assert_eq!(table.get(Action::Parent), ["alt+up"]);
+        assert_eq!(table.get(Action::Parent), ["backspace"]);
         assert_eq!(table.get(Action::InvertSelection), ["ctrl+shift+i"]);
         assert_eq!(table.get(Action::ReloadPlaces), ["ctrl+shift+r"]);
         assert_eq!(table.get(Action::TogglePreview), ["alt+p"]);

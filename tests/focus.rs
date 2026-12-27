@@ -236,7 +236,7 @@ fn entering_a_folder_and_going_back_keeps_focus() -> TestResult {
     app.press("enter");
     app.advance(Duration::from_millis(300));
     assert_files_focus(&app, &shell, "entering a folder");
-    app.press("alt+up");
+    app.press("backspace");
     app.advance(Duration::from_millis(300));
     assert_files_focus(&app, &shell, "going back");
     Ok(())

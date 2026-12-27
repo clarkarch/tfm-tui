@@ -90,7 +90,7 @@ define_actions! {
     (Redo, "Redo the undone operation.", "file.redo", "Redo", "Redo the undone change.", &["ctrl+shift+z"]),
     (NewFile, "Create a new file.", "file.new-file", "New file", "Create a file in place.", &["ctrl+n"]),
     (NewFolder, "Create a new folder.", "file.new-folder", "New folder", "Create a folder in place.", &["ctrl+shift+n"]),
-    (Parent, "Open the parent directory.", "nav.parent", "Parent", "Go up one folder.", &["alt+up"]),
+    (Parent, "Open the parent directory.", "nav.parent", "Parent", "Go up one folder.", &["backspace"]),
     (HistoryBack, "Go back in history.", "nav.back", "Back", "Go to the previous place.", &["alt+left"]),
     (HistoryForward, "Go forward in history.", "nav.forward", "Forward", "Go to the next place.", &["alt+right"]),
     (Home, "Open the home directory.", "nav.home", "Home", "Go to your home folder.", &["alt+home"]),

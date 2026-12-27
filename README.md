@@ -109,7 +109,7 @@ tfm [OPTIONS] [PATH]
 - `ctrl+alt+tab` switch pane · `ctrl+shift+d` dual pane ·
   `ctrl+alt+c` / `ctrl+alt+m` copy or move to other pane
 - `ctrl+t` / `ctrl+w` new or close tab
-- `alt+up` parent · `alt+left` / `alt+right` history
+- `backspace` parent · `alt+left` / `alt+right` history
 - `alt+home` home · `ctrl+l` path
 - `ctrl+h` hidden files · `ctrl+b` sidebar · `ctrl+g` grid/list
 - `ctrl+=` / `ctrl+-` zoom · `ctrl+f` search · `f5` or `ctrl+r` refresh

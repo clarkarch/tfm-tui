@@ -526,12 +526,12 @@ fn a_double_click_opens_a_directory_and_parent_returns() -> TestResult {
     assert!(text.contains("0 selected"), "the empty folder loaded:\n{text}");
 
     let settled = shell.settled_count();
-    app.press("alt+up");
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "alt+up returns");
+    app.press("backspace");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "backspace returns");
     app.advance(Duration::from_millis(2600));
     let frame = app.render();
     let text = frame.text();
-    assert!(text.contains("alpha.txt"), "alt+up returned to the parent:\n{text}");
+    assert!(text.contains("alpha.txt"), "backspace returned to the parent:\n{text}");
     assert!(text.contains("0 selected"), "the parent listing restored:\n{text}");
     Ok(())
 }
@@ -2171,7 +2171,7 @@ fn a_navigation_reset_returns_to_the_top_row() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the subfolder opens");
     let settled = shell.settled_count();
-    app.press("alt+up");
+    app.press("backspace");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the parent opens again");
 
     let text = app.render().text();
@@ -2650,8 +2650,8 @@ fn a_rebuild_under_a_stationary_pointer_does_not_hover_a_tile() -> TestResult {
     app.press("enter");
     assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "the folder opens");
     let settled = shell.settled_count();
-    app.press("alt+up");
-    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "alt+up returns");
+    app.press("backspace");
+    assert!(app.wait_until(Duration::from_secs(5), || shell.settled_count() > settled), "backspace returns");
 
     let returned = app.render();
     let under = returned.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("cell"))?.bg;
