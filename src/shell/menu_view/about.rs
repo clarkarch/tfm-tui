@@ -23,11 +23,14 @@
 //! - The Back row is fixed above the Credits scroller.
 //! - Section headings are muted and not clickable.
 //! - The logo decodes once at construction; a failure leaves an empty slot.
+//! - The logo composites over the panel surface so its transparent corners
+//!   never show a terminal-background square.
 
 use super::{
     App, AppProxy, Color, Container, FlexDirection, Justify, MousePointer, OpenTheme, Rc, RuntimeEvent, ScrollBox,
     Text, View, Widget,
 };
+use crate::icons::raster::RgbaPixels;
 use crate::icons::runtime::{IconSlotSize, NOMINAL_CELL_HEIGHT, NOMINAL_CELL_WIDTH};
 use crate::icons::view::IconView;
 use crate::shell::labeled_row::{LabeledRow, LabeledRowSpec, RowWidth, build_labeled_row};
@@ -177,6 +180,7 @@ pub(super) struct AboutWidgets {
     credits_page: View,
     #[allow(dead_code, reason = "the mounted logo widget is retained for tests and repaint ownership")]
     logo: IconView,
+    logo_pixels: Option<RgbaPixels>,
     wordmark: Text,
     subtitle: Text,
     main_rows: Vec<MainRowWidget>,
@@ -192,23 +196,28 @@ pub(super) struct AboutWidgets {
     last_status: UpdateStatus,
 }
 
-fn build_logo(app: &App) -> IconView {
-    let mut icon = IconView::new(app, LOGO_SLOT.width(), LOGO_SLOT.height());
-    icon.exempt_from_dim();
-    mount_logo_into(&mut icon, LOGO_BYTES);
-    icon
-}
-
-fn mount_logo_into(icon: &mut IconView, bytes: &[u8]) {
+fn decode_logo(bytes: &[u8]) -> Option<RgbaPixels> {
     let target = crate::thumbs::ThumbnailBox::from_cells(
         LOGO_SLOT.width(),
         LOGO_SLOT.height(),
         NOMINAL_CELL_WIDTH,
         NOMINAL_CELL_HEIGHT,
     );
-    if let Ok(pixels) = crate::thumbs::decode::decode(bytes, target) {
-        let _ = icon.mount_raster(&pixels, 1);
+    crate::thumbs::decode::decode(bytes, target).ok()
+}
+
+fn build_logo(app: &App, pixels: Option<&RgbaPixels>, surface: Color) -> IconView {
+    let mut icon = IconView::new(app, LOGO_SLOT.width(), LOGO_SLOT.height());
+    icon.exempt_from_dim();
+    if let Some(pixels) = pixels {
+        mount_logo_into(&mut icon, pixels, surface);
     }
+    icon
+}
+
+fn mount_logo_into(icon: &mut IconView, pixels: &RgbaPixels, surface: Color) {
+    let flattened = pixels.flattened(theme_adapter::from_open_color(surface));
+    let _ = icon.mount_raster(&flattened, 1);
 }
 
 fn build_heading(app: &App, theme: &OpenTheme, title: &str) -> HeadingWidget {
@@ -289,7 +298,8 @@ fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: Cred
 pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme) -> AboutWidgets {
     let root = View::new(app).column().width(Length::Percent(100.0)).visible(false);
 
-    let logo = build_logo(app);
+    let logo_pixels = decode_logo(LOGO_BYTES);
+    let logo = build_logo(app, logo_pixels.as_ref(), theme.surface);
     let logo_row = View::new(app)
         .row()
         .height(LOGO_SLOT.height())
@@ -357,6 +367,7 @@ pub(super) fn build_about_content(app: &App, proxy: &AppProxy, theme: &OpenTheme
         main,
         credits_page,
         logo,
+        logo_pixels,
         wordmark,
         subtitle,
         main_rows,
@@ -382,6 +393,7 @@ impl AboutWidgets {
     /// Repaint every About row and surface from the live theme.
     pub(super) fn apply_theme(&mut self, theme: &OpenTheme) {
         self.theme = *theme;
+        self.remount_logo(theme.surface);
         let palette = AboutPalette::from_theme(theme);
         let view = self.last_view;
         let status = self.last_status.clone();
@@ -390,11 +402,18 @@ impl AboutWidgets {
 
     /// Repaint the panel background after an interface-style change.
     pub(super) fn apply_surface(&mut self, surface: Color) {
+        self.remount_logo(surface);
         let mut palette = AboutPalette::from_theme(&self.theme);
         palette.surface = surface;
         let view = self.last_view;
         let status = self.last_status.clone();
         self.paint(view, &status, &palette);
+    }
+
+    fn remount_logo(&mut self, surface: Color) {
+        if let Some(pixels) = self.logo_pixels.as_ref() {
+            mount_logo_into(&mut self.logo, pixels, surface);
+        }
     }
 
     /// Size the pages and the Credits scroller for the live content box.
@@ -559,7 +578,7 @@ fn paint_labeled(
 
 #[cfg(test)]
 mod tests {
-    use super::{AboutWidgets, LOGO_BYTES, build_about_content, mount_logo_into};
+    use super::{AboutWidgets, LOGO_BYTES, build_about_content, decode_logo, mount_logo_into};
     use crate::icons::view::IconSlotPresentation;
     use crate::shell::state::{AboutRow, AboutView, CreditRow};
     use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings};
@@ -581,6 +600,25 @@ mod tests {
         widgets.root.visible(true);
         app.root().add(&widgets.root);
         (widgets, resolved)
+    }
+
+    fn logo_is_opaque_over(widgets: &AboutWidgets, surface: opentui::prelude::Color) {
+        let raw = decode_logo(LOGO_BYTES).expect("the logo decodes");
+        let mounted = widgets.logo.mounted_pixels().expect("the logo raster is mounted");
+        let mounted = mounted.as_chunks::<4>().0;
+        assert!(mounted.iter().all(|pixel| pixel[3] == 255), "the logo raster is fully opaque");
+        let mut transparent_seen = false;
+        for (source, output) in raw.bytes().as_chunks::<4>().0.iter().zip(mounted) {
+            if source[3] == 0 {
+                assert_eq!(
+                    output,
+                    &[surface.r, surface.g, surface.b, 255],
+                    "transparent pixels take the panel surface"
+                );
+                transparent_seen = true;
+            }
+        }
+        assert!(transparent_seen, "the logo SVG has transparent pixels to flatten");
     }
 
     #[test]
@@ -702,21 +740,24 @@ mod tests {
         assert!(github.contains('…'), "the long URL truncates with the ellipsis:\n{github}");
         assert!(github.contains('↗'), "the marker survives truncation:\n{github}");
         assert!(matches!(widgets.logo_presentation(), IconSlotPresentation::Raster), "the logo mounts");
+        logo_is_opaque_over(&widgets, crate::shell::theme_adapter::to_open_color(resolved.surface_raised));
 
         let empty = build_logo_with_invalid();
         // A decode failure and a mount failure both leave the slot empty.
         assert_eq!(empty, IconSlotPresentation::Empty);
         let mut icon = crate::icons::view::IconView::new(&app, 8, 4);
         icon.reject_next_raster_mount();
-        mount_logo_into(&mut icon, LOGO_BYTES);
+        let pixels = decode_logo(LOGO_BYTES).expect("the logo decodes");
+        mount_logo_into(&mut icon, &pixels, app.theme().surface);
         assert_eq!(icon.presentation(), IconSlotPresentation::Empty, "a mount failure leaves the slot empty");
     }
 
     fn build_logo_with_invalid() -> IconSlotPresentation {
         let app = TestApp::new(10, 4);
         let mut icon = crate::icons::view::IconView::new(&app, 8, 4);
-        mount_logo_into(&mut icon, b"not an svg");
-        let _ = LOGO_BYTES;
+        if let Some(pixels) = decode_logo(b"not an svg") {
+            mount_logo_into(&mut icon, &pixels, app.theme().surface);
+        }
         icon.presentation()
     }
 
@@ -743,6 +784,7 @@ mod tests {
         let next_resolved = *crate::theme::resolve(&next, &TerminalThemeInput::default()).expect("theme").theme();
         let next_open = crate::shell::theme_adapter::to_opentui(&next_resolved, crate::config::TransparentBg::Off);
         widgets.apply_theme(&next_open);
+        logo_is_opaque_over(&widgets, next_open.surface);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &next_resolved);
         let after = app.render();
         let cell =
