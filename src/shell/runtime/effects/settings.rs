@@ -21,16 +21,20 @@ pub(crate) fn config_changed(runtime: &mut ShellRuntime, app: &App, change: &Con
         runtime.reload_bindings(app);
         return;
     }
+    if let ConfigChange::KeymapPreset(preset) = change {
+        runtime.reload_bindings(app);
+        runtime.apply_preset_behavior(app, *preset, true);
+    }
     runtime.save_config(change);
 }
 
 /// Whether a change is applied live but never written back.
 ///
-/// A keymap preset or binding edit changes this session's table only; the
-/// config file stays as the user wrote it. Reset is the exception: it writes
-/// the whole default document, keys included, through its own save.
+/// A binding edit changes this session's table only; the config file stays as
+/// the user wrote it. Reset is the exception: it writes the whole default
+/// document, keys included, through its own save.
 pub(in crate::shell::runtime) const fn is_runtime_only(change: &ConfigChange) -> bool {
-    matches!(change, ConfigChange::Binding { .. } | ConfigChange::KeymapPreset(_))
+    matches!(change, ConfigChange::Binding { .. })
 }
 
 /// Exhaustiveness arm only: the `Cx` sink handles a live setting before

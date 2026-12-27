@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn overrides_apply_on_top_of_the_preset() {
         let mut config = KeyConfig::new(KeymapPreset::Yazi, Vec::new());
-        assert_eq!(config.binding_table().get(Action::Quit), ["q"]);
+        assert_eq!(config.binding_table().get(Action::Quit), ["ctrl+q", "q"]);
         config.set_binding(Action::Quit, vec!["ctrl+q".to_owned()]);
         assert_eq!(config.binding_table().get(Action::Quit), ["ctrl+q"]);
     }

@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_and_a_preset_stay_live_and_never_write_config() {
+    fn a_binding_stays_live_and_a_preset_saves_its_defaults() {
         use crate::keys::action::Action;
         use crate::keys::presets::KeymapPreset;
 
@@ -1330,16 +1330,13 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().writer =
             Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
-        let (jobs_tx, jobs) = channel::<u64>();
-        let processor: SaveProcessor = Arc::new(move |job: SaveJob| {
-            let _ = jobs_tx.send(job.generation());
-        });
-        runtime.borrow_mut().save.replace_processor(processor);
         let before = std::fs::read_to_string(&path).expect("the config reads");
 
         let binding = ConfigChange::Binding { action: Action::Quit, shortcuts: vec!["ctrl+q".to_owned()] };
         app.proxy().send(super::RuntimeEvent::KeyChange(binding)).expect("the binding sends");
         app.advance(Duration::ZERO);
+        assert_eq!(std::fs::read_to_string(&path).expect("the config reads"), before, "the binding stays live only");
+
         app.proxy()
             .send(super::RuntimeEvent::KeyChange(ConfigChange::KeymapPreset(KeymapPreset::Yazi)))
             .expect("the preset sends");
@@ -1352,9 +1349,21 @@ mod tests {
             "the binding applies live"
         );
         assert_eq!(runtime.state.key_config().preset(), KeymapPreset::Yazi, "the preset applies live");
-        assert!(jobs.try_recv().is_err(), "neither change queues a save");
+        assert!(!runtime.state.type_to_search(), "the yazi preset disables type-to-search live");
+        assert_eq!(
+            runtime.active_pane().tabs.browser().preferences().view,
+            crate::browser::ViewMode::List,
+            "the yazi preset switches to list live"
+        );
         drop(runtime);
-        assert_eq!(std::fs::read_to_string(&path).expect("the config reads"), before, "the file is untouched");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || std::fs::read_to_string(&path).is_ok_and(|text| {
+                text.contains("preset = \"yazi\"")
+                    && text.contains("view = \"list\"")
+                    && text.contains("type-to-search = false")
+            })),
+            "the preset and its defaults are saved"
+        );
     }
 
     #[test]

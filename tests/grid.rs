@@ -1423,32 +1423,87 @@ fn cancelling_a_capture_keeps_every_binding() -> TestResult {
 }
 
 #[test]
-fn the_preset_row_switches_keys_without_touching_the_view() -> TestResult {
+fn the_preset_row_applies_yazi_defaults_and_saves() -> TestResult {
     let tree = three_entries("preset")?;
     let (_cfg, config) = config_file("preset-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
     let app = TestApp::new(120, 24);
     let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
     settle_listing(&app, &shell);
+    assert!(!app.render().text().contains("1 B"), "the default grid has no size column");
 
     open_keys_rows(&app);
     app.press("left");
-    assert!(app.render().text().contains("Yazi"), "the preset row wraps to Yazi");
-    let saved = fs::read_to_string(&config)?;
-    assert!(!saved.contains("preset"), "the preset stays in this session:\n{saved}");
+    let text = app.render().text();
+    assert!(text.contains("Yazi"), "the preset row wraps to Yazi:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            app.render().text().contains("Yazi keymap on: list view")
+        }),
+        "the preset announces the user settings it changed:\n{}",
+        app.render().text()
+    );
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config).is_ok_and(|saved| {
+            saved.contains("preset = \"yazi\"")
+                && saved.contains("view = \"list\"")
+                && saved.contains("type-to-search = false")
+        })),
+        "the preset and its changed defaults are saved"
+    );
 
     app.press("escape");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            app.render().text().contains("1 B")
+        }),
+        "yazi switches the view to list:\n{}",
+        app.render().text()
+    );
     app.press("j");
     assert!(app.render().text().contains("1 selected"), "yazi keys are live immediately");
+    Ok(())
+}
 
+#[test]
+fn leaving_the_yazi_preset_restores_the_defaults_and_saves() -> TestResult {
+    let tree = three_entries("leaveyazi")?;
+    let (_cfg, config) = config_file("leaveyazi-cfg", "[keys]\npreset = \"yazi\"\n")?;
+    let loaded = tfm::config::load_startup(Some(&config))?;
+    let app = TestApp::new(120, 24);
+    let shell = shell_with_loaded(&app, &tree.target(), &loaded, Some(tree.places()));
+    settle_listing(&app, &shell);
+    assert!(app.render().text().contains("1 B"), "yazi starts in list view");
+
+    open_keys_rows(&app);
+    app.press("right");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            app.render().text().contains("TfM keymap on: grid view")
+        }),
+        "leaving yazi announces the restored defaults:\n{}",
+        app.render().text()
+    );
+    assert!(
+        app.wait_until(Duration::from_secs(5), || fs::read_to_string(&config).is_ok_and(|saved| {
+            saved.contains("preset = \"tfm\"")
+                && saved.contains("view = \"grid\"")
+                && saved.contains("type-to-search = true")
+        })),
+        "leaving the preset saves the restored defaults"
+    );
     app.press("escape");
-    app.press("down");
-    app.press("enter");
-    app.press("down");
-    app.press("enter");
-    let text = app.render().text();
-    assert!(text.contains("Tile width"), "a preset never rewrites the view:\n{text}");
-    assert!(!text.contains("List row height"), "grid rows stay mounted in grid view:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            !app.render().text().contains("1 B")
+        }),
+        "leaving yazi restores the grid view:\n{}",
+        app.render().text()
+    );
     Ok(())
 }
 

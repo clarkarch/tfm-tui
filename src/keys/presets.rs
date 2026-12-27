@@ -253,18 +253,41 @@ const THUNAR_OVERRIDES: &[(Action, &[&str])] = &[
 ];
 
 const YAZI_OVERRIDES: &[(Action, &[&str])] = &[
-    (Action::Quit, &["q"]),
+    (Action::Quit, &["ctrl+q", "q"]),
+    (Action::Help, &["f1", "~"]),
     (Action::Copy, &["y"]),
     (Action::Cut, &["x"]),
-    (Action::Paste, &["p"]),
-    (Action::Rename, &["r"]),
-    (Action::Trash, &["d"]),
-    (Action::MoveUp, &["k"]),
-    (Action::MoveDown, &["j"]),
-    (Action::Parent, &["h", "backspace"]),
-    (Action::Open, &["l"]),
+    (Action::Paste, &["p", "shift+p"]),
+    (Action::Duplicate, &[]),
+    (Action::Trash, &["delete", "d"]),
+    (Action::DeleteForever, &["shift+delete", "shift+d"]),
+    (Action::Rename, &["f2", "r"]),
+    (Action::Redo, &["ctrl+y", "ctrl+shift+z"]),
+    (Action::NewFile, &["ctrl+n", "a"]),
+    (Action::Parent, &["backspace", "h"]),
+    (Action::HistoryBack, &["alt+left", "shift+h"]),
+    (Action::HistoryForward, &["alt+right", "shift+l"]),
+    (Action::Open, &["enter", "l", "o"]),
+    (Action::OpenWith, &["ctrl+shift+o", "shift+o"]),
+    (Action::MoveUp, &["up", "k"]),
+    (Action::MoveDown, &["down", "j"]),
+    (Action::MoveLast, &["end", "shift+g"]),
+    (Action::PageUp, &["pageup", "ctrl+b", "ctrl+u"]),
+    (Action::PageDown, &["pagedown", "ctrl+f", "ctrl+d"]),
+    (Action::CloseTab, &["ctrl+w", "ctrl+c"]),
+    (Action::NextTab, &["ctrl+tab", "]"]),
+    (Action::PreviousTab, &["ctrl+shift+tab", "["]),
     (Action::Search, &["s", "/", "f"]),
+    (Action::ToggleHidden, &["ctrl+h", "."]),
     (Action::ToggleSelection, &["space"]),
+    (Action::InvertSelection, &["ctrl+r"]),
+    (Action::ToggleSidebar, &["ctrl+shift+b"]),
+    (Action::TogglePreview, &["alt+p", "f9"]),
+    (Action::ToggleTerminal, &["ctrl+`", "f4"]),
+    (Action::CopyToOtherPane, &["ctrl+alt+c", "f5"]),
+    (Action::MoveToOtherPane, &["ctrl+alt+m", "f6"]),
+    (Action::RefreshListing, &[]),
+    (Action::ReloadPlaces, &[]),
 ];
 
 /// The canonical display form of one single-stroke shortcut string.
@@ -507,8 +530,8 @@ mod tests {
     #[test]
     fn the_yazi_preset_uses_its_keys_and_list_view() {
         let table = KeymapPreset::Yazi.bindings();
-        assert_eq!(table.get(Action::Quit), ["q"]);
-        assert_eq!(table.get(Action::MoveDown), ["j"]);
+        assert_eq!(table.get(Action::Quit), ["ctrl+q", "q"]);
+        assert_eq!(table.get(Action::MoveDown), ["down", "j"]);
         assert_eq!(KeymapPreset::Yazi.browser_view(), BrowserView::List);
         assert!(KeymapPreset::Yazi.disables_type_to_search());
         assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
@@ -737,19 +760,25 @@ mod tests {
     #[test]
     fn the_yazi_preset_table_is_exactly_the_expected_overrides() {
         let table = KeymapPreset::Yazi.bindings();
-        assert_eq!(table.get(Action::Quit), ["q"]);
+        assert_eq!(table.get(Action::Quit), ["ctrl+q", "q"]);
         assert_eq!(table.get(Action::Copy), ["y"]);
         assert_eq!(table.get(Action::Cut), ["x"]);
-        assert_eq!(table.get(Action::Paste), ["p"]);
-        assert_eq!(table.get(Action::Rename), ["r"]);
-        assert_eq!(table.get(Action::Trash), ["d"]);
-        assert_eq!(table.get(Action::MoveUp), ["k"]);
-        assert_eq!(table.get(Action::MoveDown), ["j"]);
-        assert_eq!(table.get(Action::Open), ["l"]);
-        assert_eq!(table.get(Action::Parent), ["h", "backspace"]);
-        assert_eq!(table.get(Action::HistoryBack), ["alt+left"], "no documented yazi key, so the TfM default stays");
+        assert_eq!(table.get(Action::Paste), ["p", "shift+p"]);
+        assert_eq!(table.get(Action::Rename), ["f2", "r"]);
+        assert_eq!(table.get(Action::Trash), ["delete", "d"]);
+        assert_eq!(table.get(Action::MoveUp), ["up", "k"]);
+        assert_eq!(table.get(Action::MoveDown), ["down", "j"]);
+        assert_eq!(table.get(Action::MoveLast), ["end", "shift+g"]);
+        assert_eq!(table.get(Action::Open), ["enter", "l", "o"]);
+        assert_eq!(table.get(Action::Parent), ["backspace", "h"]);
+        assert_eq!(table.get(Action::HistoryBack), ["alt+left", "shift+h"]);
+        assert_eq!(table.get(Action::HistoryForward), ["alt+right", "shift+l"]);
+        assert_eq!(table.get(Action::ToggleHidden), ["ctrl+h", "."]);
+        assert_eq!(table.get(Action::PageUp), ["pageup", "ctrl+b", "ctrl+u"]);
+        assert_eq!(table.get(Action::PageDown), ["pagedown", "ctrl+f", "ctrl+d"]);
         assert_eq!(table.get(Action::Search), ["s", "/", "f"]);
         assert_eq!(table.get(Action::ToggleSelection), ["space"]);
+        assert_eq!(table.get(Action::InvertSelection), ["ctrl+r"]);
     }
 
     #[test]

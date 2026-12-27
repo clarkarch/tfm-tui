@@ -176,15 +176,16 @@ mod tests {
 
     #[test]
     fn the_sidebar_action_takes_ctrl_b_and_is_app_level() {
+        use crate::keys::presets::KeymapPreset;
+
         let action = Action::ToggleSidebar;
         assert_eq!(action.command_name(), "view.sidebar");
         assert_eq!(action.label(), "Sidebar");
         assert_eq!(action.help(), "Show or hide the sidebar.");
         assert_eq!(action.default_bindings(), ["ctrl+b"]);
         assert!(action.is_app_level());
-        for preset in [crate::keys::presets::KeymapPreset::Tfm, crate::keys::presets::KeymapPreset::Yazi] {
-            assert_eq!(preset.bindings().get(action), ["ctrl+b"], "{preset:?} binds the sidebar");
-        }
+        assert_eq!(KeymapPreset::Tfm.bindings().get(action), ["ctrl+b"], "TfM binds the sidebar");
+        assert_eq!(KeymapPreset::Yazi.bindings().get(action), ["ctrl+shift+b"], "Yazi keeps ctrl+b for paging");
     }
 
     #[test]

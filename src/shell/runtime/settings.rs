@@ -312,7 +312,12 @@ impl ShellRuntime {
                 self.sync_file_area(cx.app());
                 self.sync_menu();
             }
-            ConfigChange::KeymapPreset(_) | ConfigChange::Binding { .. } => {
+            ConfigChange::KeymapPreset(preset) => {
+                self.reload_bindings(cx.app());
+                self.apply_preset_behavior(cx.app(), *preset, persist);
+                self.sync_menu();
+            }
+            ConfigChange::Binding { .. } => {
                 self.reload_bindings(cx.app());
                 self.sync_menu();
             }
@@ -406,6 +411,44 @@ impl ShellRuntime {
 
         if persist && !super::effects::settings::is_runtime_only(change) {
             self.save_config(change);
+        }
+    }
+
+    /// Apply the view and type-to-search defaults of one keymap preset.
+    ///
+    /// A preset that changes either value saves it when `persist` is set, and
+    /// announces only what changed. Leaving Yazi therefore restores the grid
+    /// view and type-to-search that the other presets declare.
+    pub(in crate::shell::runtime) fn apply_preset_behavior(&mut self, app: &App, preset: KeymapPreset, persist: bool) {
+        let view = preset.browser_view();
+        let type_to_search = !preset.disables_type_to_search();
+        let view_changed = self.active_pane().tabs.browser().preferences().view != view;
+        let search_changed = self.state.type_to_search() != type_to_search;
+        if view_changed {
+            let preference = crate::browser::BrowserPreferenceChange::View(view);
+            self.apply_browser_preference(app, preference);
+            if persist {
+                self.save_config(&ConfigChange::BrowserPreference(preference));
+            }
+        }
+        if search_changed {
+            let change = ConfigChange::TypeToSearch(type_to_search);
+            let _ = self.state.apply_config_change(change.clone());
+            self.sync_menu();
+            self.type_search_gate.sync(self.state.type_to_search());
+            if persist {
+                self.save_config(&change);
+            }
+        }
+        if persist && (view_changed || search_changed) {
+            let mut changed = Vec::new();
+            if view_changed {
+                changed.push(format!("{} view", view.as_str()));
+            }
+            if search_changed {
+                changed.push(format!("type-to-search {}", if type_to_search { "on" } else { "off" }));
+            }
+            self.push_info(app, &format!("{} keymap on: {}.", preset.label(), changed.join(", ")));
         }
     }
 

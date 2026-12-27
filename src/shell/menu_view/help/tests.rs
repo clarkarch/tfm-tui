@@ -85,7 +85,7 @@ fn live_keys_follow_presets_overrides_unbinds_and_directions() {
     let copy = CARDS[1].entries[0].key;
     assert_eq!(display_key(copy, &yazi), "Y");
     let walk = CARDS[0].entries[0].key;
-    assert_eq!(display_key(walk, &yazi), "←KJ→");
+    assert_eq!(display_key(walk, &yazi), "←↑↓→");
 
     let mut config = KeyConfig::default();
     config.set_binding(Action::Copy, vec!["ctrl+shift+c".to_owned()]);
