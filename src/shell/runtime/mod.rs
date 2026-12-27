@@ -34,6 +34,7 @@ mod about;
 mod actions;
 mod archive;
 mod boot;
+mod clipboard;
 mod context_menu;
 mod credential;
 mod dialogs;
@@ -329,6 +330,11 @@ struct ShellRuntime {
     last_archive_format: crate::fs::archive::write::CompressChoice,
     clipboard: Option<notify_ops::Clipboard>,
     next_clipboard: u64,
+    clipboard_request: Option<clipboard::ClipboardRequest>,
+    next_clipboard_request: u64,
+    /// The last desktop payload, observed by runtime tests through the `OpenTUI` boundary.
+    #[cfg(test)]
+    last_clipboard_publication: Option<clipboard::ClipboardPublication>,
     undo_history: crate::ops::History,
     /// The wall clock for undo batch metadata and journal expiry.
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
@@ -4310,8 +4316,9 @@ mod tests {
         let a_copy = tree.root.join("a (copy).txt");
         let b_copy = tree.root.join("b (copy).bin");
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(vec![a.clone(), b.clone()]));
-        runtime.borrow_mut().mark_clipboard(&app, false);
+        runtime.borrow_mut().mark_clipboard(&app, crate::desktop::clipboard::ClipboardMode::Copy);
         runtime.borrow_mut().paste_clipboard(&app);
+        app.advance(Duration::ZERO);
         assert!(
             app.wait_until(Duration::from_secs(10), || a_copy.exists()),
             "the first member lands before the cancel"
@@ -4430,8 +4437,9 @@ mod tests {
         let runtime = thumbnail_runtime(&app, &tree);
         let file = tree.root.join("a.txt");
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(vec![file.clone()]));
-        runtime.borrow_mut().mark_clipboard(&app, false);
+        runtime.borrow_mut().mark_clipboard(&app, crate::desktop::clipboard::ClipboardMode::Copy);
         runtime.borrow_mut().paste_clipboard(&app);
+        app.advance(Duration::ZERO);
         let copy = tree.root.join("a (copy).txt");
         assert!(app.wait_until(Duration::from_secs(5), || copy.exists()), "the copy lands");
 
@@ -4457,12 +4465,13 @@ mod tests {
         }
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::SetSelection(files));
-        runtime.borrow_mut().mark_clipboard(&app, true);
+        runtime.borrow_mut().mark_clipboard(&app, crate::desktop::clipboard::ClipboardMode::Cut);
         runtime.borrow_mut().apply_browser_event(
             &app,
             BrowserEvent::Navigate { location: Location::Directory(destination.clone()), selected: None },
         );
         runtime.borrow_mut().paste_clipboard(&app);
+        app.advance(Duration::ZERO);
         for batch in runtime.borrow().batches.values() {
             batch.pause();
         }

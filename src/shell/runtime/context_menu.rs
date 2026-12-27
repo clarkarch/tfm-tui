@@ -409,11 +409,11 @@ impl ShellRuntime {
             }
             BuiltinCommand::Copy => {
                 self.apply_targets(app, targets);
-                self.mark_clipboard(app, false);
+                self.mark_clipboard(app, crate::desktop::clipboard::ClipboardMode::Copy);
             }
             BuiltinCommand::Cut => {
                 self.apply_targets(app, targets);
-                self.mark_clipboard(app, true);
+                self.mark_clipboard(app, crate::desktop::clipboard::ClipboardMode::Cut);
             }
             BuiltinCommand::Paste => {
                 if let MenuTargets::Place { destination: Some(path), .. } = targets {

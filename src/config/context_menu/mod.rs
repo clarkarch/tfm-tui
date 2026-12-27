@@ -490,49 +490,37 @@ impl MenuLayout {
     #[must_use]
     pub fn defaults(open: SubmenuId) -> Self {
         Self {
-            files: vec![
-                MenuEntry::Submenu(open),
-                MenuEntry::builtin(BuiltinCommand::OpenWithOther),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Copy),
-                MenuEntry::builtin(BuiltinCommand::Cut),
-                MenuEntry::builtin(BuiltinCommand::Duplicate),
-                MenuEntry::builtin(BuiltinCommand::Paste),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Rename),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Compress),
-                MenuEntry::builtin(BuiltinCommand::Extract),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Trash),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Properties),
-            ],
-            background: vec![
-                MenuEntry::builtin(BuiltinCommand::NewFile),
-                MenuEntry::builtin(BuiltinCommand::NewFolder),
-                MenuEntry::builtin(BuiltinCommand::SelectAll),
-                MenuEntry::builtin(BuiltinCommand::Paste),
-                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::Properties),
-            ],
-            trash: vec![
-                MenuEntry::builtin(BuiltinCommand::Restore),
-                MenuEntry::builtin(BuiltinCommand::Open),
-                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
-                MenuEntry::builtin(BuiltinCommand::DeleteForever),
-                MenuEntry::divider(),
-                MenuEntry::builtin(BuiltinCommand::EmptyTrash),
-                MenuEntry::builtin(BuiltinCommand::SelectAll),
-            ],
-            sidebar: vec![
-                MenuEntry::builtin(BuiltinCommand::Open),
-                MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
-                MenuEntry::builtin(BuiltinCommand::Paste),
-                MenuEntry::builtin(BuiltinCommand::EmptyTrash),
-                MenuEntry::builtin(BuiltinCommand::Mount),
-            ],
+            files: grouped(&[
+                &[MenuEntry::Submenu(open), MenuEntry::builtin(BuiltinCommand::OpenWithOther)],
+                &[
+                    MenuEntry::builtin(BuiltinCommand::Copy),
+                    MenuEntry::builtin(BuiltinCommand::Cut),
+                    MenuEntry::builtin(BuiltinCommand::Duplicate),
+                    MenuEntry::builtin(BuiltinCommand::Paste),
+                ],
+                &[MenuEntry::builtin(BuiltinCommand::Rename)],
+                &[MenuEntry::builtin(BuiltinCommand::Compress), MenuEntry::builtin(BuiltinCommand::Extract)],
+                &[MenuEntry::builtin(BuiltinCommand::Trash)],
+                &[MenuEntry::builtin(BuiltinCommand::Properties)],
+            ]),
+            background: grouped(&[
+                &[MenuEntry::builtin(BuiltinCommand::NewFile), MenuEntry::builtin(BuiltinCommand::NewFolder)],
+                &[MenuEntry::builtin(BuiltinCommand::SelectAll), MenuEntry::builtin(BuiltinCommand::Paste)],
+                &[MenuEntry::builtin(BuiltinCommand::OpenTerminalHere)],
+                &[MenuEntry::builtin(BuiltinCommand::Properties)],
+            ]),
+            trash: grouped(&[
+                &[MenuEntry::builtin(BuiltinCommand::Restore), MenuEntry::builtin(BuiltinCommand::Open)],
+                &[MenuEntry::builtin(BuiltinCommand::OpenTerminalHere)],
+                &[MenuEntry::builtin(BuiltinCommand::DeleteForever), MenuEntry::builtin(BuiltinCommand::EmptyTrash)],
+                &[MenuEntry::builtin(BuiltinCommand::SelectAll)],
+            ]),
+            sidebar: grouped(&[
+                &[MenuEntry::builtin(BuiltinCommand::Open), MenuEntry::builtin(BuiltinCommand::OpenTerminalHere)],
+                &[MenuEntry::builtin(BuiltinCommand::Paste)],
+                &[MenuEntry::builtin(BuiltinCommand::Mount)],
+                &[MenuEntry::builtin(BuiltinCommand::EmptyTrash)],
+            ]),
         }
     }
 
@@ -556,6 +544,18 @@ impl MenuLayout {
             MenuSurface::Sidebar => &mut self.sidebar,
         }
     }
+}
+
+/// Flattens non-empty default groups with one divider between neighbours.
+fn grouped(groups: &[&[MenuEntry]]) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    for group in groups.iter().filter(|group| !group.is_empty()) {
+        if !entries.is_empty() {
+            entries.push(MenuEntry::divider());
+        }
+        entries.extend_from_slice(group);
+    }
+    entries
 }
 
 /// One document parse warning with the setting path and the fallback used.
@@ -798,6 +798,90 @@ mod tests {
         for surface in MenuSurface::ALL {
             assert_ne!(document.layout().surface(surface), []);
         }
+    }
+
+    #[test]
+    fn defaults_group_each_surface_in_order() {
+        let document = ContextMenuSettings::default();
+        let expected = |surface: MenuSurface| match surface {
+            MenuSurface::Files => vec![
+                vec!["menu:open", "open-with-other"],
+                vec!["copy", "cut", "duplicate", "paste"],
+                vec!["rename"],
+                vec!["compress", "extract"],
+                vec!["trash"],
+                vec!["properties"],
+            ],
+            MenuSurface::Background => vec![
+                vec!["new-file", "new-folder"],
+                vec!["select-all", "paste"],
+                vec!["open-terminal-here"],
+                vec!["properties"],
+            ],
+            MenuSurface::Trash => {
+                vec![
+                    vec!["restore", "open"],
+                    vec!["open-terminal-here"],
+                    vec!["delete-forever", "empty-trash"],
+                    vec!["select-all"],
+                ]
+            }
+            MenuSurface::Sidebar => {
+                vec![vec!["open", "open-terminal-here"], vec!["paste"], vec!["mount"], vec!["empty-trash"]]
+            }
+        };
+        for surface in MenuSurface::ALL {
+            let mut tokens: Vec<String> = Vec::new();
+            for (index, group) in expected(surface).into_iter().enumerate() {
+                if index > 0 {
+                    tokens.push("sep".to_owned());
+                }
+                tokens.extend(group.into_iter().map(str::to_owned));
+            }
+            assert_eq!(document.layout_tokens(surface), tokens, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_surface_or_all_restores_the_grouped_defaults() {
+        let defaults = ContextMenuSettings::default();
+        let mut document = defaults.clone();
+        for surface in MenuSurface::ALL {
+            document.layout_mut().surface_mut(surface).clear();
+        }
+        for surface in MenuSurface::ALL {
+            document.reset_surface(surface);
+            assert_eq!(document.layout_tokens(surface), defaults.layout_tokens(surface), "{surface:?}");
+        }
+        for surface in MenuSurface::ALL {
+            document.layout_mut().surface_mut(surface).clear();
+        }
+        document.reset_all();
+        for surface in MenuSurface::ALL {
+            assert_eq!(document.layout_tokens(surface), defaults.layout_tokens(surface), "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_user_layout_stays_until_reset() {
+        let mut table = toml::Table::new();
+        let mut layout = toml::Table::new();
+        layout.insert(
+            "background".to_owned(),
+            Value::Array(vec![
+                Value::String("new-file".to_owned()),
+                Value::String("sep".to_owned()),
+                Value::String("select-all".to_owned()),
+            ]),
+        );
+        table.insert("layout".to_owned(), Value::Table(layout));
+        let mut document = ContextMenuSettings::from_toml(&Value::Table(table));
+        assert_eq!(document.layout_tokens(MenuSurface::Background), ["new-file", "sep", "select-all"]);
+        document.reset_surface(MenuSurface::Background);
+        assert_eq!(
+            document.layout_tokens(MenuSurface::Background),
+            ContextMenuSettings::default().layout_tokens(MenuSurface::Background)
+        );
     }
 
     #[test]

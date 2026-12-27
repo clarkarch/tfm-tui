@@ -269,6 +269,10 @@ impl ShellRuntime {
             last_archive_format: crate::fs::archive::write::CompressChoice::default_choice(),
             clipboard: None,
             next_clipboard: 0,
+            clipboard_request: None,
+            next_clipboard_request: 0,
+            #[cfg(test)]
+            last_clipboard_publication: None,
             undo_history: crate::ops::History::default(),
             clock: Arc::new(super::journal::epoch_ms),
             journal: super::journal::JournalPersistence::new(proxy.clone()),

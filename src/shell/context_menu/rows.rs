@@ -122,7 +122,11 @@ pub(super) fn move_cursor(indices: &[usize], selected: &mut Option<usize>, direc
     };
 }
 
-fn collapse_dividers(rows: &mut Vec<MenuRow>) {
+/// Removes edge and adjacent dividers while keeping blank and header rows.
+///
+/// Blank rows include the submenu label gap, and a header row is the empty
+/// built-in header command. Neither counts as content for divider edges.
+pub(super) fn normalize_dividers(rows: &mut Vec<MenuRow>) {
     let mut last = false;
     rows.retain(|row| {
         let divider = matches!(row, MenuRow::Divider);
@@ -130,9 +134,28 @@ fn collapse_dividers(rows: &mut Vec<MenuRow>) {
         last = divider;
         keep
     });
-    if matches!(rows.last(), Some(MenuRow::Divider)) {
-        let _ = rows.pop();
-    }
+    let content = |row: &MenuRow| !matches!(row, MenuRow::Divider | MenuRow::Blank) && !is_header(row);
+    let first = rows.iter().position(content);
+    let last = rows.iter().rposition(content);
+    let keep = |index: usize, row: &MenuRow| {
+        if !matches!(row, MenuRow::Divider) {
+            return true;
+        }
+        match (first, last) {
+            (Some(first), Some(last)) => index >= first && index <= last,
+            _ => false,
+        }
+    };
+    let mut index = 0;
+    rows.retain(|row| {
+        let keep_row = keep(index, row);
+        index += 1;
+        keep_row
+    });
+}
+
+fn is_header(row: &MenuRow) -> bool {
+    matches!(row, MenuRow::Command { command: MenuCommand::Builtin(BuiltinCommand::Header), .. })
 }
 
 pub(super) fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filter: &str) {
@@ -140,6 +163,7 @@ pub(super) fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filte
     if filter.is_empty() {
         rows.clear();
         rows.extend_from_slice(all_rows);
+        normalize_dividers(rows);
         return;
     }
     rows.clear();
@@ -151,7 +175,7 @@ pub(super) fn refilter_list(rows: &mut Vec<MenuRow>, all_rows: &[MenuRow], filte
             })
             .cloned(),
     );
-    collapse_dividers(rows);
+    normalize_dividers(rows);
 }
 
 /// Whether one command mutates or dereferences the clicked target.

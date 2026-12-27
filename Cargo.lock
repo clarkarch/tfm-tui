@@ -818,9 +818,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-fork"
-version = "0.9.13-fork.9"
+version = "0.9.13-fork.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "024b21ec64bdb7c43294aeedd2bcfb74ab8d25445ff169736094f70f0a3e7463"
+checksum = "e538f481b6847536f6892ece2b60cb285386c3d4c4f6002f43c9a73d9e525b57"
 dependencies = [
  "libc",
  "opentui-sys-fork",
@@ -835,9 +835,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys-fork"
-version = "0.9.13-fork.9"
+version = "0.9.13-fork.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "152fcba4df8f1ff1815b76df8de0a13f8fdc32d8e11039293836a0676b98da4f"
+checksum = "8231617eb5ccecfc806045090a9959c68bf6db426e5527a8f44c7a0081c4eb99"
 
 [[package]]
 name = "pico-args"

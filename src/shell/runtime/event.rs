@@ -15,6 +15,7 @@ use crate::places::DeviceProbe;
 use crate::shell::notify_view::ProgressAction;
 use crate::shell::state::{MenuOpenSource, ShellEvent};
 use crate::theme::ThemeEvent;
+use opentui::native::ClipboardOutcome;
 use opentui::prelude::Modifiers;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -665,6 +666,13 @@ pub(crate) enum RuntimeEvent {
         app_name: Option<String>,
         /// The settled result.
         result: Result<(), crate::ops::OpFailure>,
+    },
+    /// The host clipboard read for one paste request settled.
+    ClipboardRead {
+        /// The request token that started the read.
+        token: u64,
+        /// The host clipboard outcome on the UI thread.
+        outcome: ClipboardOutcome,
     },
     /// One operation emitted an event.
     Op(OpEvent),

@@ -316,6 +316,9 @@ impl ShellRuntime {
             RuntimeEvent::OpenSettled { generation, path, app_name, result } => {
                 self.open_settled(cx.app(), *generation, path, app_name.as_deref(), result);
             }
+            RuntimeEvent::ClipboardRead { token, outcome } => {
+                self.handle_clipboard_read(cx.app(), *token, outcome);
+            }
             RuntimeEvent::Op(event) => super::notify::op(self, cx.app(), event),
             RuntimeEvent::OpToastDue { batch, generation } => {
                 super::notify::op_toast_due(self, cx.app(), *batch, *generation);

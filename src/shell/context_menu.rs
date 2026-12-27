@@ -40,7 +40,7 @@ pub use build::Build;
 #[allow(unused_imports, reason = "the built menu type is part of the builder API")]
 pub use build::BuiltMenu;
 pub use rows::{Activation, MenuArea, MenuRow, Move};
-use rows::{action_for, move_cursor, refilter_list, touches_the_target};
+use rows::{action_for, move_cursor, normalize_dividers, refilter_list, touches_the_target};
 
 use crate::config::context_menu::{
     BuiltinCommand, CommandTargets, ContextMenuSettings, CustomCommandId, MenuCommand, MenuEntry, MenuSurface,
@@ -428,23 +428,10 @@ impl ContextMenu {
         self.entry_rows(entries)
     }
 
-    /// Builds rows from entries, collapsing duplicate and trailing dividers.
+    /// Builds rows from entries, normalizing dividers after target filtering.
     fn entry_rows(&self, entries: &[MenuEntry]) -> Vec<MenuRow> {
-        let mut rows = Vec::new();
-        let mut last_divider = false;
-        for entry in entries {
-            let Some(row) = self.entry_row(*entry) else {
-                continue;
-            };
-            if matches!(row, MenuRow::Divider) && last_divider {
-                continue;
-            }
-            last_divider = matches!(row, MenuRow::Divider);
-            rows.push(row);
-        }
-        if matches!(rows.last(), Some(MenuRow::Divider)) {
-            let _ = rows.pop();
-        }
+        let mut rows: Vec<MenuRow> = entries.iter().filter_map(|entry| self.entry_row(*entry)).collect();
+        normalize_dividers(&mut rows);
         rows
     }
 
@@ -570,6 +557,7 @@ impl ContextMenu {
         if !submenu.label.is_empty() {
             rows.insert(0, MenuRow::Blank);
         }
+        normalize_dividers(&mut rows);
         Some(rows)
     }
 
@@ -648,7 +636,7 @@ impl ContextMenu {
             BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
             BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => self.clicked_dir,
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
-            BuiltinCommand::Paste => self.clipboard_len > 0 && self.paste_target(),
+            BuiltinCommand::Paste => self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
             BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
             BuiltinCommand::Extract => {
@@ -1471,7 +1459,12 @@ mod tests {
 
     #[test]
     fn hovering_or_activating_a_disabled_row_does_nothing() {
-        let document = ContextMenuSettings::default();
+        let mut document = ContextMenuSettings::default();
+        let mut command = CustomCommand::new("x".to_owned(), "X".to_owned(), "true".to_owned());
+        command.targets = CommandTargets::Each;
+        let id = command.session;
+        document.upsert_command(command);
+        document.layout_mut().sidebar = vec![MenuEntry::custom(id)];
         let mut menu = build_with(
             &document,
             MenuSurface::Sidebar,
@@ -1482,8 +1475,8 @@ mod tests {
         let index = menu
             .rows()
             .iter()
-            .position(|row| matches!(row, super::MenuRow::Command { label, enabled: false, .. } if label == "Paste"))
-            .expect("a disabled Paste row");
+            .position(|row| matches!(row, super::MenuRow::Command { label, enabled: false, .. } if label == "X"))
+            .expect("a disabled X row");
         menu.hover(MenuArea::Main, Some(index));
         assert_eq!(menu.selected(), None, "a disabled row is not selectable by hover");
         assert_eq!(menu.activate(MenuArea::Main, Some(index)), None, "a disabled row does not activate");
@@ -1544,8 +1537,8 @@ mod tests {
             assert!(usize::from(MENU_WIDTH) >= fitted, "{command:?} needs {fitted} cells");
         }
 
-        // A disabled row puts its hint in the right column. Paste carries no
-        // reason, so it falls back to its shortcut there.
+        // Paste is enabled for a writable target even when the internal
+        // clipboard count is zero, and still carries its shortcut hint.
         let document = ContextMenuSettings::default();
         let menu = ContextMenu::build(Build {
             document: &document,
@@ -1565,22 +1558,39 @@ mod tests {
             .rows()
             .iter()
             .find_map(|row| match row {
-                super::MenuRow::Command {
-                    command: MenuCommand::Builtin(BuiltinCommand::Paste),
-                    shortcut,
-                    reason,
-                    ..
-                } => Some((row, shortcut, reason)),
+                super::MenuRow::Command { command: MenuCommand::Builtin(BuiltinCommand::Paste), shortcut, .. } => {
+                    Some((row, shortcut))
+                }
                 _ => None,
             })
-            .expect("the disabled Paste row");
-        assert!(!paste.0.actionable());
+            .expect("the Paste row");
+        assert!(paste.0.actionable());
         assert_eq!(paste.0.label(), "Paste");
-        assert_eq!(paste.2.as_deref(), None);
-        let shortcut = paste.1.as_deref().expect("the Paste row falls back to its shortcut");
+        let shortcut = paste.1.as_deref().expect("the Paste row shows its shortcut");
         assert_eq!(shortcut, "ctrl+v");
         let fitted = paste.0.label().chars().count() + chrome;
         assert!(usize::from(MENU_WIDTH) >= fitted, "the label plus hint needs {fitted} cells");
+    }
+
+    #[test]
+    fn paste_is_enabled_for_an_external_selection_and_omits_the_count() {
+        let document = ContextMenuSettings::default();
+        let menu = build_with(
+            &document,
+            MenuSurface::Background,
+            MenuTargets::EmptyArea { directory: Some(std::env::temp_dir()) },
+            None,
+            false,
+        );
+        let paste = menu
+            .rows()
+            .iter()
+            .find(|row| {
+                matches!(row, super::MenuRow::Command { command: MenuCommand::Builtin(BuiltinCommand::Paste), .. })
+            })
+            .expect("the Paste row");
+        assert!(paste.actionable(), "an external clipboard keeps Paste enabled");
+        assert_eq!(paste.label(), "Paste", "no internal count is shown");
     }
 
     #[test]
@@ -1614,6 +1624,126 @@ mod tests {
             assert!(row.actionable(), "{label} stays enabled");
             assert!(!matches!(row, super::MenuRow::Command { reason: Some(_), .. }), "{label} needs no reason");
         }
+    }
+
+    fn row_shape(rows: &[super::MenuRow]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                super::MenuRow::Divider => "|".to_owned(),
+                super::MenuRow::Blank => "_".to_owned(),
+                super::MenuRow::Command { label, .. } | super::MenuRow::Submenu { label, .. } => label.clone(),
+            })
+            .collect()
+    }
+
+    fn assert_canonical_dividers(rows: &[super::MenuRow]) {
+        let shape = row_shape(rows);
+        assert!(shape.first().map(String::as_str) != Some("|"), "leading divider: {shape:?}");
+        assert!(shape.last().map(String::as_str) != Some("|"), "trailing divider: {shape:?}");
+        assert!(shape.windows(2).all(|pair| !(pair[0] == "|" && pair[1] == "|")), "adjacent dividers: {shape:?}");
+    }
+
+    #[test]
+    fn defaults_separate_groups_on_background_trash_and_sidebar() {
+        let document = ContextMenuSettings::default();
+        let background = build_with(
+            &document,
+            MenuSurface::Background,
+            MenuTargets::EmptyArea { directory: Some(std::env::temp_dir()) },
+            None,
+            false,
+        );
+        assert_canonical_dividers(background.rows());
+        assert_eq!(
+            row_shape(background.rows()),
+            ["New File", "New Folder", "|", "Select All", "Paste", "|", "Open Terminal Here", "|", "Properties…"]
+        );
+
+        let trash_item = build_with(
+            &document,
+            MenuSurface::Trash,
+            MenuTargets::Items(vec![PathBuf::from("/t/a")]),
+            Some("/t/a"),
+            false,
+        );
+        assert_canonical_dividers(trash_item.rows());
+        assert_eq!(row_shape(trash_item.rows()), ["Restore", "Open", "|", "Delete Permanently", "|", "Select All"]);
+
+        let trash_background = build_with(
+            &document,
+            MenuSurface::Trash,
+            MenuTargets::EmptyArea { directory: Some(PathBuf::from("/t")) },
+            None,
+            false,
+        );
+        assert_canonical_dividers(trash_background.rows());
+        assert_eq!(row_shape(trash_background.rows()), ["Open Terminal Here", "|", "Empty Trash", "|", "Select All"]);
+
+        let place = build_with(
+            &document,
+            MenuSurface::Sidebar,
+            MenuTargets::Place {
+                open: Some(crate::fs::location::Location::Directory(PathBuf::from("/t"))),
+                destination: Some(PathBuf::from("/t")),
+                trash: false,
+                device: Some("/dev/sdb1".to_owned()),
+            },
+            None,
+            false,
+        );
+        assert_canonical_dividers(place.rows());
+        assert_eq!(row_shape(place.rows()), ["Open", "Open Terminal Here", "|", "Paste", "|", "Mount"]);
+    }
+
+    #[test]
+    fn filtering_to_one_action_removes_every_divider_and_clearing_restores_groups() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build_with(
+            &document,
+            MenuSurface::Background,
+            MenuTargets::EmptyArea { directory: Some(PathBuf::from("/t")) },
+            None,
+            false,
+        );
+        let grouped = row_shape(menu.rows());
+        menu.type_char('p');
+        menu.type_char('r');
+        menu.type_char('o');
+        let shape = row_shape(menu.rows());
+        assert_eq!(shape, ["Properties…"], "{shape:?}");
+        assert_canonical_dividers(menu.rows());
+        assert!(menu.clear_filter());
+        assert_eq!(row_shape(menu.rows()), grouped);
+    }
+
+    #[test]
+    fn a_hidden_target_group_leaves_no_edge_divider() {
+        let document = ContextMenuSettings::default();
+        let virtual_background =
+            build_with(&document, MenuSurface::Background, MenuTargets::EmptyArea { directory: None }, None, false);
+        assert_canonical_dividers(virtual_background.rows());
+        let labels = row_shape(virtual_background.rows());
+        assert_eq!(labels, ["Select All"]);
+    }
+
+    #[test]
+    fn divider_normalization_keeps_blank_and_header_rows() {
+        let mut document = ContextMenuSettings::default();
+        document.layout_mut().files = vec![
+            MenuEntry::divider(),
+            MenuEntry::blank(),
+            MenuEntry::builtin(BuiltinCommand::Header),
+            MenuEntry::builtin(BuiltinCommand::Copy),
+            MenuEntry::divider(),
+            MenuEntry::divider(),
+            MenuEntry::builtin(BuiltinCommand::Cut),
+            MenuEntry::divider(),
+            MenuEntry::blank(),
+            MenuEntry::divider(),
+        ];
+        let menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let rows = row_shape(menu.rows());
+        assert_eq!(rows, ["_", "", "Copy", "|", "Cut", "_"], "{rows:?}");
     }
 
     #[test]

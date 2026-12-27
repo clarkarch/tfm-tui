@@ -1,17 +1,20 @@
 //! Transfer submissions: clipboard, pane transfer, duplicate, trash, and drops.
 
+use super::super::clipboard::ClipboardRequest;
 use super::super::{RuntimeEvent, ShellRuntime};
 use super::batch::{
     Batch, BatchControl, BatchKind, BatchTag, Clipboard, EntryMode, OperationPlace, PreparedEntry, PreparedJob,
     RetryState,
 };
 use super::landing::{remove_staging, unique_path};
+use crate::desktop::clipboard::ClipboardMode;
 use crate::fs::location::Location;
 use crate::notify::text::{items, path_name};
 use crate::notify::{DesktopOutcome, Level, ProgressUnit, ToastDraft};
 use crate::ops::{Job, TrashJob};
 use crate::sys;
 use crate::work::Priority;
+use opentui::native::ClipboardOutcome;
 use opentui::prelude::{App, Cx};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,8 +42,12 @@ impl ShellRuntime {
         }
     }
 
-    pub(in crate::shell::runtime) fn mark_clipboard(&mut self, app: &App, moving: bool) {
-        if self.refuse_archive_write(app, if moving { "Cut" } else { "Copy" }) {
+    pub(in crate::shell::runtime) fn mark_clipboard(&mut self, app: &App, mode: ClipboardMode) {
+        let action = match mode {
+            ClipboardMode::Copy => "Copy",
+            ClipboardMode::Cut => "Cut",
+        };
+        if self.refuse_archive_write(app, action) {
             return;
         }
         let paths = self.operation_paths(app);
@@ -49,14 +56,23 @@ impl ShellRuntime {
             return;
         }
         let count = paths.len();
-        let verb = if moving { "Cut" } else { "Copied" };
+        let verb = match mode {
+            ClipboardMode::Copy => "Copied",
+            ClipboardMode::Cut => "Cut",
+        };
         self.next_clipboard = self.next_clipboard.wrapping_add(1);
         let generation = self.next_clipboard;
-        self.clipboard = Some(Clipboard { paths, moving, generation });
-        self.push_info(app, &format!("{verb} {}; press ctrl+v to paste.", items(count)));
+        self.clipboard = Some(Clipboard { paths: paths.clone(), mode, generation });
+        let published = self.publish_clipboard(app, mode, &paths);
+        let notice = if published {
+            format!("{verb} {}; press ctrl+v to paste.", items(count))
+        } else {
+            format!("{verb} {}; paste inside tfm only.", items(count))
+        };
+        self.push_info(app, &notice);
     }
 
-    /// Paste the marked paths into the open folder.
+    /// Ask the desktop clipboard for files, falling back to the internal copy.
     pub(in crate::shell::runtime) fn paste_clipboard(&mut self, app: &App) {
         if self.refuse_archive_write(app, "Paste") {
             return;
@@ -64,28 +80,72 @@ impl ShellRuntime {
         if !self.require_real(app, "Paste") {
             return;
         }
-        let Some(clipboard) = self.clipboard.as_ref() else {
-            self.push_info(app, "Can't paste: copy or cut a selection first.");
-            return;
-        };
         let Some(destination) = self.directory() else {
             self.push_info(app, "Can't paste: open a folder first.");
             return;
         };
-        let moving = clipboard.moving;
-        let sources = clipboard.paths.clone();
+        self.request_clipboard_paste(app, destination);
+    }
+
+    fn request_clipboard_paste(&mut self, app: &App, destination: PathBuf) {
+        self.next_clipboard_request = self.next_clipboard_request.wrapping_add(1);
+        let token = self.next_clipboard_request;
+        self.clipboard_request = Some(ClipboardRequest { token, destination });
+        self.read_system_clipboard(app, token);
+    }
+
+    /// Resolve one host clipboard read result against its request token and
+    /// start the copy or move into the snapshot destination.
+    pub(in crate::shell::runtime) fn handle_clipboard_read(
+        &mut self,
+        app: &App,
+        token: u64,
+        outcome: &ClipboardOutcome,
+    ) {
+        if self.clipboard_request.as_ref().is_none_or(|request| request.token != token) {
+            return;
+        }
+        let Some(request) = self.clipboard_request.take() else {
+            return;
+        };
+        let exists = |path: &Path| sys::stat::lstat(path).is_ok();
+        let system = match outcome {
+            ClipboardOutcome::Read { mime_type, data } => crate::desktop::clipboard::parse(mime_type, data, &exists),
+            _ => None,
+        };
+        if let Some(files) = system.filter(|files: &crate::desktop::clipboard::ClipboardFiles| !files.paths.is_empty())
+        {
+            self.start_paste_files(app, request.destination, files.mode, &files.paths, true);
+            return;
+        }
+        let Some(clipboard) = self.clipboard.clone() else {
+            self.push_info(app, "Nothing to paste.");
+            return;
+        };
+        self.start_paste_files(app, request.destination, clipboard.mode, &clipboard.paths, false);
+    }
+
+    fn start_paste_files(
+        &mut self,
+        app: &App,
+        destination: PathBuf,
+        mode: ClipboardMode,
+        sources: &[PathBuf],
+        external: bool,
+    ) {
+        let moving = mode == ClipboardMode::Cut;
         let mut entries = Vec::with_capacity(sources.len());
         for from in sources {
             let Some(name) = from.file_name().map(ToOwned::to_owned) else {
                 continue;
             };
-            let target = destination.join(name);
-            entries.push((from, target));
+            entries.push((from.clone(), destination.join(name)));
         }
         if entries.is_empty() {
             self.push_info(app, "Can't paste: the copied items have no names.");
             return;
         }
+        let tag = if external { BatchTag::external_paste() } else { BatchTag::default() };
         self.start_batch(
             app,
             if moving { "Moving" } else { "Copying" },
@@ -94,7 +154,7 @@ impl ShellRuntime {
             moving,
             destination,
             entries,
-            BatchTag::default(),
+            tag,
         );
     }
 
@@ -258,7 +318,8 @@ impl ShellRuntime {
         self.next_batch = self.next_batch.wrapping_add(1);
         let control = Arc::new(BatchControl::default());
         let generation = 1;
-        let clipboard_generation = self.clipboard.as_ref().map(|clipboard| clipboard.generation);
+        let clipboard_generation =
+            self.clipboard.as_ref().filter(|clipboard| clipboard.moving()).map(|clipboard| clipboard.generation);
         let timer = {
             let proxy = self.proxy.clone();
             app.set_timeout(Duration::from_millis(400), move |_| {

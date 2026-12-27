@@ -2,7 +2,7 @@
 //!
 //! ## States
 //!
-//! - `Clipboard` holds paths marked for copy or move.
+//! - `Clipboard` holds paths and their copy or cut mode.
 //! - `Batch` owns one user operation's jobs, counters, failures, and its
 //!   delayed progress toast.
 //! - `BatchControl` fans pause, resume, and cancel out to every job.
@@ -16,6 +16,8 @@
 //!   another job's progress.
 //! - A partial failure names the first surviving path.
 //! - The batch drops when its last job settles.
+//! - Only a settled internal cut clears the internal clipboard; a settled
+//!   external paste leaves it live.
 //!
 //! ## Layout
 //!

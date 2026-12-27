@@ -4,4 +4,5 @@
 //! process and the launch; this module owns the parse and the table.
 
 pub mod apps;
+pub mod clipboard;
 pub mod mime;

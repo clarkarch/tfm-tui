@@ -473,16 +473,28 @@ fn a_right_click_on_the_menu_padding_closes_the_menu() -> TestResult {
 #[test]
 fn a_left_click_on_a_disabled_row_keeps_the_menu_open() -> TestResult {
     let tree = Tree::new("disabled-row")?;
-    fs::create_dir_all(tree.root.join("folder"))?;
+    support::no_open();
+    let mut loaded = tree.loaded();
+    let mut command =
+        tfm::config::context_menu::CustomCommand::new("item".to_owned(), "Item Only".to_owned(), "true".to_owned());
+    command.targets = tfm::config::context_menu::CommandTargets::Each;
+    command.surfaces = vec![tfm::config::context_menu::MenuSurface::Background];
+    let id = command.session;
+    loaded.config.context_menu.upsert_command(command);
+    loaded.config.context_menu.layout_mut().background.push(tfm::config::context_menu::MenuEntry::custom(id));
     let app = TestApp::new(100, 30);
-    let _shell = build(&app, &tree);
-    assert!(wait(&app, "folder"), "the listing settles");
-    let (folder_column, folder_row) = cell_of(&app, "folder");
-    app.mouse(MouseEventKind::Down(MouseButton::Right), folder_column + 1, folder_row);
-    assert!(wait(&app, "Move to Trash"), "the menu opens with a disabled Paste row");
-    click_text(&app, "Paste");
+    let _shell = tfm::shell::build(
+        &app,
+        &tree.target(),
+        tfm::shell::ShellOptions { loaded: Some(&loaded), places: Some(tree.places()), ..Default::default() },
+    );
+    assert!(wait(&app, "alpha.txt"), "the listing settles");
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
+    assert!(wait(&app, "New File"), "the background menu opens");
+    assert!(wait(&app, "Item Only"), "the disabled custom row shows");
+    click_text(&app, "Item Only");
     app.advance(Duration::from_millis(80));
-    assert!(app.render().text().contains("Move to Trash"), "the menu stays open after a disabled row click");
+    assert!(app.render().text().contains("New File"), "the menu stays open after a disabled row click");
     Ok(())
 }
 
@@ -597,7 +609,7 @@ fn right_clicking_the_background_keeps_the_selection() -> TestResult {
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("ctrl+a");
     app.render();
-    app.mouse(MouseEventKind::Down(MouseButton::Right), 50, 20);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the background menu opens");
     assert!(app.render().text().contains("2 selected"), "the selection survives");
     Ok(())
@@ -944,7 +956,7 @@ fn a_left_click_on_empty_workspace_closes_the_menu() -> TestResult {
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.mouse(MouseEventKind::Down(MouseButton::Right), 60, 10);
     assert!(wait(&app, "New File"), "the menu opens");
-    app.click(90, 20);
+    app.click(90, 24);
     let _ = app.wait_until(Duration::from_millis(400), || false);
     assert!(!app.render().text().contains("New File"), "the menu closes on an empty click");
     Ok(())

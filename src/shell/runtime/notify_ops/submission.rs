@@ -2,8 +2,8 @@
 
 use super::super::{RuntimeEvent, ShellRuntime};
 use super::batch::{
-    Batch, BatchControl, BatchKind, BatchTag, ConflictPolicy, EntryMode, PendingConflict, PreparedEntry, PreparedJob,
-    RenamePrep, RetryState, TransferPrep,
+    Batch, BatchControl, BatchKind, BatchTag, ClipboardSettle, ConflictPolicy, EntryMode, PendingConflict,
+    PreparedEntry, PreparedJob, RenamePrep, RetryState, TransferPrep,
 };
 use super::landing::{clean_stages, unique_path, unique_path_claimed};
 use crate::notify::ProgressUnit;
@@ -11,6 +11,7 @@ use crate::ops::{Conflict, CopyJob, Job, Landing, MoveJob, UndoStep};
 use crate::shell::state::ShellEvent;
 use crate::sys;
 use crate::work::Priority;
+use opentui::app::TimerId;
 use opentui::prelude::App;
 use opentui::prelude::Cx;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,14 @@ pub(in crate::shell::runtime) enum SubmitError {
     Empty,
 }
 
+/// The shared preamble every new batch owns.
+struct BatchSetup {
+    batch_id: u64,
+    generation: u64,
+    control: Arc<BatchControl>,
+    timer: TimerId,
+}
+
 impl std::fmt::Display for SubmitError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -36,6 +45,20 @@ impl std::fmt::Display for SubmitError {
 impl std::error::Error for SubmitError {}
 
 impl ShellRuntime {
+    fn begin_batch(&mut self, app: &App) -> BatchSetup {
+        let batch_id = self.next_batch;
+        self.next_batch = self.next_batch.wrapping_add(1);
+        let control = Arc::new(BatchControl::default());
+        let generation = 1;
+        let timer = {
+            let proxy = self.proxy.clone();
+            app.set_timeout(Duration::from_millis(400), move |_| {
+                let _ = proxy.send(RuntimeEvent::OpToastDue { batch: batch_id, generation });
+            })
+        };
+        BatchSetup { batch_id, generation, control, timer }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         clippy::fn_params_excessive_bools,
@@ -189,6 +212,15 @@ impl ShellRuntime {
         }
     }
 
+    fn clipboard_generation_for(&self, settle: ClipboardSettle) -> Option<u64> {
+        match settle {
+            ClipboardSettle::ClearInternal => {
+                self.clipboard.as_ref().filter(|clipboard| clipboard.moving()).map(|clipboard| clipboard.generation)
+            }
+            ClipboardSettle::Keep => None,
+        }
+    }
+
     fn apply_conflict_policy(prep: &mut TransferPrep, choice: crate::shell::dialog::ConflictChoice) {
         use crate::shell::dialog::ConflictChoice;
         if let Some(policy) = prep.policy {
@@ -332,17 +364,9 @@ impl ShellRuntime {
         let notes = std::mem::take(&mut tag.notes);
         let history_generation = self.undo_history.fork();
         let replay_epoch = self.undo_history.replay_epoch();
-        let batch_id = self.next_batch;
-        self.next_batch = self.next_batch.wrapping_add(1);
-        let control = Arc::new(BatchControl::default());
-        let generation = 1;
-        let timer = {
-            let proxy = self.proxy.clone();
-            app.set_timeout(Duration::from_millis(400), move |_| {
-                let _ = proxy.send(RuntimeEvent::OpToastDue { batch: batch_id, generation });
-            })
-        };
-        let clipboard_generation = self.clipboard.as_ref().map(|clipboard| clipboard.generation);
+        let setup = self.begin_batch(app);
+        let control = Arc::clone(&setup.control);
+        let generation = setup.generation;
         let mut batch = Batch {
             verb: verb.to_owned(),
             label: label.to_owned(),
@@ -381,7 +405,7 @@ impl ShellRuntime {
             no_undo: false,
             landed_order: Vec::new(),
             replay: Vec::new(),
-            clipboard_generation,
+            clipboard_generation: self.clipboard_generation_for(tag.clipboard_settle),
             staging,
             tag,
             quiet: false,
@@ -428,8 +452,8 @@ impl ShellRuntime {
             );
             batch.handles.insert(handle.id(), handle);
         }
-        batch.timer = Some(timer);
-        self.batches.insert(batch_id, batch);
+        batch.timer = Some(setup.timer);
+        self.batches.insert(setup.batch_id, batch);
         Ok(())
     }
 
@@ -458,16 +482,9 @@ impl ShellRuntime {
         }
         let history_generation = if fork_history { self.undo_history.fork() } else { self.undo_history.generation() };
         let replay_epoch = self.undo_history.replay_epoch();
-        let batch_id = self.next_batch;
-        self.next_batch = self.next_batch.wrapping_add(1);
-        let control = Arc::new(BatchControl::default());
-        let generation = 1;
-        let timer = {
-            let proxy = self.proxy.clone();
-            app.set_timeout(Duration::from_millis(400), move |_| {
-                let _ = proxy.send(RuntimeEvent::OpToastDue { batch: batch_id, generation });
-            })
-        };
+        let setup = self.begin_batch(app);
+        let control = Arc::clone(&setup.control);
+        let generation = setup.generation;
         let mut batch = Batch {
             verb: verb.to_owned(),
             label: label.to_owned(),
@@ -518,7 +535,7 @@ impl ShellRuntime {
             batch.planned.push(to.clone());
             let template = job.clone();
             let handle = self.ops.submit(job, Priority::Visible(0));
-            control.push(handle.controls());
+            setup.control.push(handle.controls());
             let replay_index = plan.get(index).map(|step| {
                 batch.replay.push((handle.id(), step.clone()));
                 index
@@ -529,8 +546,7 @@ impl ShellRuntime {
                 .insert(handle.id(), PreparedJob { job: template, from, to, replay_index, partial_success: false });
             batch.handles.insert(handle.id(), handle);
         }
-        batch.timer = Some(timer);
-        self.batches.insert(batch_id, batch);
+        self.batches.insert(setup.batch_id, batch);
     }
 }
 

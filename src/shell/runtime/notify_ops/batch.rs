@@ -1,5 +1,6 @@
 //! Batch and conflict types: the state one user operation owns.
 
+use crate::desktop::clipboard::ClipboardMode;
 use crate::notify::{ProgressControl, ProgressUnit, ToastId};
 use crate::ops::{Job, OpControls, OpHandle, OpId, UndoStep};
 use opentui::app::TimerId;
@@ -17,10 +18,10 @@ pub(in crate::shell::runtime) enum OperationPlace {
     Virtual,
     Trash,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::shell::runtime) struct Clipboard {
     pub(in crate::shell::runtime) paths: Vec<PathBuf>,
-    pub(in crate::shell::runtime) moving: bool,
+    pub(in crate::shell::runtime) mode: ClipboardMode,
     pub(in crate::shell::runtime) generation: u64,
 }
 
@@ -28,6 +29,20 @@ impl Clipboard {
     pub(in crate::shell::runtime) fn len(&self) -> usize {
         self.paths.len()
     }
+
+    pub(in crate::shell::runtime) const fn moving(&self) -> bool {
+        matches!(self.mode, ClipboardMode::Cut)
+    }
+}
+
+/// Whether a settled batch clears the internal clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::shell::runtime) enum ClipboardSettle {
+    /// Clear the internal clipboard when it still holds the matching cut.
+    #[default]
+    ClearInternal,
+    /// Leave the internal clipboard alone, as an external paste does.
+    Keep,
 }
 
 /// The controls every job in one batch shares.
@@ -120,22 +135,54 @@ pub(in crate::shell::runtime) struct BatchTag {
     pub(in crate::shell::runtime) notes: Vec<String>,
     /// Whether the inactive pane must refresh too after the batch settles.
     pub(in crate::shell::runtime) refresh_other: bool,
+    /// Whether settling clears the internal clipboard.
+    pub(in crate::shell::runtime) clipboard_settle: ClipboardSettle,
 }
 
 impl BatchTag {
     /// A tag for a batch that lands an extraction.
     pub(in crate::shell::runtime) const fn extracted(stages: Vec<StageSource>) -> Self {
-        Self { policy: LandingPolicy::Extracted, stages, notes: Vec::new(), refresh_other: false }
+        Self {
+            policy: LandingPolicy::Extracted,
+            stages,
+            notes: Vec::new(),
+            refresh_other: false,
+            clipboard_settle: ClipboardSettle::ClearInternal,
+        }
     }
 
     /// A tag for a batch that created one archive.
     pub(in crate::shell::runtime) const fn compressed() -> Self {
-        Self { policy: LandingPolicy::Compressed, stages: Vec::new(), notes: Vec::new(), refresh_other: false }
+        Self {
+            policy: LandingPolicy::Compressed,
+            stages: Vec::new(),
+            notes: Vec::new(),
+            refresh_other: false,
+            clipboard_settle: ClipboardSettle::ClearInternal,
+        }
     }
 
     /// A tag for a cross-pane transfer that refreshes both panes.
     pub(in crate::shell::runtime) const fn cross_pane() -> Self {
-        Self { policy: LandingPolicy::Transfer, stages: Vec::new(), notes: Vec::new(), refresh_other: true }
+        Self {
+            policy: LandingPolicy::Transfer,
+            stages: Vec::new(),
+            notes: Vec::new(),
+            refresh_other: true,
+            clipboard_settle: ClipboardSettle::ClearInternal,
+        }
+    }
+
+    /// A tag for a paste from the system clipboard; it leaves the internal
+    /// clipboard live.
+    pub(in crate::shell::runtime) const fn external_paste() -> Self {
+        Self {
+            policy: LandingPolicy::Transfer,
+            stages: Vec::new(),
+            notes: Vec::new(),
+            refresh_other: false,
+            clipboard_settle: ClipboardSettle::Keep,
+        }
     }
 }
 

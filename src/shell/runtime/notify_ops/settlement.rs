@@ -576,7 +576,7 @@ impl ShellRuntime {
             && self
                 .clipboard
                 .as_ref()
-                .is_some_and(|clipboard| clipboard.moving && Some(clipboard.generation) == batch.clipboard_generation)
+                .is_some_and(|clipboard| clipboard.moving() && Some(clipboard.generation) == batch.clipboard_generation)
         {
             self.clipboard = None;
         }
