@@ -343,6 +343,15 @@ macro_rules! credit_rows {
                     $(Self::$variant => "↗",)*
                 }
             }
+
+            /// Whether this row names a Rust crate rather than a project.
+            pub(crate) const fn is_crate(self) -> bool {
+                match self {
+                    Self::Back => false,
+                    $(Self::$project => false,)*
+                    $(Self::$variant => true,)*
+                }
+            }
         }
     };
 }

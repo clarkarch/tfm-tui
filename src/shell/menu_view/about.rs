@@ -13,12 +13,12 @@
 //! - `apply_theme` and `apply_surface` repaint every text row and surface.
 //! - `apply_layout` sizes both pages and the scroll viewport, then retruncates
 //!   values for the live width.
-//! - Click and hover handlers send the About state events.
+//! - Click handlers send the About state events.
 //!
 //! ## Invariants
 //!
 //! - Rows use the same centered 39-cell block as the Properties dialog.
-//! - Main-page labels use 14 cells; Credits labels use 20 cells.
+//! - Main-page and Credits project labels use 10 cells; crate labels use 20.
 //! - Values truncate before a fixed two-cell trailing marker slot.
 //! - The Back row is fixed above the Credits scroller.
 //! - Section headings are muted and not clickable.
@@ -43,10 +43,10 @@ use std::cell::Cell;
 const LOGO_SLOT: IconSlotSize = IconSlotSize::new(8, 4);
 /// The centered label/value block width, shared with the Properties dialog.
 const ROW_BLOCK_WIDTH: u16 = 39;
-/// The main-page label column.
-const MAIN_LABEL_WIDTH: u16 = 14;
-/// The Credits-page label column.
-const CREDITS_LABEL_WIDTH: u16 = 20;
+/// The main-page and project label column, matching Properties.
+const MAIN_LABEL_WIDTH: u16 = 10;
+/// The crate label column, wide enough for the longest grammar package.
+const CRATE_LABEL_WIDTH: u16 = 20;
 /// The trailing marker slot width on both pages.
 const MARKER_WIDTH: u16 = 2;
 /// The embedded brand mark.
@@ -249,24 +249,23 @@ fn build_main_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, field: MainFie
         row.on_click(move |_, _| {
             let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::ActivateAboutRow(about_row)));
         });
-        let hover_proxy = proxy.clone();
-        row.on_hover(move |_, hovered| {
-            if hovered {
-                let _ = hover_proxy.send(RuntimeEvent::State(ShellEvent::HoverAboutRow(about_row)));
-            }
-        });
     }
     MainRowWidget { field, row }
 }
 
+fn credit_label_width(credit: CreditRow) -> u16 {
+    if credit.is_crate() { CRATE_LABEL_WIDTH } else { MAIN_LABEL_WIDTH }
+}
+
 fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: CreditRow) -> CreditRowWidget {
+    let label_width = credit_label_width(credit);
     let row = build_labeled_row(
         app,
         &LabeledRowSpec {
             label: credit.label(),
             value: credit.value(),
-            label_width: CREDITS_LABEL_WIDTH,
-            value_budget: ROW_BLOCK_WIDTH - CREDITS_LABEL_WIDTH - MARKER_WIDTH,
+            label_width,
+            value_budget: ROW_BLOCK_WIDTH - label_width - MARKER_WIDTH,
             width: RowWidth::FixedCenter(ROW_BLOCK_WIDTH),
             marker: Some((credit.marker(), MARKER_WIDTH)),
             label_fg: theme.foreground,
@@ -282,12 +281,6 @@ fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: Cred
         let event =
             if credit == CreditRow::Back { ShellEvent::BackAbout } else { ShellEvent::ActivateCreditRow(credit) };
         let _ = click_proxy.send(RuntimeEvent::State(event));
-    });
-    let hover_proxy = proxy.clone();
-    row.on_hover(move |_, hovered| {
-        if hovered {
-            let _ = hover_proxy.send(RuntimeEvent::State(ShellEvent::HoverCreditRow(credit)));
-        }
     });
     CreditRowWidget { credit, row }
 }
@@ -472,12 +465,12 @@ impl AboutWidgets {
         for widget in &self.main_rows {
             let selectable = widget.field.row();
             let selected = selectable.is_some_and(|row| main_selected == Some(row));
-            let label = if selected { format!("▸{}", widget.field.label()) } else { widget.field.label().to_owned() };
+            let label = widget.field.label();
             let value = widget.field.value(status);
             let marker = widget.field.marker();
             paint_labeled(
                 &widget.row,
-                &label,
+                label,
                 &value,
                 marker,
                 MAIN_LABEL_WIDTH,
@@ -491,30 +484,27 @@ impl AboutWidgets {
             AboutView::Credits { selected } => Some(selected),
             AboutView::Main { .. } => None,
         };
-        let credit_budget = Self::value_room(CREDITS_LABEL_WIDTH);
         let back_selected = credit_selected == Some(CreditRow::Back);
-        let back_label = if back_selected { "▸← About" } else { "← About" };
         paint_labeled(
             &self.back_row.row,
-            back_label,
+            "← About",
             "",
             "",
-            CREDITS_LABEL_WIDTH,
-            credit_budget,
+            MAIN_LABEL_WIDTH,
+            Self::value_room(MAIN_LABEL_WIDTH),
             palette,
             Some(back_selected),
         );
         for widget in &self.credit_rows {
             let selected = credit_selected == Some(widget.credit);
-            let label =
-                if selected { format!("▸{}", widget.credit.label()) } else { widget.credit.label().to_owned() };
+            let label_width = credit_label_width(widget.credit);
             paint_labeled(
                 &widget.row,
-                &label,
+                widget.credit.label(),
                 widget.credit.value(),
                 widget.credit.marker(),
-                CREDITS_LABEL_WIDTH,
-                credit_budget,
+                label_width,
+                Self::value_room(label_width),
                 palette,
                 Some(selected),
             );
@@ -657,13 +647,13 @@ mod tests {
         widgets.sync(AboutView::Credits { selected: CreditRow::TreeSitterTomlNg }, &UpdateStatus::Idle, &resolved);
         let long = app.render().text();
         assert!(long.contains("tree-sitter-toml-ng"), "the 20-cell label column fits the longest crate:\n{long}");
-        let max_label = CreditRow::ALL
+        let max_crate_label = CreditRow::ALL
             .iter()
-            .filter(|row| **row != CreditRow::Back)
+            .filter(|row| row.is_crate())
             .map(|row| row.label().chars().count())
             .max()
             .unwrap_or(0);
-        assert!(max_label <= 19, "a leading marker still fits inside the 20-cell label column");
+        assert!(max_crate_label <= 20, "the longest grammar package fits the 20-cell crate label column");
     }
 
     #[test]
@@ -708,9 +698,9 @@ mod tests {
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
-        let website = text.lines().find(|line| line.contains("Website")).expect("website row");
-        assert!(website.contains('…'), "the long URL truncates with the ellipsis:\n{website}");
-        assert!(website.contains('↗'), "the marker survives truncation:\n{website}");
+        let github = text.lines().find(|line| line.contains("GitHub")).expect("github row");
+        assert!(github.contains('…'), "the long URL truncates with the ellipsis:\n{github}");
+        assert!(github.contains('↗'), "the marker survives truncation:\n{github}");
         assert!(matches!(widgets.logo_presentation(), IconSlotPresentation::Raster), "the logo mounts");
 
         let empty = build_logo_with_invalid();

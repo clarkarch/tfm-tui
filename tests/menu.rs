@@ -1324,7 +1324,7 @@ fn clicking_about_opens_the_project_information() -> TestResult {
         assert!(text.contains(needle), "About should show {needle}:\n{text}");
     }
     assert!(!text.contains("A Rust rewrite"), "the old rewrite line is gone:\n{text}");
-    assert!(text.contains('▸'), "the selected Credits row carries the marker:\n{text}");
+    assert!(!text.contains('▸'), "selection uses the row surface, not an arrow marker:\n{text}");
     Ok(())
 }
 

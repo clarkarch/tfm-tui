@@ -8,8 +8,8 @@
 //!
 //! ## Events
 //!
-//! Keyboard moves wrap through selectable rows, hover selects one row,
-//! activation opens a link, drills into Credits, or starts the update row,
+//! Keyboard moves wrap through selectable rows, activation opens a link,
+//! drills into Credits, or starts the update row,
 //! and Back or Escape on Credits returns to the main page.
 //!
 //! ## Invariants
@@ -68,32 +68,6 @@ impl ShellState {
                 vec![ShellEffect::MenuChanged]
             }
         }
-    }
-
-    /// Highlight one main-page row under the pointer.
-    pub(super) fn hover_about_row(&mut self, row: AboutRow) -> Vec<ShellEffect> {
-        let ShellMode::Menu { view: MenuView::About { view: AboutView::Main { selected } }, .. } = &mut self.mode
-        else {
-            return Vec::new();
-        };
-        if *selected == row {
-            return Vec::new();
-        }
-        *selected = row;
-        vec![ShellEffect::MenuChanged]
-    }
-
-    /// Highlight one Credits row under the pointer.
-    pub(super) fn hover_credit_row(&mut self, row: CreditRow) -> Vec<ShellEffect> {
-        let ShellMode::Menu { view: MenuView::About { view: AboutView::Credits { selected } }, .. } = &mut self.mode
-        else {
-            return Vec::new();
-        };
-        if *selected == row {
-            return Vec::new();
-        }
-        *selected = row;
-        vec![ShellEffect::MenuChanged]
     }
 
     /// Return from the Credits detail page to the main page.

@@ -169,10 +169,6 @@ pub(crate) enum ShellEvent {
     HoverRoot(RootMenuItem),
     /// Move the active About selection.
     MoveAbout(AboutMove),
-    /// Highlight one main About row under the pointer.
-    HoverAboutRow(AboutRow),
-    /// Highlight one Credits row under the pointer.
-    HoverCreditRow(CreditRow),
     /// Activate the selected About row.
     ActivateAbout,
     /// Select and activate one main About row from a click.
@@ -585,8 +581,6 @@ impl ShellState {
             ShellEvent::ActivateRoot(item) => self.activate_root(item),
             ShellEvent::HoverRoot(item) => self.hover_root(item),
             ShellEvent::MoveAbout(movement) => self.move_about(movement),
-            ShellEvent::HoverAboutRow(row) => self.hover_about_row(row),
-            ShellEvent::HoverCreditRow(row) => self.hover_credit_row(row),
             ShellEvent::ActivateAbout => self.activate_about(),
             ShellEvent::ActivateAboutRow(row) => self.activate_about_row(row),
             ShellEvent::ActivateCreditRow(row) => self.activate_credit_row(row),
@@ -2809,7 +2803,7 @@ mod tests {
         let _ = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Website));
         let effects = state.transition(ShellEvent::ActivateAbout);
         assert_eq!(effects, vec![ShellEffect::OpenUrl(super::WEBSITE_URL.to_owned())]);
-        let _ = state.transition(ShellEvent::HoverAboutRow(super::AboutRow::GitHub));
+        let _ = state.transition(ShellEvent::MoveAbout(super::AboutMove::Next));
         let effects = state.transition(ShellEvent::ActivateAbout);
         assert_eq!(effects, vec![ShellEffect::OpenUrl(super::GITHUB_URL.to_owned())]);
         let _ = state.transition(ShellEvent::ActivateAboutRow(super::AboutRow::Credits));

@@ -155,11 +155,6 @@ impl LabeledRow {
             handler(cx, event);
         });
     }
-
-    /// Register one hover handler.
-    pub(crate) fn on_hover(&self, handler: impl FnMut(&mut Cx<'_>, bool) + 'static) {
-        self.inner.on_hover(handler);
-    }
 }
 
 #[cfg(test)]
