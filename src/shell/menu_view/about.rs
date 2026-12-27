@@ -43,7 +43,7 @@ use opentui::prelude::Length;
 use std::cell::Cell;
 
 /// The hero logo cell slot.
-const LOGO_SLOT: IconSlotSize = IconSlotSize::new(8, 4);
+const LOGO_SLOT: IconSlotSize = IconSlotSize::new(12, 6);
 /// The centered label/value block width, shared with the Properties dialog.
 const ROW_BLOCK_WIDTH: u16 = 39;
 /// The main-page and project label column, matching Properties.
@@ -596,7 +596,7 @@ mod tests {
         let proxy = app.proxy();
         let mut widgets = build_about_content(app, &proxy, &theme);
         widgets.apply_theme(&theme);
-        widgets.apply_layout(46, 16);
+        widgets.apply_layout(46, 18);
         widgets.root.visible(true);
         app.root().add(&widgets.root);
         (widgets, resolved)
@@ -740,6 +740,7 @@ mod tests {
         assert!(github.contains('…'), "the long URL truncates with the ellipsis:\n{github}");
         assert!(github.contains('↗'), "the marker survives truncation:\n{github}");
         assert!(matches!(widgets.logo_presentation(), IconSlotPresentation::Raster), "the logo mounts");
+        assert_eq!(widgets.logo.raster_size(), Some((96, 96)), "the logo uses the 12 by 6 cell slot");
         logo_is_opaque_over(&widgets, crate::shell::theme_adapter::to_open_color(resolved.surface_raised));
 
         let empty = build_logo_with_invalid();
