@@ -277,6 +277,9 @@ fn collect_section(section: &str, value: &Value, buckets: &mut EntryBuckets, war
         }
         return;
     }
+    if animation::warn_empty_unknown(section, value, warnings) {
+        return;
+    }
     let legacy_section = matches!(section, "theme" | "ui" | "browser");
     let current = section.starts_with("animations.")
         || matches!(
@@ -445,22 +448,8 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
 
     let preset = key_preset.unwrap_or_default();
     let view = browser.view.unwrap_or_else(|| preset.browser_view());
-    if let Some((setting, value, expected)) = browser.view_invalid.take() {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting,
-            value,
-            expected,
-            fallback: format!("'{}'", preset.browser_view().as_str()),
-        });
-    }
-    if let Some((setting, value, expected)) = browser.type_to_search_invalid.take() {
-        warnings.push(ConfigWarning::InvalidValue {
-            setting,
-            value,
-            expected,
-            fallback: (!preset.disables_type_to_search()).to_string(),
-        });
-    }
+    let type_to_search = browser.type_to_search.unwrap_or_else(|| !preset.disables_type_to_search());
+    browser.warn_invalid(&mut warnings, view, type_to_search);
 
     (
         Config {
@@ -500,7 +489,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 browser.zoom.unwrap_or_default(),
                 view,
                 browser.layout,
-                browser.type_to_search.unwrap_or_else(|| !preset.disables_type_to_search()),
+                type_to_search,
                 browser.search_arrow_navigation.unwrap_or(true),
                 browser.recursive_search.unwrap_or_default(),
                 browser.match_highlight.unwrap_or(true),
@@ -2386,6 +2375,50 @@ mod tests {
             warning,
             ConfigWarning::InvalidValue { setting, .. } if setting == "context-menu.layout"
         )));
+    }
+
+    #[test]
+    fn a_stale_pending_fallback_warning_names_the_legacy_value_that_wins() {
+        let path = TestPath::new("stale-view-fallback");
+        let loaded =
+            load_text(&path, "[ui]\nview-mode = \"mosaic\"\n[browser]\nview = \"grid\"\n[keys]\npreset = \"yazi\"\n")
+                .expect("the config loads");
+        assert_eq!(loaded.config.browser.view(), BrowserView::Grid, "the later legacy value wins");
+        let warning = loaded
+            .warnings
+            .iter()
+            .find(|warning| matches!(warning, ConfigWarning::InvalidValue { setting, .. } if setting == "ui.view-mode"))
+            .expect("the invalid value still warns");
+        let ConfigWarning::InvalidValue { fallback, .. } = warning else {
+            panic!("{warning:?}");
+        };
+        assert_eq!(fallback, "'grid'", "the fallback is the value that actually applies, not preset default");
+
+        let path = TestPath::new("stale-search-fallback");
+        let loaded = load_text(
+            &path,
+            "[ui]\ntype-to-search = \"maybe\"\n[browser]\ntype-to-search = true\n[keys]\npreset = \"yazi\"\n",
+        )
+        .expect("the config loads");
+        assert!(loaded.config.browser.type_to_search());
+        let warning = loaded
+            .warnings
+            .iter()
+            .find(|warning| matches!(warning, ConfigWarning::InvalidValue { setting, .. } if setting == "ui.type-to-search"))
+            .expect("the invalid value warns");
+        let ConfigWarning::InvalidValue { fallback, .. } = warning else {
+            panic!("{warning:?}");
+        };
+        assert_eq!(fallback, "true");
+    }
+
+    #[test]
+    fn an_empty_unknown_animation_table_warns_but_a_known_empty_one_does_not() {
+        let path = TestPath::new("empty-animation-table");
+        let loaded = load_text(&path, "[animations.mystery]\n").expect("the config loads");
+        assert_eq!(loaded.warnings, vec![ConfigWarning::UnknownSetting { setting: "animations.mystery".to_owned() }]);
+        let loaded = load_text(&path, "[animations.files]\n").expect("the known empty table loads");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]

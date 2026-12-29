@@ -8,9 +8,14 @@
 //! - The budget prune deletes oldest files first and always removes abandoned
 //!   `.tmp` files, even when the budget is already satisfied. A temp another
 //!   process may still be writing is left alone.
+//! - A store owns only content-keyed entry names and temps; a foreign file
+//!   with the same extension is never counted, pruned, or cleared.
 //! - The byte total is tracked and pruned amortized on the write that crosses
-//!   the budget, not only when the store opens. A lazily opened store defers
-//!   its first prune to the first write.
+//!   the budget, not only when the store opens. Each entry also carries a
+//!   fixed block overhead and the store enforces an entry-count cap. A lazily
+//!   opened store defers its first prune to the first write.
+//! - A temporary name collision retries with the next sequence instead of
+//!   failing the write.
 //! - A write, a prune, a removal, and a clear never interleave: one gate
 //!   serializes them.
 //! - A removal subtracts the removed entry from the tracked total under the
@@ -47,10 +52,20 @@ const ENTRY_FILE_MODE: Mode = Mode::from_raw_mode(0o600);
 /// Distinguishes concurrent temporary names for the same key.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// How many fresh temporary names one write tries before giving up.
+const TEMP_RETRIES: usize = 8;
+
 /// How long a temp file from another process must sit before a prune or clear
 /// treats it as abandoned. A live write renames within milliseconds, so an
 /// older foreign temp has no writer left.
 const FOREIGN_TEMP_GRACE: Duration = Duration::from_secs(600);
+
+/// The filesystem block overhead charged per cached entry, so a directory of
+/// tiny entries cannot hold far more than its byte budget.
+pub(crate) const ENTRY_OVERHEAD: u64 = 4096;
+
+/// The default entry bound, independent of payload size.
+pub(crate) const ENTRY_CAP: usize = 4096;
 
 /// Distinguishes temporary names left by an earlier process that reused this
 /// pid. A fresh process starts a new nonce, so a stale `.tmp` never collides.
@@ -65,6 +80,17 @@ fn temp_nonce() -> u64 {
 /// One temporary file name for `file_name`, unique within and across processes.
 fn temp_name(file_name: &str, nonce: u64, sequence: u64) -> String {
     format!("{file_name}.{}.{sequence}.{nonce:016x}.tmp", sys::proc::pid())
+}
+
+/// Whether one directory name is this store's entry name pattern.
+fn is_entry_name(name: &OsStr, extension: &str) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let Some(rest) = name.strip_suffix(extension).and_then(|rest| rest.strip_suffix('.')) else {
+        return false;
+    };
+    rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Whether one directory name is a temp file this process owns.
@@ -193,6 +219,10 @@ pub struct DiskStore {
     budget: u64,
     /// The tracked total of this store's entries, shared by every clone.
     total: Arc<AtomicU64>,
+    /// The tracked entry count, shared by every clone.
+    entries: Arc<AtomicU64>,
+    /// The entry bound the write path prunes back to.
+    entry_cap: usize,
     /// Whether the first prune is still owed, for a store opened lazily.
     pending_prune: Arc<AtomicBool>,
     /// Serializes writes, prunes, removals, and clears. Every clone shares it.
@@ -206,20 +236,31 @@ impl DiskStore {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
-        let store = Self {
-            root,
-            extension,
-            budget,
-            total: Arc::new(AtomicU64::new(0)),
-            pending_prune: Arc::new(AtomicBool::new(false)),
-            gate: Arc::new(Mutex::new(())),
-        };
+        Self::open_limited(root, budget, extension, ENTRY_CAP)
+    }
+
+    /// Open or create the directory with an entry bound and prune it.
+    fn open_limited(root: PathBuf, budget: u64, extension: &'static str, entry_cap: usize) -> io::Result<Self> {
+        let store = Self::lazy_store(root, budget, extension, entry_cap, false);
         drop(store.open_root()?);
         {
             let _guard = store.lock_gate();
             store.prune_entries(budget);
         }
         Ok(store)
+    }
+
+    fn lazy_store(root: PathBuf, budget: u64, extension: &'static str, entry_cap: usize, pending_prune: bool) -> Self {
+        Self {
+            root,
+            extension,
+            budget,
+            total: Arc::new(AtomicU64::new(0)),
+            entries: Arc::new(AtomicU64::new(0)),
+            entry_cap: entry_cap.max(1),
+            pending_prune: Arc::new(AtomicBool::new(pending_prune)),
+            gate: Arc::new(Mutex::new(())),
+        }
     }
 
     /// Open or create the directory without pruning it.
@@ -232,14 +273,7 @@ impl DiskStore {
     ///
     /// Return the directory failure when it cannot be created.
     pub fn open_lazy(root: PathBuf, budget: u64, extension: &'static str) -> io::Result<Self> {
-        let store = Self {
-            root,
-            extension,
-            budget,
-            total: Arc::new(AtomicU64::new(0)),
-            pending_prune: Arc::new(AtomicBool::new(true)),
-            gate: Arc::new(Mutex::new(())),
-        };
+        let store = Self::lazy_store(root, budget, extension, ENTRY_CAP, true);
         drop(store.open_root()?);
         Ok(store)
     }
@@ -363,28 +397,48 @@ impl DiskStore {
         // drop the replaced entry's bytes instead of counting both forever.
         let replaced = sys::stat::stat_at(&directory, Path::new(&file_name))
             .ok()
-            .and_then(|metadata| u64::try_from(metadata.st_size).ok())
-            .unwrap_or(0);
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp = temp_name(&file_name, temp_nonce(), sequence);
-        sys::file::write_atomic_vectored_with(
-            &directory,
-            Path::new(&temp),
-            Path::new(&file_name),
-            parts,
-            ENTRY_FILE_MODE,
-        )
-        .map_err(io::Error::from)?;
+            .and_then(|metadata| u64::try_from(metadata.st_size).ok());
+        let mut written_ok = false;
+        let mut failure = Errno::IO;
+        for _ in 0..TEMP_RETRIES {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let temp = temp_name(&file_name, temp_nonce(), sequence);
+            match sys::file::write_atomic_vectored_with(
+                &directory,
+                Path::new(&temp),
+                Path::new(&file_name),
+                parts,
+                ENTRY_FILE_MODE,
+            ) {
+                Ok(()) => {
+                    written_ok = true;
+                    break;
+                }
+                // Another writer already claimed this temporary name, so try
+                // the next sequence instead of failing the cache write.
+                Err(Errno::EXIST) => failure = Errno::EXIST,
+                Err(error) => return Err(io::Error::from(error)),
+            }
+        }
+        if !written_ok {
+            return Err(io::Error::from(failure));
+        }
         let written =
             parts.iter().fold(0_u64, |sum, part| sum.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX)));
+        let replaced_weight = replaced.map_or(0, |len| len.saturating_add(ENTRY_OVERHEAD));
+        let written_weight = written.saturating_add(ENTRY_OVERHEAD);
         let total = match self.total.try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| {
-            Some(tracked.saturating_add(written).saturating_sub(replaced))
+            Some(tracked.saturating_add(written_weight).saturating_sub(replaced_weight))
         }) {
-            Ok(tracked) | Err(tracked) => tracked.saturating_add(written).saturating_sub(replaced),
+            Ok(tracked) | Err(tracked) => tracked.saturating_add(written_weight).saturating_sub(replaced_weight),
         };
+        if replaced.is_none() {
+            self.entries.fetch_add(1, Ordering::Relaxed);
+        }
+        let count = self.entries.load(Ordering::Relaxed);
         // The budget is enforced on every write, amortized under the gate that
         // already serializes this store, instead of only at open.
-        if total > self.budget {
+        if total > self.budget || count > u64::try_from(self.entry_cap).unwrap_or(u64::MAX) {
             self.prune_entries(self.budget);
         }
         Ok(())
@@ -414,11 +468,11 @@ impl DiskStore {
             if entry.file_type().is_dir() {
                 continue;
             }
-            let name = Path::new(OsStr::from_bytes(entry.name().to_bytes()));
+            let raw_name = OsStr::from_bytes(entry.name().to_bytes());
+            let name = Path::new(raw_name);
             let extension = name.extension();
-            let ours = extension == Some(OsStr::new(self.extension));
-            let temp = extension == Some(OsStr::new("tmp"))
-                && temp_is_abandoned(&directory, OsStr::from_bytes(entry.name().to_bytes()));
+            let ours = is_entry_name(raw_name, self.extension);
+            let temp = extension == Some(OsStr::new("tmp")) && temp_is_abandoned(&directory, raw_name);
             if !ours && !temp {
                 continue;
             }
@@ -428,12 +482,19 @@ impl DiskStore {
             // removed, so it is not an error. The tracked total drops with each
             // removal, so a later failure never leaves it stale.
             if record_removed(&mut report, len, sys::dir::remove_file_at(&directory, name)).map_err(io::Error::from)? {
+                let weight = if ours { len.saturating_add(ENTRY_OVERHEAD) } else { len };
                 let _ = self
                     .total
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(len)));
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(weight)));
+                if ours {
+                    let _ = self
+                        .entries
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| Some(count.saturating_sub(1)));
+                }
             }
         }
         self.total.store(0, Ordering::Relaxed);
+        self.entries.store(0, Ordering::Relaxed);
         Ok(report)
     }
 
@@ -447,15 +508,7 @@ impl DiskStore {
     ///
     /// Return the I/O failure of an unreadable directory or a failed unlink.
     pub fn clear_at(root: PathBuf, extension: &'static str) -> io::Result<ClearReport> {
-        Self {
-            root,
-            extension,
-            budget: u64::MAX,
-            total: Arc::new(AtomicU64::new(0)),
-            pending_prune: Arc::new(AtomicBool::new(false)),
-            gate: Arc::new(Mutex::new(())),
-        }
-        .clear()
+        Self::lazy_store(root, u64::MAX, extension, ENTRY_CAP, false).clear()
     }
 
     /// Remove one entry under the gate and keep the tracked total in step.
@@ -475,9 +528,12 @@ impl DiskStore {
             .map_or(0, |metadata| u64::try_from(metadata.st_size).unwrap_or(0));
         let removed = sys::dir::remove_file_at(&directory, Path::new(&name)).is_ok();
         if removed {
+            let weight = len.saturating_add(ENTRY_OVERHEAD);
             let _ = self
                 .total
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(len)));
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |tracked| Some(tracked.saturating_sub(weight)));
+            let _ =
+                self.entries.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| Some(count.saturating_sub(1)));
         }
         removed
     }
@@ -486,6 +542,12 @@ impl DiskStore {
     #[cfg(test)]
     pub(crate) fn tracked_total(&self) -> u64 {
         self.total.load(Ordering::Relaxed)
+    }
+
+    /// The tracked entry count, for tests.
+    #[cfg(test)]
+    pub(crate) fn tracked_entries(&self) -> u64 {
+        self.entries.load(Ordering::Relaxed)
     }
 
     /// Delete the oldest entries until the directory is under `budget`.
@@ -520,7 +582,7 @@ impl DiskStore {
                 }
                 continue;
             }
-            if extension.is_none_or(|extension| extension != self.extension) {
+            if !is_entry_name(OsStr::from_bytes(entry.name().to_bytes()), self.extension) {
                 continue;
             }
             let Ok(metadata) = sys::stat::stat_at(&directory, name) else {
@@ -529,21 +591,28 @@ impl DiskStore {
             let Ok(len) = u64::try_from(metadata.st_size) else {
                 continue;
             };
-            files.push((sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH), len, name.to_owned()));
+            files.push((
+                sys::stat::modified_time(&metadata).unwrap_or(SystemTime::UNIX_EPOCH),
+                len.saturating_add(ENTRY_OVERHEAD),
+                name.to_owned(),
+            ));
         }
-        let mut total: u64 = sum_lengths(files.iter().map(|(_, len, _)| *len));
-        if total > budget {
+        let mut total: u64 = sum_lengths(files.iter().map(|(_, weight, _)| *weight));
+        let mut count = files.len();
+        if total > budget || count > self.entry_cap {
             files.sort_by_key(|(modified, _, _)| *modified);
-            for (_, len, name) in files {
-                if total <= budget {
+            for (_, weight, name) in files {
+                if total <= budget && count <= self.entry_cap {
                     break;
                 }
                 if sys::dir::remove_file_at(&directory, &name).is_ok() {
-                    total = total.saturating_sub(len);
+                    total = total.saturating_sub(weight);
+                    count = count.saturating_sub(1);
                 }
             }
         }
         self.total.store(total, Ordering::Relaxed);
+        self.entries.store(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 }
 
@@ -694,7 +763,11 @@ mod tests {
         let store = store(&root);
         store.write(7, b"payload").expect("the first write");
         store.write(7, b"payload").expect("the overwrite");
-        assert_eq!(store.total.load(Ordering::Relaxed), 7, "the replaced entry's bytes are subtracted");
+        assert_eq!(
+            store.total.load(Ordering::Relaxed),
+            7 + super::ENTRY_OVERHEAD,
+            "the replaced entry's bytes are subtracted"
+        );
     }
 
     #[test]
@@ -705,7 +778,7 @@ mod tests {
             store.write(hash, &[0_u8; 8]).expect("the entry writes");
             std::thread::sleep(Duration::from_millis(5));
         }
-        store.prune(8);
+        store.prune(super::ENTRY_OVERHEAD + 8);
         let remaining = std::fs::read_dir(store.root()).expect("the directory reads").flatten().count();
         assert_eq!(remaining, 1, "only the newest entry stays");
         assert!(store.read(2, 1024).expect("the newest reads").is_some());
@@ -785,7 +858,7 @@ mod tests {
     #[test]
     fn a_write_past_the_budget_prunes_amortized() {
         let root = TempRoot::new("amortized");
-        let store = DiskStore::open(root.path.clone(), 8, "tst").expect("the store opens");
+        let store = DiskStore::open(root.path.clone(), super::ENTRY_OVERHEAD + 8, "tst").expect("the store opens");
         store.write(1, &[0_u8; 8]).expect("the first entry writes");
         store.write(2, &[0_u8; 8]).expect("the second entry writes");
 
@@ -817,7 +890,8 @@ mod tests {
             std::fs::write(root.path.join(DiskStore::file_name(hash, "tst")), [0_u8; 8]).expect("the entry writes");
         }
 
-        let store = DiskStore::open_lazy(root.path.clone(), 8, "tst").expect("the store opens lazily");
+        let budget = super::ENTRY_OVERHEAD + 8;
+        let store = DiskStore::open_lazy(root.path.clone(), budget, "tst").expect("the store opens lazily");
         assert_eq!(
             std::fs::read_dir(store.root()).expect("the directory reads").flatten().count(),
             2,
@@ -830,7 +904,7 @@ mod tests {
             std::fs::read_dir(store.root()).expect("the directory reads").flatten().count() <= 1,
             "the first write pruned the tier back to the budget"
         );
-        assert!(store.tracked_total() <= 8);
+        assert!(store.tracked_total() <= budget);
     }
 
     #[test]
@@ -838,7 +912,7 @@ mod tests {
         let root = TempRoot::new("remove");
         let store = store(&root);
         store.write(7, b"payload").expect("the entry writes");
-        assert_eq!(store.tracked_total(), 7);
+        assert_eq!(store.tracked_total(), 7 + super::ENTRY_OVERHEAD);
 
         assert!(store.remove(7), "the entry is removed");
 
@@ -868,5 +942,66 @@ mod tests {
             "a reused pid with a fresh nonce never collides with a stale temp"
         );
         assert_ne!(super::temp_name("a.tst", 7, 1), super::temp_name("a.tst", 7, 2));
+    }
+
+    #[test]
+    fn a_foreign_file_with_the_store_extension_survives_clear_and_prune() {
+        let root = TempRoot::new("pattern");
+        let store = store(&root);
+        store.write(1, b"payload").expect("the entry writes");
+        let foreign = store.root().join("notes.tst");
+        std::fs::write(&foreign, b"foreign").expect("the foreign file writes");
+
+        let report = store.clear().expect("the clear runs");
+        assert_eq!(report.entries, 1, "only the content-keyed entry is ours");
+        assert!(foreign.exists(), "a foreign file with our extension survives clear");
+
+        store.write(2, b"payload").expect("the entry writes again");
+        store.prune(super::ENTRY_OVERHEAD + 7);
+        assert!(foreign.exists(), "a foreign file is not counted or evicted by prune");
+    }
+
+    #[test]
+    fn a_temp_name_collision_retries_with_a_fresh_name() {
+        let root = TempRoot::new("temp-collision");
+        let store = store(&root);
+        let file_name = DiskStore::file_name(7, "tst");
+        let start = super::TEMP_SEQUENCE.load(Ordering::Relaxed);
+        for offset in 0..4 {
+            let collided = store.root().join(super::temp_name(&file_name, super::temp_nonce(), start + offset));
+            std::fs::write(collided, b"taken").expect("the collided temp writes");
+        }
+
+        store.write(7, b"payload").expect("the write retries past the collision");
+
+        assert_eq!(store.read(7, 1024).expect("the entry reads"), Some(b"payload".to_vec()));
+    }
+
+    #[test]
+    fn the_entry_cap_prunes_oldest_entries_under_budget() {
+        let root = TempRoot::new("entry-cap");
+        let store = DiskStore::open_limited(root.path.clone(), 1 << 20, "tst", 2).expect("the store opens");
+        for hash in 0..3_u64 {
+            store.write(hash, b"x").expect("the entry writes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(store.tracked_entries(), 2, "the entry cap bounds the directory");
+        assert!(store.read(0, 1024).expect("the miss reads").is_none(), "the oldest entry was evicted");
+        assert_eq!(store.read(2, 1024).expect("the newest reads"), Some(b"x".to_vec()));
+    }
+
+    #[test]
+    fn the_budget_counts_per_entry_overhead() {
+        let root = TempRoot::new("overhead");
+        let store = DiskStore::open(root.path.clone(), 2 * super::ENTRY_OVERHEAD, "tst").expect("the store opens");
+        store.write(1, b"a").expect("the first entry writes");
+        store.write(2, b"b").expect("the second entry writes");
+
+        assert_eq!(
+            std::fs::read_dir(store.root()).expect("the directory reads").flatten().count(),
+            1,
+            "two tiny entries exceed a budget that counts block overhead per entry"
+        );
     }
 }

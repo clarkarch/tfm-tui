@@ -5,7 +5,6 @@ use opentui::testing::{Capture, TestApp};
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -1745,9 +1744,11 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("tfm-menu-readonly-{}-{id}", std::process::id()));
     fs::create_dir_all(&dir)?;
-    let path = dir.join("config.toml");
-    fs::write(&path, "")?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+    // A regular file as config.toml's parent makes the save fail with ENOTDIR
+    // for root and non-root alike.
+    let blocked_parent = dir.join("config-parent");
+    fs::write(&blocked_parent, "")?;
+    let path = blocked_parent.join("config.toml");
 
     let app = TestApp::new(120, 24);
     let tree = TempTree::new()?;
@@ -1772,8 +1773,6 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     app.press("right");
 
     wait_notice(&app, "Settings not saved");
-    // The save failed; restore write access so cleanup can remove the tree.
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
     let frame = app.render();
     let text = frame.text();
@@ -1787,7 +1786,7 @@ fn a_visible_save_error_stays_inside_the_panel() -> TestResult {
     assert!(error_inside, "the panel error row stays inside the panel:\n{text}");
     assert_text_inside(&frame, "Theme mode", 20, 1, 99, 22)?;
     assert_text_inside(&frame, "Pick a theme, or System to match your terminal.", 20, 1, 99, 22)?;
-    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&blocked_parent);
     let _ = fs::remove_dir(&dir);
     Ok(())
 }
@@ -1976,9 +1975,11 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("tfm-menu-hinterr-{}-{id}", std::process::id()));
     fs::create_dir_all(&dir)?;
-    let path = dir.join("config.toml");
-    fs::write(&path, "")?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+    // A regular file as config.toml's parent makes the save fail with ENOTDIR
+    // for root and non-root alike.
+    let blocked_parent = dir.join("config-parent");
+    fs::write(&blocked_parent, "")?;
+    let path = blocked_parent.join("config.toml");
 
     let app = TestApp::new(120, 13);
     let tree = TempTree::new()?;
@@ -2007,7 +2008,6 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     app.press("enter");
     app.press("right");
     wait_notice(&app, "Settings not saved");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
 
     let frame = app.render();
     let text = frame.text();
@@ -2026,7 +2026,7 @@ fn the_hint_and_a_save_error_coexist_inside_the_panel() -> TestResult {
     let column = usize::from(cell_column_for_byte(&frame, y, byte)?);
     assert_eq!(column + hint.chars().count(), 99, "the hint sits against the right edge of the panel: {row:?}");
     assert!(row[byte + hint.len()..].trim().is_empty(), "the hint owns the rest of its row: {row:?}");
-    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&blocked_parent);
     let _ = fs::remove_dir(&dir);
     Ok(())
 }

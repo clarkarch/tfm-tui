@@ -38,15 +38,16 @@ pub fn machine_id_at(path: &Path) -> String {
     let Ok(read) = read_capped(&fd, READ_MAX) else {
         return String::new();
     };
-    if read.truncated {
-        // A file longer than an id is not one, even if its prefix looks like it.
-        return String::new();
-    }
     let Ok(text) = std::str::from_utf8(&read.bytes) else {
         return String::new();
     };
     let id = text.trim();
     if id.is_empty() {
+        return String::new();
+    }
+    if read.truncated && id.len() != 32 {
+        // A file longer than an id is not one, even if its prefix looks like it.
+        // Trailing whitespace past the read cap still trims to a 32-digit id.
         return String::new();
     }
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(KEY) else {
@@ -120,5 +121,16 @@ mod tests {
     fn an_unreadable_file_has_no_id() {
         let directory = std::env::temp_dir();
         assert_eq!(machine_id_at(&directory), "");
+    }
+    #[test]
+    fn crlf_and_tabs_are_trimmed() {
+        let file = TempFile::holding("\t 0123456789abcdef0123456789abcdef\r\n");
+        assert_eq!(machine_id_at(&file.path), "1:a81b6c3c9d37b0caa4a9c6b7de41059238bc101829db2975223b93d39d663b08");
+        assert_eq!(machine_id_at(&TempFile::holding("\r\n\t ").path), "");
+    }
+    #[test]
+    fn trailing_whitespace_past_the_read_cap_still_trims() {
+        let long = TempFile::holding(&format!("0123456789abcdef0123456789abcdef{}", " ".repeat(200)));
+        assert_eq!(machine_id_at(&long.path), "1:a81b6c3c9d37b0caa4a9c6b7de41059238bc101829db2975223b93d39d663b08");
     }
 }

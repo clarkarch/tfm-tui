@@ -1283,6 +1283,100 @@ mod tests {
     }
 
     #[test]
+    fn a_follow_that_leaves_the_window_unchanged_still_clears_hover() {
+        let (_app, view) = harness();
+        let mut rows = view.rows.borrow_mut();
+        rows.window = RowWindow::Sliding { first: 0, count: 40 };
+        rows.entry_count = 100;
+        rows.total_rows = 100;
+        rows.viewport_rows = 20;
+        rows.visible_rows = 0..20;
+        rows.hovered = Some(5);
+        rows.scroll.scroll_to(0.0, 10.0);
+        rows.window = RowWindow::Full { total: 100 };
+        rows.follow(crate::browser::ViewMode::Grid);
+        assert_eq!(rows.hovered, None, "hover clears even when the window effect is Unchanged");
+    }
+
+    #[test]
+    fn mounting_a_recycled_slot_hides_its_editor() {
+        let app = TestApp::new(40, 10);
+        let resolution =
+            resolve(&ThemeSettings::default(), &TerminalThemeInput::new()).expect("the default theme should resolve");
+        let view = RowView::new(
+            &app,
+            &app.proxy(),
+            *resolution.theme(),
+            RowStyle::List,
+            crate::panes::layout::PaneSide::First,
+        );
+        let mut rows = view.rows.borrow_mut();
+        rows.geometry = RowGeometry::List { row_height: 1, name_width: 10, usable_width: 40 };
+        rows.window = RowWindow::Sliding { first: 0, count: 1 };
+        rows.entry_count = 1;
+        rows.viewport_rows = 1;
+        rows.total_rows = 1;
+        rows.resize_pool();
+        rows.pool[0].editor.visible(true);
+        rows.mount_at(0, 0);
+        assert!(!rows.pool[0].editor.is_visible(), "a recycled slot hides any old editor");
+    }
+
+    #[test]
+    fn list_metadata_truncates_to_the_right_edge_before_overflowing() {
+        let app = TestApp::new(40, 6);
+        let view = RowView::new(&app, &app.proxy(), resolved(), RowStyle::List, crate::panes::layout::PaneSide::First);
+        view.set_viewport_height(6);
+        app.root().add(view.widget());
+        let mut entry = entry();
+        entry.size = Some(u64::MAX);
+        entry.modified = Some(SystemTime::UNIX_EPOCH);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000_000);
+        {
+            let mut rows = view.rows.borrow_mut();
+            rows.geometry = RowGeometry::List { row_height: 1, name_width: 10, usable_width: 40 };
+            rows.stride = 1;
+            rows.entry_count = 1;
+            rows.viewport_rows = 6;
+            rows.total_rows = 1;
+            rows.window = RowWindow::Sliding { first: 0, count: 1 };
+            rows.resize_pool();
+            let theme = resolved();
+            let plan = rows.plan_cells(
+                &entry,
+                "alpha.txt".to_owned(),
+                surfaces::surfaces(
+                    Emphasis::Resting,
+                    &theme,
+                    theme.surface_base.bumped(),
+                    theme.surface_base,
+                    theme.text_base,
+                )
+                .text_fg,
+                &paint(&theme),
+                &[],
+                false,
+                now,
+                crate::config::SizeUnits::Bytes,
+            );
+            assert!(
+                crate::shell::label::width_of(&app, &plan.cells[1]) <= u32::from(super::META_WIDTH),
+                "the metadata fits its column: {:?}",
+                plan.cells[1]
+            );
+            assert!(plan.cells[1].contains('…'), "the truncated age keeps an ellipsis: {:?}", plan.cells[1]);
+            rows.labels.insert(
+                0,
+                super::SlotLabels { cells: plan.cells.clone(), fgs: plan.fgs.clone(), background: plan.background },
+            );
+            rows.mount_rows();
+        }
+        let frame = app.render();
+        let row = frame.row(0);
+        assert!(row.ends_with('B'), "the size stays at the right edge: {row:?}");
+    }
+
+    #[test]
     fn idle_after_settling_wants_no_frame() {
         let (app, view) = harness();
         view.rows.borrow_mut().push_wheel(4);

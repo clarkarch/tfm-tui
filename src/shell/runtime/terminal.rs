@@ -25,11 +25,13 @@ use crate::terminal::palette::osc_palette;
 use crate::terminal::paste::paste_text;
 use crate::terminal::session::{Effect, Event, Exit, Phase, Session};
 use crate::theme::ResolvedTheme;
-use opentui::prelude::{AppProxy, TerminalView, Widget};
-use opentui::pty;
+use opentui::prelude::{App, AppProxy, TerminalView, Widget};
+use opentui::pty::{self, Pty};
+#[cfg(test)]
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// What a fresh shell resets before it starts: leave the alternate screen,
 /// disable mouse and bracketed-paste modes, show the cursor, reset attributes,
@@ -57,8 +59,8 @@ pub(crate) struct Notice {
 /// Production uses [`ForkShell`]; tests use a recording double, so the default
 /// suite never forks a shell.
 pub(crate) trait Shell {
-    /// Start a shell in `cwd`.
-    fn spawn(&mut self, cwd: &Path) -> Result<(), String>;
+    /// Start a shell in `cwd` for session `id`.
+    fn spawn(&mut self, cwd: &Path, id: u64) -> Result<(), String>;
     /// Write bytes to the shell's input.
     fn write(&mut self, bytes: &[u8]) -> Result<(), String>;
     /// Hang up the shell's process group.
@@ -67,32 +69,89 @@ pub(crate) trait Shell {
     fn set_program(&mut self, _program: Option<&str>) {}
 }
 
-/// The real shell: the PTY behind a [`TerminalView`].
+/// The real shell: the PTY wired to a [`TerminalView`].
+///
+/// The adapter owns the [`Pty`] handle rather than leaving it inside the
+/// widget: closing takes and drops the handle, so a closed session retains no
+/// process handle, and each exit callback carries the id it was spawned with.
 struct ForkShell {
+    app: App,
     view: TerminalView,
+    exit_proxy: AppProxy,
     program: Option<PathBuf>,
+    pty: Rc<RefCell<Option<(u64, Pty)>>>,
+    next: u64,
+}
+
+impl ForkShell {
+    fn new(app: &App, proxy: &AppProxy, view: TerminalView, program: Option<PathBuf>) -> Self {
+        let pty: Rc<RefCell<Option<(u64, Pty)>>> = Rc::new(RefCell::new(None));
+        let input: Weak<RefCell<Option<(u64, Pty)>>> = Rc::downgrade(&pty);
+        view.on_data(move |_cx, bytes, _source| {
+            if let Some(slot) = input.upgrade()
+                && let Some((_, pty)) = slot.borrow().as_ref()
+            {
+                let _ = pty.write(bytes);
+            }
+        });
+        let resized: Weak<RefCell<Option<(u64, Pty)>>> = Rc::downgrade(&pty);
+        view.on_terminal_resize(move |_cx, cols, rows| {
+            if let Some(slot) = resized.upgrade()
+                && let Some((_, pty)) = slot.borrow().as_ref()
+            {
+                let _ = pty.resize(cols, rows);
+            }
+        });
+        Self { app: app.clone(), view, exit_proxy: proxy.clone(), program, pty, next: 0 }
+    }
 }
 
 impl Shell for ForkShell {
-    fn spawn(&mut self, cwd: &Path) -> Result<(), String> {
+    fn spawn(&mut self, cwd: &Path, id: u64) -> Result<(), String> {
         let mut command = match &self.program {
             Some(program) => std::process::Command::new(program),
             None => pty::shell(),
         };
         command.current_dir(cwd);
-        self.view.spawn(command).map(|_| ()).map_err(|error| error.to_string())
+        self.next = self.next.saturating_add(1);
+        let seq = self.next;
+        // A failed spawn leaves no old handle behind either.
+        *self.pty.borrow_mut() = None;
+        let (cols, rows) = self.view.terminal_size();
+        let output = self.view.clone();
+        let proxy = self.exit_proxy.clone();
+        let slot: Weak<RefCell<Option<(u64, Pty)>>> = Rc::downgrade(&self.pty);
+        let pty = Pty::spawn(&self.app, command, cols, rows)
+            .map_err(|error| error.to_string())?
+            .on_output(move |_cx, bytes| {
+                output.write(bytes);
+            })
+            .on_exit(move |_cx, status| {
+                if let Some(slot) = slot.upgrade() {
+                    let mut current = slot.borrow_mut();
+                    if current.as_ref().is_some_and(|(live, _)| *live == seq) {
+                        *current = None;
+                    }
+                }
+                let _ = proxy.send(RuntimeEvent::TerminalExited { id, status: Exit::from_status(status) });
+            });
+        *self.pty.borrow_mut() = Some((seq, pty));
+        Ok(())
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        match self.view.pty() {
-            Some(pty) => pty.write(bytes).map_err(|error| error.to_string()),
+        let pty = self.pty.borrow();
+        match pty.as_ref() {
+            Some((_, pty)) => pty.write(bytes).map_err(|error| error.to_string()),
             None => Err("The shell isn't running.".to_owned()),
         }
     }
 
     fn kill(&mut self) {
-        if let Some(pty) = self.view.pty() {
+        let handle = { self.pty.borrow_mut().take() };
+        if let Some((_, pty)) = handle {
             let _ = pty.kill();
+            drop(pty);
         }
     }
 
@@ -112,8 +171,6 @@ pub(crate) struct EmbeddedTerminal {
     theme_sync: bool,
     /// Whether a drawer drop pastes quoted paths.
     paste_on_drop: bool,
-    /// The generation the PTY callbacks belong to, shared with them.
-    current: Rc<Cell<u64>>,
     /// The last palette and transparency pushed into the widget, for tests.
     #[cfg(test)]
     last_sync: Cell<Option<(ResolvedTheme, TransparentBg)>>,
@@ -121,11 +178,19 @@ pub(crate) struct EmbeddedTerminal {
 
 impl EmbeddedTerminal {
     /// Build the production adapter around one mounted terminal view.
-    pub(super) fn new(proxy: &AppProxy, view: TerminalView, visible: bool, settings: &TerminalSettings) -> Self {
-        let shell = ForkShell {
-            view: view.clone(),
-            program: (!settings.shell().is_empty()).then(|| PathBuf::from(settings.shell())),
-        };
+    pub(super) fn new(
+        proxy: &AppProxy,
+        app: &App,
+        view: TerminalView,
+        visible: bool,
+        settings: &TerminalSettings,
+    ) -> Self {
+        let shell = ForkShell::new(
+            app,
+            proxy,
+            view.clone(),
+            (!settings.shell().is_empty()).then(|| PathBuf::from(settings.shell())),
+        );
         let mut terminal = Self::with_shell(proxy, view, Box::new(shell), visible);
         terminal.theme_sync = settings.theme_sync();
         terminal.paste_on_drop = settings.paste_on_drop();
@@ -134,13 +199,6 @@ impl EmbeddedTerminal {
 
     /// Build an adapter around one spawn seam.
     fn with_shell(proxy: &AppProxy, view: TerminalView, shell: Box<dyn Shell>, visible: bool) -> Self {
-        let current = Rc::new(Cell::new(0));
-        let exit_proxy = proxy.clone();
-        let exit_current = Rc::clone(&current);
-        view.on_exit(move |_cx, status| {
-            let _ = exit_proxy
-                .send(RuntimeEvent::TerminalExited { id: exit_current.get(), status: Exit::from_status(status) });
-        });
         let focus_proxy = proxy.clone();
         view.on_focus(move |_cx, focused| {
             if focused {
@@ -154,7 +212,6 @@ impl EmbeddedTerminal {
             visible,
             theme_sync: true,
             paste_on_drop: true,
-            current,
             #[cfg(test)]
             last_sync: Cell::new(None),
         }
@@ -241,8 +298,7 @@ impl EmbeddedTerminal {
                     // A new shell reuses the emulator, so the old shell's
                     // screen, scrollback, and modes must not survive it.
                     self.view.write(SESSION_RESET);
-                    self.current.set(id);
-                    let settled = match self.shell.spawn(&cwd) {
+                    let settled = match self.shell.spawn(&cwd, id) {
                         Ok(()) => Event::Spawned { id },
                         Err(message) => Event::SpawnFailed { id, message },
                     };
@@ -287,7 +343,7 @@ pub(crate) struct TestShell;
 
 #[cfg(test)]
 impl Shell for TestShell {
-    fn spawn(&mut self, _cwd: &Path) -> Result<(), String> {
+    fn spawn(&mut self, _cwd: &Path, _id: u64) -> Result<(), String> {
         Ok(())
     }
 
@@ -318,14 +374,16 @@ impl TerminalHost for EmbeddedTerminal {
 
 #[cfg(test)]
 mod tests {
-    use super::{EmbeddedTerminal, Shell, TerminalHost};
+    use super::{EmbeddedTerminal, ForkShell, Shell, TerminalHost};
     use crate::config::TransparentBg;
+    use crate::shell::runtime::RuntimeEvent;
     use crate::terminal::session::{Exit, Phase};
     use opentui::prelude::TerminalView;
     use opentui::testing::TestApp;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::Duration;
 
     #[derive(Default)]
     struct Recorded {
@@ -341,7 +399,7 @@ mod tests {
     }
 
     impl Shell for RecordingShell {
-        fn spawn(&mut self, cwd: &Path) -> Result<(), String> {
+        fn spawn(&mut self, cwd: &Path, _id: u64) -> Result<(), String> {
             let mut recorded = self.recorded.borrow_mut();
             if let Some(message) = recorded.fail.take() {
                 return Err(message);
@@ -546,5 +604,66 @@ mod tests {
         terminal.exited(1, Exit::Code(0));
         assert!(terminal.write(b"echo hi\n").is_err());
         assert_eq!(recorded.borrow().writes, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_control_path_pastes_as_printable_shell_text() {
+        let app = TestApp::new(80, 24);
+        let recorded = Rc::new(RefCell::new(Recorded::default()));
+        let mut terminal = test_terminal(&app, &recorded);
+        terminal.open(PathBuf::from("/tmp/work"));
+        assert!(terminal.paste_paths(&[PathBuf::from("/t/a\nb")]));
+        let writes = recorded.borrow().writes.concat();
+        assert_eq!(writes, b"'/t/a'\"$(printf '\\012\\142')\" ".to_vec());
+        assert!(!writes.contains(&b'\n'), "the terminal's paste encoder never sees a newline: {writes:?}");
+    }
+
+    #[test]
+    fn a_bracketed_paste_terminates_once_even_when_the_path_holds_one() {
+        use std::os::unix::ffi::OsStringExt;
+        let app = TestApp::new(80, 24);
+        let recorded = Rc::new(RefCell::new(Recorded::default()));
+        let mut terminal = test_terminal(&app, &recorded);
+        terminal.open(PathBuf::from("/tmp/work"));
+        terminal.view.write("\x1b[?2004h");
+        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/t/a\x1b[201~b".to_vec()));
+        assert!(terminal.paste_paths(&[path]));
+        let writes = recorded.borrow().writes.concat();
+        assert!(writes.starts_with(b"\x1b[200~"), "the paste opens a bracket: {writes:?}");
+        assert!(writes.ends_with(b"\x1b[201~"), "the paste closes its bracket: {writes:?}");
+        let inner = writes.get(6..writes.len().saturating_sub(6)).unwrap_or(&[]);
+        assert!(!inner.contains(&0x1b), "no ESC inside the paste can close it early: {inner:?}");
+        let end_count = writes.windows(6).filter(|window| *window == b"\x1b[201~").count();
+        assert_eq!(end_count, 1, "only the encoder's terminator ends the paste");
+    }
+    #[test]
+    fn closing_releases_the_owned_pty_and_exits_carry_their_session_id() {
+        let app = TestApp::new(80, 24);
+        let exited = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&exited);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::TerminalExited { id, .. } = event {
+                seen.borrow_mut().push(*id);
+            }
+        });
+        let view = TerminalView::new(&app);
+        let mut shell = ForkShell::new(&app, &app.proxy(), view.clone(), Some("/bin/sh".into()));
+        shell.spawn(Path::new("/tmp"), 1).expect("the shell spawns");
+        assert!(shell.pty.borrow().is_some(), "the adapter holds the live pty");
+        assert!(view.pty().is_none(), "the widget does not keep a second handle");
+        shell.kill();
+        assert!(shell.pty.borrow().is_none(), "closing drops the pty handle");
+        assert!(view.pty().is_none());
+
+        let mut shell = ForkShell::new(&app, &app.proxy(), TerminalView::new(&app), Some("/bin/true".into()));
+        shell.spawn(Path::new("/tmp"), 7).expect("the exiting shell spawns");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(10));
+                !exited.borrow().is_empty()
+            }),
+            "the exit arrives"
+        );
+        assert_eq!(exited.borrow().as_slice(), &[7], "the exit reports the session id it was spawned with");
     }
 }

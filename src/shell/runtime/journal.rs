@@ -43,7 +43,7 @@
 use super::ShellRuntime;
 use super::event::RuntimeEvent;
 use crate::ops::{HistorySnapshot, journal};
-use crate::work::{Priority, WorkPool};
+use crate::work::{PhaseView, Priority, WorkPool};
 use opentui::prelude::AppProxy;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -77,7 +77,7 @@ type JournalProcessor = Arc<dyn Fn(JournalJob) + Send + Sync>;
 fn default_processor(proxy: AppProxy) -> JournalProcessor {
     Arc::new(move |job| {
         let result = job.run();
-        let _ = proxy.send(RuntimeEvent::JournalSaved { generation: job.generation, result });
+        super::listing::send_must_deliver(&proxy, RuntimeEvent::JournalSaved { generation: job.generation, result });
     })
 }
 
@@ -124,7 +124,9 @@ impl JournalPersistence {
     }
 
     fn enqueue(&mut self, path: PathBuf, task: JournalTask, generation: u64) -> bool {
-        let pool = if let Some(pool) = &self.pool {
+        let pool = if let Some(pool) = &self.pool
+            && pool.phase() != PhaseView::Stopped
+        {
             Arc::clone(pool)
         } else {
             let Ok(pool) = WorkPool::try_new(1, Arc::clone(&self.processor)) else {
@@ -150,19 +152,15 @@ impl JournalPersistence {
 
     fn changed(&mut self, path: Option<PathBuf>, snapshot: HistorySnapshot, revision: u64) {
         let Some(path) = path else {
-            self.last_revision = Some(revision);
             return;
         };
         let state = std::mem::replace(&mut self.phase, Phase::Idle);
         self.phase = match state {
-            Phase::Disabled => {
-                self.last_revision = Some(revision);
-                Phase::Disabled
-            }
+            Phase::Disabled => Phase::Disabled,
             Phase::Idle => {
                 let generation = self.next_generation();
-                self.last_revision = Some(revision);
                 if self.enqueue(path, JournalTask::Write(snapshot), generation) {
+                    self.last_revision = Some(revision);
                     Phase::Writing { generation, pending: None }
                 } else {
                     Phase::Idle
@@ -176,13 +174,14 @@ impl JournalPersistence {
     }
 
     fn enabled(&mut self, path: Option<PathBuf>, snapshot: HistorySnapshot, revision: u64) {
-        self.last_revision = Some(revision);
         let generation = self.next_generation();
         let Some(path) = path else {
+            self.last_revision = Some(revision);
             self.phase = Phase::Idle;
             return;
         };
         self.phase = if self.enqueue(path, JournalTask::Write(snapshot), generation) {
+            self.last_revision = Some(revision);
             Phase::Writing { generation, pending: None }
         } else {
             Phase::Idle

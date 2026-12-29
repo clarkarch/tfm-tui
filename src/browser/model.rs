@@ -585,4 +585,8 @@ pub(super) enum VisibleSet {
     Filtered(Vec<usize>),
     /// The recursive hits.
     Hits,
+    /// Recursive hits frozen while a new query or filter is prepared. They
+    /// keep their own entries even when their paths are outside the open
+    /// folder's listing.
+    FrozenHits(Vec<SearchHit>),
 }

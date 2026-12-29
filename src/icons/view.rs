@@ -74,6 +74,9 @@ impl MountedIcon {
 ///
 /// The adapter owns only framework objects and the mounted presentation. Icon
 /// recipes, cache keys, and pixels remain in the domain modules.
+///
+/// A completion is stale when either the mounted or pending generation is
+/// newer, and a glyph mount clears any raster scrim surface left in the slot.
 pub struct IconView {
     root: View,
     raster: ImageView,
@@ -367,6 +370,7 @@ impl IconView {
         self.raster.visible(false);
         self.fallback.set_text("");
         self.fallback.visible(false);
+        self.pending = None;
         self.mounted = MountedIcon::Empty { generation };
         MountOutcome::Accepted
     }
@@ -524,6 +528,7 @@ impl IconView {
         if self.is_stale(generation) {
             return MountOutcome::Stale;
         }
+        self.clear_scrim_paint();
         self.restore_icon_slot();
         self.raster.image(None);
         self.raster.visible(false);
@@ -561,7 +566,7 @@ impl IconView {
     }
 
     fn is_stale(&self, generation: u64) -> bool {
-        self.mounted.generation() > generation
+        self.mounted.generation() > generation || self.pending.is_some_and(|pending| pending > generation)
     }
 }
 
@@ -675,6 +680,33 @@ mod tests {
         let outcome = icon.mount_raster(&pixels(), 1).expect("the stale image should be ignored");
         assert_eq!(outcome, MountOutcome::Stale);
         assert_eq!(icon.generation(), 2);
+    }
+
+    #[test]
+    fn a_pending_newer_generation_rejects_an_older_mount() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        icon.mount_raster(&pixels(), 1).expect("the image should mount");
+        assert_eq!(icon.prepare_raster(2), MountOutcome::Accepted);
+
+        assert_eq!(icon.mount_raster(&pixels(), 1).expect("the late mount is checked"), MountOutcome::Stale);
+        assert_eq!(icon.mount_raster(&pixels(), 2).expect("the pending generation mounts"), MountOutcome::Accepted);
+        assert_eq!(icon.generation(), 2);
+    }
+
+    #[test]
+    fn a_glyph_clears_a_stale_scrim_surface() {
+        let app = TestApp::new(20, 5);
+        let mut icon = IconView::new(&app, 2, 2);
+        app.root().add(icon.slot());
+        let surface = crate::theme::Color::from_rgb(10, 20, 30);
+        let painted = OpenColor::rgba(surface.red(), surface.green(), surface.blue(), surface.alpha());
+        icon.set_scrim_surface(true, Some(surface));
+        icon.set_scrim_exempt(true);
+
+        assert_eq!(icon.mount_glyph('*', 1, crate::theme::Color::from_rgb(200, 200, 200)), MountOutcome::Accepted);
+        let frame = app.render();
+        assert!(frame.cells.iter().all(|cell| cell.bg != painted), "a glyph paints no raster slot surface");
     }
 
     #[test]

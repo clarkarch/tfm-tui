@@ -306,8 +306,10 @@ fn decode_label(text: &str) -> String {
     while let Some(&byte) = bytes.get(index) {
         if byte == b'\\'
             && bytes.get(index + 1) == Some(&b'x')
-            && let (Some(high), Some(low)) =
-                (bytes.get(index + 2).copied().and_then(hex_value), bytes.get(index + 3).copied().and_then(hex_value))
+            && let (Some(high), Some(low)) = (
+                bytes.get(index + 2).copied().map(char::from).and_then(crate::text::hex_nibble),
+                bytes.get(index + 3).copied().map(char::from).and_then(crate::text::hex_nibble),
+            )
         {
             out.push(high << 4 | low);
             index += 4;
@@ -317,16 +319,6 @@ fn decode_label(text: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The value of one ASCII hex digit.
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

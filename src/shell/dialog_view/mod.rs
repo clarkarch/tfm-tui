@@ -1434,4 +1434,26 @@ mod tests {
 
         assert_eq!(view.choice.filter_value(), "", "a reset clears even a focused field");
     }
+    #[test]
+    fn the_picker_model_marks_the_default_handler() {
+        use crate::desktop::apps::{AppChoice, AppId};
+        use crate::shell::picker::{Picker, PickerOutcome};
+        let mut picker = Picker::new(std::path::PathBuf::from("/tmp/a.txt"), 1);
+        picker.settle(
+            1,
+            PickerOutcome::Apps(vec![AppChoice {
+                id: AppId::new("firefox.desktop"),
+                name: "Firefox".to_owned(),
+                file: std::path::PathBuf::from("/apps/firefox.desktop"),
+                default: true,
+            }]),
+        );
+        let model = super::models::picker_model(&picker);
+        assert!(model.rows[0].hint.contains("default"), "the default handler is marked: {:?}", model.rows[0]);
+        picker.set_filter("no-match".to_owned());
+        let filtered = super::models::picker_model(&picker);
+        assert_eq!(filtered.rows.len(), 0);
+        assert_eq!(filtered.selected, None);
+        assert_eq!(filtered.status, super::ChoiceStatus::Message("No matches".to_owned()));
+    }
 }

@@ -94,17 +94,21 @@ impl GraphicsSupport {
 
 /// Detect terminals that cannot present terminal images.
 ///
-/// The `TERM` value and `OpenTUI`'s reported terminal name are both checked.
-/// Dumb terminals and the Linux console use ordinary text in tfm. Other
+/// A non-empty `OpenTUI` reported terminal name is authoritative over `TERM`.
+/// The process `TERM` is only consulted when the session reports no terminal
+/// name. Dumb terminals and the Linux console use ordinary text in tfm. Other
 /// terminals keep `OpenTUI`'s automatic image protocol selection. A missing
 /// Kitty, Sixel, or SGR pixel capability is not a text-only result because
 /// `OpenTUI` can fall back to half-block images.
 #[must_use]
 pub fn graphics_support_for_session(term: Option<&str>, capabilities: Option<&Capabilities>) -> GraphicsSupport {
-    let term_is_text_only = term.is_some_and(is_text_only_terminal);
-    let detected_is_text_only =
-        capabilities.is_some_and(|capabilities| is_text_only_terminal(&capabilities.terminal_name));
-    if term_is_text_only || detected_is_text_only {
+    let reported_name =
+        capabilities.map(|capabilities| capabilities.terminal_name.trim()).filter(|name| !name.is_empty());
+    let text_only = match reported_name {
+        Some(name) => is_text_only_terminal(name),
+        None => term.is_some_and(is_text_only_terminal),
+    };
+    if text_only {
         GraphicsSupport::TextOnly
     } else {
         GraphicsSupport::raster(capabilities.map_or_else(CapabilityFlags::default, |capabilities| capabilities.flags))

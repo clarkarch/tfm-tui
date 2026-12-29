@@ -119,6 +119,9 @@ fn rename(sink: &super::EventSink, controls: &OpControls, job: &MoveJob) -> Resu
             return Err(Fault::message(format!("Couldn't find a free name for {}.", base.to_string_lossy())));
         }
         controls.checkpoint()?;
+        // The source may have changed behind a pause or a unique retry; prove
+        // it still names the guarded object immediately before the rename.
+        check_guard(&from_parent, &from_name, job.guard)?;
         match rename_noreplace(&from_parent, &from_name, &to_parent, Path::new(&final_name)) {
             Ok(()) => break to_parent_path.join(&final_name),
             Err(error) => {

@@ -33,6 +33,15 @@ impl ShellState {
         // supersedes it and would otherwise leave its panel painted behind.
         let mut effects: Vec<ShellEffect> =
             self.superseded_effect(super::workspace::Layer::InlineEdit).into_iter().collect();
+        // A superseded create editor still owns its placeholder; release it
+        // before the new editor takes over so no orphan row is left behind.
+        let superseded_placeholder = match &mut self.mode {
+            ShellMode::InlineEdit { edit, .. } => edit.cancel(),
+            _ => None,
+        };
+        if let Some(placeholder) = superseded_placeholder {
+            effects.push(ShellEffect::InlineCancelled { placeholder });
+        }
         self.mode = ShellMode::InlineEdit { return_to, edit, path };
         effects.push(ShellEffect::InlineEditChanged);
         effects.push(ShellEffect::Focus(FocusTarget::InlineEdit));

@@ -200,7 +200,9 @@ pub(super) fn touches_the_target(command: BuiltinCommand) -> bool {
             | BuiltinCommand::OpenWithOther
             | BuiltinCommand::Preview
             | BuiltinCommand::OpenInTerminal
+            | BuiltinCommand::Run
             | BuiltinCommand::RunInTerminal
+            | BuiltinCommand::Bookmark
     )
 }
 
@@ -221,9 +223,13 @@ pub(super) fn action_for(command: BuiltinCommand) -> Option<Action> {
         BuiltinCommand::NewFile => Some(Action::NewFile),
         BuiltinCommand::NewFolder => Some(Action::NewFolder),
         BuiltinCommand::SelectAll => Some(Action::SelectAll),
+        BuiltinCommand::Run => Some(Action::Run),
         BuiltinCommand::RunInTerminal => Some(Action::RunInTerminal),
+        BuiltinCommand::Bookmark => Some(Action::Bookmark),
         BuiltinCommand::Extract => Some(Action::ExtractHere),
         BuiltinCommand::Compress => Some(Action::CompressTo),
+        BuiltinCommand::Refresh => Some(Action::RefreshListing),
+        BuiltinCommand::Help => Some(Action::Help),
         _ => None,
     }
 }

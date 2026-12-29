@@ -10,14 +10,14 @@ use crate::notify::{
     DesktopOutcome, Level, ProgressControl, ProgressEvent, ProgressOutcome, ProgressStart, ProgressUnit, ToastDraft,
 };
 use crate::ops::{CreateKind as OpCreateKind, OpEvent, OpId, Outcome, Remaining, UndoStep};
-use crate::shell::inline_edit::InlineEdit;
-use crate::shell::state::ShellEvent;
 use crate::sys;
 use opentui::prelude::App;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+
+mod create;
 
 impl ShellRuntime {
     /// Handle one operation event.
@@ -31,7 +31,7 @@ impl ShellRuntime {
             OpEvent::Settled { id, outcome } => {
                 if self.command_jobs.contains_key(id) {
                     self.command_settled(app, *id, outcome.clone());
-                } else if self.pending_create.as_ref().is_some_and(|(create_id, _, _)| create_id == id) {
+                } else if self.pending_create.iter().any(|create| create.id == *id) {
                     self.create_settled(app, *id, outcome.clone());
                 } else {
                     self.batch_settled(app, *id, outcome.clone());
@@ -140,43 +140,6 @@ impl ShellRuntime {
         self.apply_toast_effects(app, effects);
     }
 
-    #[allow(clippy::needless_pass_by_value, reason = "one settled outcome owns its message")]
-    fn create_settled(&mut self, app: &App, id: OpId, outcome: Outcome) {
-        let Some((_, placeholder, kind)) = self.pending_create.take_if(|(create_id, _, _)| *create_id == id) else {
-            return;
-        };
-        if let Outcome::Done = outcome {
-            // The placeholder belongs to the location that started the create.
-            // A settle that arrives after navigation must not open an editor
-            // for a row that is no longer listed, and it must not keep the
-            // pending slot blocking the next create.
-            let in_location = match self.active_pane_mut().tabs.browser().location() {
-                crate::fs::location::Location::Directory(dir) => placeholder.parent() == Some(dir.as_path()),
-                _ => false,
-            };
-            if !in_location {
-                crate::log::warn("ops", "a create settled after its location closed");
-                self.apply_browser_event(app, crate::browser::Event::Refresh);
-                return;
-            }
-            // The placeholder is new on disk, so the projection must read it
-            // before the row can carry the editor.
-            self.apply_browser_event(app, crate::browser::Event::Refresh);
-            let edit = InlineEdit::create(
-                placeholder.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-                kind,
-                placeholder.clone(),
-                placeholder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-            );
-            for effect in self.state.transition(ShellEvent::OpenInlineEdit { edit, path: placeholder }) {
-                self.apply_effect(app, effect);
-            }
-        } else {
-            crate::log::warn("ops", "could not create the item");
-            self.push_error(app, "Couldn't create the item.");
-        }
-    }
-
     pub(in crate::shell::runtime) fn batch_progress(
         &mut self,
         app: &App,
@@ -263,6 +226,7 @@ impl ShellRuntime {
                 batch.settled = batch.settled.saturating_add(1);
             }
             Outcome::Skipped => {
+                batch.skipped.insert(id);
                 batch.settled = batch.settled.saturating_add(1);
             }
             Outcome::Partial(partial) => {
@@ -318,14 +282,22 @@ impl ShellRuntime {
                 }
             }
         }
+        self.complete_batch(app, batch_id);
+    }
+
+    /// Finishes a batch once every job settled, handing successful extraction
+    /// stages to their landing batch even when a sibling archive failed or
+    /// privilege was denied.
+    pub(in crate::shell::runtime) fn complete_batch(&mut self, app: &App, batch_id: u64) {
         let Some(batch) = self.batches.get_mut(&batch_id) else {
             return;
         };
         if batch.settled < batch.total {
             return;
         }
-        let landing = if batch.extract.is_some() && !batch.cancelled && batch.failures.is_empty() {
-            batch.quiet = true;
+        let has_sources = batch.extract.as_ref().is_some_and(|extract| !extract.sources.is_empty());
+        let landing = if batch.extract.is_some() && !batch.cancelled && has_sources {
+            batch.quiet = batch.failures.is_empty();
             batch.extract.take()
         } else {
             None
@@ -440,25 +412,45 @@ impl ShellRuntime {
                         .iter()
                         .map(|(id, path, identity)| (*id, (path.clone(), *identity)))
                         .collect();
-                    let mut replay: Vec<UndoStep> = batch
-                        .replay
-                        .iter()
-                        .filter_map(|(id, planned)| {
-                            if batch.cancelled && !landed.contains_key(id) {
-                                return None;
-                            }
-                            Some(match landed.get(id) {
-                                Some((path, identity)) => {
-                                    if batch.kind == BatchKind::Undo {
-                                        refresh_undo_plan(planned.clone(), path.clone(), *identity)
-                                    } else {
-                                        refresh_step(planned.clone(), path.clone(), *identity)
-                                    }
+                    let mut stashes =
+                        if batch.kind == BatchKind::Redo { std::mem::take(&mut batch.stashes) } else { Vec::new() };
+                    let mut replay = Vec::new();
+                    for (id, planned) in &batch.replay {
+                        if batch.skipped.contains(id) {
+                            continue;
+                        }
+                        if batch.cancelled && !landed.contains_key(id) {
+                            continue;
+                        }
+                        let Some((path, identity)) = landed.get(id) else {
+                            replay.push(planned.clone());
+                            continue;
+                        };
+                        if batch.kind == BatchKind::Redo {
+                            if let Some(index) = stashes.iter().position(|(original, _)| original == path) {
+                                let (original, trashed) = stashes.remove(index);
+                                if let Ok(stat) = sys::stat::lstat(&trashed) {
+                                    replay.push(UndoStep::VictimStashed {
+                                        trash_name: trashed,
+                                        original,
+                                        identity: crate::fs::identity::FileId::from_stat(&stat),
+                                    });
                                 }
-                                None => planned.clone(),
-                            })
-                        })
-                        .collect();
+                            }
+                            replay.push(refresh_step(planned.clone(), path.clone(), *identity));
+                        } else {
+                            replay.push(refresh_undo_plan(planned.clone(), path.clone(), *identity));
+                        }
+                    }
+                    for (original, trashed) in &stashes {
+                        if let Ok(stat) = sys::stat::lstat(trashed) {
+                            replay.push(UndoStep::VictimStashed {
+                                trash_name: trashed.clone(),
+                                original: original.clone(),
+                                identity: crate::fs::identity::FileId::from_stat(&stat),
+                            });
+                        }
+                    }
                     // An archive step has no redo: it is dropped from the redo
                     // plan, and the plan and jobs stay in lockstep because the
                     // redo dispatch skips it too.
@@ -486,7 +478,7 @@ impl ShellRuntime {
         // selecting them in the source pane.
         if !batch.successes.is_empty() {
             let landed = batch.successes.clone();
-            self.activate_for_destination(app, &batch.destination);
+            let _ = self.activate_for_destination(app, &batch.destination);
             self.apply_browser_event(app, crate::browser::Event::Refresh);
             self.apply_browser_event(app, crate::browser::Event::SetSelection(landed));
             if batch.tag.refresh_other {
@@ -596,11 +588,59 @@ mod tests {
         let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
         let id = OpId::new(1);
         let placeholder = std::env::temp_dir().join("tfm-elsewhere-Untitled.txt");
-        runtime.borrow_mut().pending_create = Some((id, placeholder, CreateKind::File));
+        let (pane_generation, tab_id) = {
+            let runtime = runtime.borrow();
+            (runtime.active_pane().pane_generation, runtime.active_pane().tabs.active().id())
+        };
+        runtime.borrow_mut().pending_create.push(crate::shell::runtime::notify_ops::PendingCreate {
+            id,
+            pane_generation,
+            tab_id,
+            location: std::env::temp_dir(),
+            placeholder,
+            kind: CreateKind::File,
+        });
 
         runtime.borrow_mut().handle_op(&app, &OpEvent::Settled { id, outcome: Outcome::Done });
 
-        assert!(runtime.borrow().pending_create.is_none(), "the stale slot is cleared");
+        assert!(runtime.borrow().pending_create.is_empty(), "the stale slot is cleared");
         assert!(runtime.borrow().state.inline_edit().is_none(), "no editor opens for a row that is no longer listed");
+    }
+
+    #[test]
+    fn a_create_settles_in_its_original_tab_after_a_tab_switch() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let location = runtime.borrow().directory().expect("the starting folder");
+        let placeholder = location.join("Untitled.txt");
+        std::fs::write(&placeholder, b"").expect("the placeholder");
+        let id = OpId::new(2);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let pane_generation = runtime.active_pane().pane_generation;
+            let tab_id = runtime.active_pane().tabs.active().id();
+            runtime.pending_create.push(crate::shell::runtime::notify_ops::PendingCreate {
+                id,
+                pane_generation,
+                tab_id,
+                location: location.clone(),
+                placeholder: placeholder.clone(),
+                kind: CreateKind::File,
+            });
+            runtime.open_tab(&app);
+            assert_eq!(runtime.active_pane().tabs.active_index(), 1, "a second tab is active");
+        }
+
+        runtime.borrow_mut().handle_op(&app, &OpEvent::Settled { id, outcome: Outcome::Done });
+
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.active_pane().tabs.active_index(), 0, "the original tab is active for the editor");
+        assert_eq!(
+            runtime.state.inline_edit().and_then(|edit| edit.placeholder()),
+            Some(&placeholder),
+            "the editor follows the pending create's tab"
+        );
+        let _ = std::fs::remove_file(&placeholder);
     }
 }

@@ -59,17 +59,17 @@ impl EditorField {
         Self::Label,
         Self::Command,
         Self::Shell,
+        Self::Targets,
+        Self::Folder,
+        Self::Confirm,
+        Self::Refresh,
+        Self::Mode,
+        Self::Timeout,
         Self::Files,
         Self::Background,
         Self::Trash,
         Self::Sidebar,
-        Self::Targets,
-        Self::Folder,
-        Self::Mode,
-        Self::Confirm,
-        Self::Refresh,
         Self::Icon,
-        Self::Timeout,
         Self::Test,
         Self::Save,
         Self::Delete,
@@ -217,9 +217,19 @@ impl CommandEditor {
                 );
             }
             EditorField::Icon => {
-                let roles = ["executable-file", "image-file", "archive-file", "document-file", "code-file"];
-                let current = roles.iter().position(|role| *role == self.command.icon).unwrap_or(0);
-                let next = if down { (current + 1) % roles.len() } else { (current + roles.len() - 1) % roles.len() };
+                let mut roles = vec!["executable-file", "image-file", "archive-file", "document-file", "code-file"];
+                for command in crate::config::context_menu::BuiltinCommand::ALL {
+                    let role = command.icon();
+                    if !role.is_empty() && !roles.contains(&role) {
+                        roles.push(role);
+                    }
+                }
+                let next = match (roles.iter().position(|role| *role == self.command.icon), down) {
+                    (Some(current), true) => (current + 1) % roles.len(),
+                    (Some(current), false) => (current + roles.len() - 1) % roles.len(),
+                    (None, true) => 0,
+                    (None, false) => roles.len().saturating_sub(1),
+                };
                 if let Some(role) = roles.get(next) {
                     (*role).clone_into(&mut self.command.icon);
                 }
@@ -293,9 +303,33 @@ impl CommandEditor {
     ///
     /// The named validation message.
     pub fn validate(&mut self) -> Result<CustomCommand, String> {
+        self.validate_inner(&[])
+    }
+
+    /// Validates a new command and keeps its id unique against `existing`.
+    ///
+    /// # Errors
+    ///
+    /// The named validation message.
+    pub fn validate_against(&mut self, existing: &[&str]) -> Result<CustomCommand, String> {
+        if existing.is_empty() { self.validate() } else { self.validate_inner(existing) }
+    }
+
+    fn validate_inner(&mut self, existing: &[&str]) -> Result<CustomCommand, String> {
         let mut command = self.command.clone();
         if !self.existing {
-            command.id = unique_id(&command.id, &[]);
+            command.id = unique_id(&command.id, existing);
+            if let Some(error) = command.validate() {
+                self.error = Some(error.to_owned());
+                return Err(error.to_owned());
+            }
+            if existing.contains(&command.id.as_str()) {
+                // `unique_id` already avoids `existing`, so a collision here
+                // means the id grammar itself is impossible to satisfy.
+                let error = "The id needs 1 to 48 lowercase letters, digits, or dashes.";
+                self.error = Some(error.to_owned());
+                return Err(error.to_owned());
+            }
         }
         if let Some(error) = command.validate() {
             self.error = Some(error.to_owned());
@@ -391,10 +425,66 @@ fn cycle<T: Copy + PartialEq>(values: &[T], current: T, down: bool) -> T {
 fn unique_id(base: &str, document: &[&str]) -> String {
     let base = if base.is_empty() { "command" } else { base };
     for index in 1.. {
-        let candidate = if index == 1 { base.to_owned() } else { format!("{base}-{index}") };
+        let candidate = if index == 1 {
+            base.chars().take(48).collect::<String>()
+        } else {
+            let suffix = format!("-{index}");
+            let keep = 48_usize.saturating_sub(suffix.len());
+            format!("{}{suffix}", base.chars().take(keep).collect::<String>())
+        };
         if !document.contains(&candidate.as_str()) {
             return candidate;
         }
     }
     base.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommandEditor, EditorField};
+
+    #[test]
+    fn fields_walk_in_visual_reading_order() {
+        let fields = EditorField::fields(false);
+        let at = |wanted: EditorField| fields.iter().position(|field| *field == wanted).expect("field");
+        assert!(at(EditorField::Shell) < at(EditorField::Targets));
+        assert!(at(EditorField::Targets) < at(EditorField::Folder));
+        assert!(at(EditorField::Folder) < at(EditorField::Confirm));
+        assert!(at(EditorField::Confirm) < at(EditorField::Refresh));
+        assert!(at(EditorField::Refresh) < at(EditorField::Mode));
+        assert!(at(EditorField::Mode) < at(EditorField::Timeout));
+        assert!(at(EditorField::Timeout) < at(EditorField::Files));
+        assert!(at(EditorField::Sidebar) < at(EditorField::Icon));
+        assert!(at(EditorField::Icon) < at(EditorField::Test));
+    }
+
+    #[test]
+    fn cycling_an_unknown_icon_starts_at_the_ends() {
+        let mut editor = CommandEditor::new();
+        editor.focus = EditorField::Icon;
+        editor.command.icon = "not-an-icon".to_owned();
+        editor.adjust(true);
+        assert_eq!(editor.command.icon, "executable-file");
+        editor.command.icon = "not-an-icon".to_owned();
+        editor.adjust(false);
+        assert_eq!(editor.command.icon, "help");
+    }
+
+    #[test]
+    fn unique_ids_avoid_existing_slugs_and_stay_bounded() {
+        let mut editor = CommandEditor::new();
+        editor.command.label = "A".repeat(48);
+        editor.command.run = "true".to_owned();
+        editor.assign_unique_slug(&[]);
+        let first = editor.command.id.clone();
+        assert_eq!(first.chars().count(), 48);
+        let mut second = CommandEditor::new();
+        second.command.label = "A".repeat(48);
+        second.command.run = "true".to_owned();
+        second.assign_unique_slug(&[first.as_str()]);
+        let validated = second.validate_against(&[first.as_str()]).expect("the second command validates");
+        assert_ne!(validated.id, first);
+        assert!(validated.id.chars().count() <= 48);
+        assert!(validated.validate().is_none());
+    }
 }

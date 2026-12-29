@@ -319,6 +319,30 @@ fn trash_then_restore_round_trips_through_the_info() {
 }
 
 #[test]
+fn restore_follows_a_symlinked_parent_when_creating_ancestors() {
+    let tree = TempTree::new();
+    let real = tree.join("real");
+    std::fs::create_dir(&real).expect("the real folder");
+    symlink(&real, tree.join("link")).expect("the parent link");
+    let root = trash_root(&tree);
+    root.ensure().expect("the trash prepares");
+    let original = tree.join("link").join("sub").join("file.txt");
+    let payload = tree.join("payload.txt");
+    std::fs::write(&payload, b"payload").expect("the payload writes");
+    let claim = crate::fs::trash::claim(&root, &original, std::ffi::OsStr::new("file.txt")).expect("the claim");
+    std::fs::rename(&payload, root.files.join(&claim.files_name)).expect("the trashed payload");
+    let (engine, receiver) = setup();
+
+    let _ = engine.submit(
+        Job::Restore(super::RestoreJob::new(root.clone(), PathBuf::from(&claim.files_name))),
+        Priority::Visible(0),
+    );
+    assert_eq!(wait_settle(&receiver), Outcome::Done, "restore through the linked parent");
+    assert_eq!(std::fs::read(&original).expect("the restored file"), b"payload");
+    assert!(!root.info.join(&claim.info_name).exists());
+}
+
+#[test]
 fn delete_forever_removes_the_entry_and_its_info() {
     let tree = TempTree::new();
     std::fs::write(tree.join("notes.txt"), b"payload").expect("the file should be written");
@@ -596,6 +620,7 @@ fn a_poisoned_map_still_runs_and_settles_a_job() {
         phases: Mutex::new(HashMap::from([(id, Phase::Pending)])),
         devices: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
+        lifecycle: Mutex::new(false),
     };
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _guard = shared.phases.lock().expect("the phase lock");
@@ -636,6 +661,7 @@ fn settling_recovers_a_poisoned_phase_and_control_map() {
         phases: Mutex::new(HashMap::new()),
         devices: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
+        lifecycle: Mutex::new(false),
     };
     let id = OpId::new(7);
     shared.phases.lock().expect("phases").insert(id, Phase::Running);
@@ -654,4 +680,21 @@ fn settling_recovers_a_poisoned_phase_and_control_map() {
     assert!(shared.phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
     assert!(shared.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
     assert!(matches!(receiver.try_recv(), Ok(OpEvent::Settled { outcome: Outcome::Done, .. })));
+}
+
+#[test]
+fn a_submit_after_shutdown_settles_once_as_cancelled() {
+    use super::SweepTempsJob;
+    let (mut engine, receiver) = setup();
+    engine.shutdown();
+    let _ = engine
+        .submit(Job::SweepTemps(SweepTempsJob { id: super::OpId::new(0), directories: Vec::new() }), Priority::Backlog);
+    drop(engine);
+    let mut settled = 0;
+    while let Ok(event) = receiver.try_recv() {
+        if matches!(event, OpEvent::Settled { outcome: Outcome::Cancelled, .. }) {
+            settled += 1;
+        }
+    }
+    assert_eq!(settled, 1, "the stopped engine settles a late submit exactly once");
 }

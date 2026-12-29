@@ -47,6 +47,23 @@ pub(crate) fn compare_extensions(left: &Entry, right: &Entry) -> Ordering {
     crate::fs::name::compare_extension_keys(&left.path, &right.path)
 }
 
+/// Compare two optional metadata values in the requested direction, always
+/// keeping missing metadata after entries that have a value.
+fn compare_optional<T: Ord>(left: Option<T>, right: Option<T>, descending: bool) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            if descending {
+                right.cmp(&left)
+            } else {
+                left.cmp(&right)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 /// The active sort comparator, direction applied, ending with raw name bytes.
 pub(crate) fn compare_sort_tail(left: &Entry, right: &Entry, preferences: Preferences) -> Ordering {
     let descending = match preferences.sort {
@@ -54,12 +71,17 @@ pub(crate) fn compare_sort_tail(left: &Entry, right: &Entry, preferences: Prefer
         SortMode::Size | SortMode::Modified => true,
     } ^ (preferences.direction == SortDirection::Descending);
     let secondary = match preferences.sort {
-        SortMode::Name => left.name.as_bytes().cmp(right.name.as_bytes()),
-        SortMode::Size => left.size.cmp(&right.size),
-        SortMode::Modified => left.modified.cmp(&right.modified),
-        SortMode::Type => compare_extensions(left, right),
+        SortMode::Name => {
+            let order = left.name.as_bytes().cmp(right.name.as_bytes());
+            if descending { order.reverse() } else { order }
+        }
+        SortMode::Size => compare_optional(left.size, right.size, descending),
+        SortMode::Modified => compare_optional(left.modified, right.modified, descending),
+        SortMode::Type => {
+            let order = compare_extensions(left, right);
+            if descending { order.reverse() } else { order }
+        }
     };
-    let secondary = if descending { secondary.reverse() } else { secondary };
     secondary.then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
 }
 

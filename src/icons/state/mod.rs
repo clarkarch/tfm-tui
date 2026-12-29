@@ -15,6 +15,7 @@
 //!
 //! - Entering `Off` advances the generation and clears every pixel layer.
 //! - Leaving `Off` keeps every layer, including mounted ready pixels.
+//! - The layers share one byte budget, trimmed by oldest eviction.
 //! - `request` never serves from `final_pixels` in `Off`.
 //! - In `Off`, a coverage or finished render skips its pixel store but still
 //!   records the handoff, so the request can still settle.
@@ -44,7 +45,7 @@ pub const RENDERER_VERSION: u32 = 2;
 /// The default number of entries kept in each icon cache layer.
 pub const DEFAULT_CACHE_CAPACITY: usize = 512;
 
-/// The default byte bound of each icon cache layer.
+/// The default shared byte bound across icon cache layers.
 pub const DEFAULT_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// One theme color that changed between two published themes.
@@ -698,6 +699,39 @@ mod tests {
         assert_eq!(cache.final_pixel_count(), 2);
         // The record and final-pixel caches share the bound, so both evict.
         assert!(cache.diagnostics().evictions() >= 1);
+    }
+
+    #[test]
+    fn one_shared_byte_budget_bounds_every_icon_cache_layer() {
+        let mut cache = IconCache::with_budget(8, 300);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(8, 8).expect("the size should be valid");
+        let key = key(&recipe, pixel_box);
+        let record_key = record_key(&key);
+        cache.transition(IconEvent::CoverageReady {
+            key: key.clone(),
+            coverage: crate::icons::raster::Coverage::test_fixture(8, 8),
+        });
+        cache.transition(IconEvent::Request {
+            key: key.clone(),
+            recipe,
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            generation: 0,
+        });
+        let request_id = request_id_for(&cache, &record_key);
+        cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: record_key,
+            generation: 0,
+            request_id,
+            pixels: pixels(8, 8),
+        });
+
+        assert!(cache.memory_bytes() <= 300, "the layers share one byte budget: {}", cache.memory_bytes());
+        assert!(cache.diagnostics().evictions() > 0, "trimming evicted a layer entry");
     }
 
     #[test]

@@ -4,8 +4,34 @@
 //! keeping invalid values for a warning instead of failing the whole file.
 
 use super::{BrowserLoading, ConfigWarning, display_value, fallback_for, validate};
+use crate::config::BrowserView;
 use crate::config::schema::{ConfigKey, FileViewKey, SettingValue};
 use toml::Value;
+
+impl BrowserLoading {
+    /// Warn for invalid view values using the value that actually applies.
+    ///
+    /// A valid legacy value that lands after an invalid one wins, so its value
+    /// is the fallback the warning must name instead of a stale preset default.
+    pub(super) fn warn_invalid(&mut self, warnings: &mut Vec<ConfigWarning>, view: BrowserView, type_to_search: bool) {
+        if let Some((setting, value, expected)) = self.view_invalid.take() {
+            warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value,
+                expected,
+                fallback: format!("'{}'", view.as_str()),
+            });
+        }
+        if let Some((setting, value, expected)) = self.type_to_search_invalid.take() {
+            warnings.push(ConfigWarning::InvalidValue {
+                setting,
+                value,
+                expected,
+                fallback: type_to_search.to_string(),
+            });
+        }
+    }
+}
 
 pub(super) fn apply(
     entries: &[(ConfigKey, String, Value)],

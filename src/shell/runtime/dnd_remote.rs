@@ -64,14 +64,20 @@ pub(super) struct Remote {
     actual: HashMap<PathBuf, PathBuf>,
     /// The next suffix to try for one occupied staging path.
     next_attempt: HashMap<PathBuf, u32>,
-    timeouts: HashMap<u64, TimerId>,
+    /// Armed request timers keyed by a globally unique timer token, holding
+    /// the fetch request token the timeout delivers.
+    timeouts: HashMap<u64, (u64, TimerId)>,
+    /// The next timer token, monotonic across fetches so a stale callback
+    /// cannot match a new fetch's request token.
+    next_timer: u64,
     /// The one bounded pool that walks outgoing serve requests.
     serve: Option<Arc<WorkPool<ServeJob>>>,
-    /// The live serve generation; a frame from an older one is dropped.
-    serve_generation: u64,
-    /// The cancel flag of the live serve walk.
-    serve_cancel: Option<Arc<AtomicBool>>,
-    /// The frames written for the live serve, for their log labels.
+    /// The queued serve generations still live, mapped to their cancel flags.
+    /// A frame from a generation that ended or was canceled is dropped.
+    serve_live: HashMap<u64, Arc<AtomicBool>>,
+    /// The next serve generation, monotonic.
+    serve_next: u64,
+    /// The frames written for the live serves, for their log labels.
     serve_frames: usize,
 }
 
@@ -89,15 +95,30 @@ pub(super) fn apply(runtime: &mut ShellRuntime, app: &App, effect: FetchEffect) 
 }
 
 /// Deliver one request timer.
-pub(super) fn timeout(runtime: &mut ShellRuntime, app: &App, token: u64) {
-    runtime.remote.timeouts.remove(&token);
+pub(super) fn timeout(runtime: &mut ShellRuntime, app: &App, timer: u64) {
+    let Some((token, _)) = runtime.remote.timeouts.remove(&timer) else {
+        return;
+    };
     super::dnd::fetch(runtime, app, remote::Event::Timeout(token));
 }
 
-/// Cancel every request timer and remove the staging directory.
+/// Cancel every request timer, stop the serve worker, and remove the staging
+/// directory.
 pub(super) fn shutdown(runtime: &mut ShellRuntime, app: &App) {
     runtime.remote.clear_timeouts(app);
+    cancel_serve(runtime);
+    release_serve_pool(&mut runtime.remote.serve);
     runtime.remote.clear();
+}
+
+/// Detach the serve worker after its cancel flag is set, so a blocked file
+/// walk cannot hold quit on the UI thread.
+fn release_serve_pool(pool: &mut Option<Arc<WorkPool<ServeJob>>>) {
+    if let Some(mut pool) = pool.take()
+        && let Some(pool) = Arc::get_mut(&mut pool)
+    {
+        pool.detach();
+    }
 }
 
 impl Remote {
@@ -129,11 +150,13 @@ impl Remote {
             FetchEffect::ArmTimeout { token, ms } => {
                 dnd.log(&format!("fetch timeout {token} {ms} ms"));
                 self.clear_timeouts(app);
+                self.next_timer = self.next_timer.saturating_add(1);
+                let timer_token = self.next_timer;
                 let proxy = proxy.clone();
                 let timer = app.set_timeout(Duration::from_millis(ms), move |_| {
-                    let _ = proxy.send(RuntimeEvent::RemoteTimer { token });
+                    let _ = proxy.send(RuntimeEvent::RemoteTimer { token: timer_token });
                 });
-                self.timeouts.insert(token, timer);
+                self.timeouts.insert(timer_token, (token, timer));
             }
             FetchEffect::ReleaseHandle(handle) => {
                 dnd.log(&format!("fetch release {handle}"));
@@ -285,7 +308,7 @@ impl Remote {
 
     /// Cancel every armed request timer.
     pub(super) fn clear_timeouts(&mut self, app: &App) {
-        for (_, timer) in self.timeouts.drain() {
+        for (_, (_, timer)) in self.timeouts.drain() {
             app.cancel_timer(timer);
         }
     }
@@ -465,12 +488,14 @@ fn process_serve(job: ServeJob) {
     sink.finish();
 }
 
-/// Cancel the live serve walk, if any, and reject its late frames.
+/// Cancel every live serve walk and reject its late frames.
+///
+/// The queue drains in FIFO order, so a newer request never cancels an older
+/// one still in flight; only the end of the drag or shutdown clears them all.
 pub(super) fn cancel_serve(runtime: &mut ShellRuntime) {
-    if let Some(cancel) = runtime.remote.serve_cancel.take() {
+    for (_, cancel) in runtime.remote.serve_live.drain() {
         cancel.store(true, Ordering::Release);
     }
-    runtime.remote.serve_generation = runtime.remote.serve_generation.wrapping_add(1);
 }
 
 /// Write one batch of frames the serve worker produced.
@@ -482,7 +507,7 @@ pub(super) fn serve_chunk(
     label: &str,
     done: bool,
 ) {
-    if generation != runtime.remote.serve_generation {
+    if !runtime.remote.serve_live.contains_key(&generation) {
         return;
     }
     for frame in frames {
@@ -490,21 +515,23 @@ pub(super) fn serve_chunk(
         super::dnd::write_frame(runtime, app, frame, &format!("{label} frame {}", runtime.remote.serve_frames));
     }
     if done {
-        runtime.remote.serve_cancel = None;
+        runtime.remote.serve_live.remove(&generation);
     }
 }
 
 /// Classify one path and serve it, or answer its errno name.
+///
+/// Requests queue in FIFO order on the one serve worker, so a terminal asking
+/// for several payload entries receives each answer in request order.
 pub(super) fn serve_path(runtime: &mut ShellRuntime, app: &App, path: &Path, meta: &str, label: &str) {
-    cancel_serve(runtime);
-    let generation = runtime.remote.serve_generation;
+    runtime.remote.serve_next = runtime.remote.serve_next.saturating_add(1);
+    let generation = runtime.remote.serve_next;
     let cancel = Arc::new(AtomicBool::new(false));
-    runtime.remote.serve_cancel = Some(Arc::clone(&cancel));
-    runtime.remote.serve_frames = 0;
     let root = path.to_path_buf();
     let meta = meta.to_owned();
     let label = label.to_owned();
     if let Some(pool) = runtime.remote.serve_pool() {
+        runtime.remote.serve_live.insert(generation, Arc::clone(&cancel));
         pool.enqueue(
             ServeJob { generation, cancel, proxy: runtime.proxy.clone(), root, meta, label },
             Priority::Visible(0),
@@ -551,14 +578,17 @@ fn walk(root: &Path, meta: &str, budget: &mut Budget, cancel: &AtomicBool, sink:
 /// One queued directory in the breadth-first serve walk.
 struct WalkDir {
     path: PathBuf,
-    meta: String,
+    /// The root request metadata every child address starts from.
+    base: String,
+    /// The metadata addressing this directory itself.
+    address: String,
     handle: u32,
 }
 
 /// Serve one directory breadth-first, with fresh handles from two upward.
 fn walk_dir(root: PathBuf, meta: String, budget: &mut Budget, cancel: &AtomicBool, sink: &mut dyn Sink) {
     let mut queue = VecDeque::new();
-    queue.push_back(WalkDir { path: root, meta, handle: 2 });
+    queue.push_back(WalkDir { path: root, base: meta.clone(), address: meta, handle: 2 });
     let mut next = 3_u32;
     let mut buffer = Vec::new();
     while let Some(directory) = queue.pop_front() {
@@ -598,15 +628,20 @@ fn walk_dir(root: PathBuf, meta: String, budget: &mut Budget, cancel: &AtomicBoo
         if !budget.charge_bytes(joined.len()) {
             return cap(sink);
         }
-        serve_bytes(&format!("{}:X={}", directory.meta, directory.handle), &joined, sink);
+        serve_bytes(&format!("{}:X={}", directory.address, directory.handle), &joined, sink);
         for (index, (_, child, kind)) in children.into_iter().enumerate() {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            let child_meta = format!("{}:Y={}:y={}", directory.meta, directory.handle, index.saturating_add(1));
+            let child_meta = format!("{}:Y={}:y={}", directory.base, directory.handle, index.saturating_add(1));
             match kind {
                 Kind::Directory => {
-                    queue.push_back(WalkDir { path: child, meta: child_meta, handle: next });
+                    queue.push_back(WalkDir {
+                        path: child,
+                        base: directory.base.clone(),
+                        address: child_meta,
+                        handle: next,
+                    });
                     next = next.saturating_add(1);
                 }
                 Kind::Path => walk(&child, &child_meta, budget, cancel, sink),
@@ -947,5 +982,47 @@ mod tests {
         let error = remote.staged_entry(&dnd, &file("missing/child")).expect_err("a missing parent cannot stage");
         assert!(error.contains("missing"), "{error}");
         remote.clear();
+    }
+    #[test]
+    fn a_nested_directory_listing_never_repeats_metadata_keys() {
+        let root = temp_root("serve-nested");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("the sub folder");
+        std::fs::write(sub.join("deep"), b"x").expect("the deep file");
+        let mut sink = Collected::default();
+        walk(&root, "t=k:x=1", &mut Budget::full(), &AtomicBool::new(false), &mut sink);
+        let mut metas = Vec::new();
+        for frame in &sink.0 {
+            let (meta, _) = crate::dnd::protocol::split_sequence(frame).expect("every served frame parses");
+            let keys: Vec<&str> =
+                meta.split(':').map(|field| field.split_once('=').map_or(field, |(key, _)| key)).collect();
+            let unique: std::collections::HashSet<&str> = keys.iter().copied().collect();
+            assert_eq!(keys.len(), unique.len(), "nested metadata has duplicate keys: {meta}");
+            metas.push(meta.to_owned());
+        }
+        assert!(
+            metas.iter().any(|meta| meta.starts_with("t=k:x=1:Y=2:y=1:X=3")),
+            "the child folder listing names its own handle: {metas:?}"
+        );
+        assert!(
+            metas.iter().any(|meta| meta.starts_with("t=k:x=1:Y=3:y=1")),
+            "a grandchild address starts from the root and its parent only: {metas:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_empty_served_directory_names_its_handle_and_kind() {
+        let root = temp_root("serve-empty-dir");
+        let mut sink = Collected::default();
+        walk(&root, "t=k:x=1", &mut Budget::full(), &AtomicBool::new(false), &mut sink);
+        assert_eq!(sink.0.len(), 2, "one typed empty listing and the terminator");
+        assert!(
+            names(std::slice::from_ref(&sink.0[0])).contains("X=2:m=1"),
+            "the folder names its handle: {:?}",
+            names(&sink.0)
+        );
+        assert!(names(std::slice::from_ref(&sink.0[1])).contains("X=2:m=0"), "the listing ends: {:?}", names(&sink.0));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

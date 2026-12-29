@@ -25,7 +25,7 @@
 
 use crate::fs::archive::index::{ArchiveIndex, MemberKind};
 use crate::sys::dir::{DirectoryStream, open_dir, open_dir_at};
-use crate::sys::stat::{is_dir, stat_at};
+use crate::sys::stat::{is_dir, stat_at, stat_at_following};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
 use rustix::io::Errno;
@@ -343,9 +343,12 @@ fn scan(
         *budget = budget.saturating_sub(1);
         let name = entry.name().to_string_lossy().into_owned();
         let file_type = entry.file_type();
-        let folder = file_type.is_dir()
-            || (file_type == FileType::Unknown
-                && stat_at(stream.as_fd(), Path::new(&name)).is_ok_and(|stat| is_dir(&stat)));
+        let folder = match file_type {
+            FileType::Directory => true,
+            FileType::Symlink => stat_at_following(stream.as_fd(), Path::new(&name)).is_ok_and(|stat| is_dir(&stat)),
+            FileType::Unknown => stat_at(stream.as_fd(), Path::new(&name)).is_ok_and(|stat| is_dir(&stat)),
+            _ => false,
+        };
         if let Some(summary) = summary.as_deref_mut() {
             count_entry(summary, &name, folder);
         }
@@ -398,7 +401,11 @@ fn sort_entries(entries: &mut [FolderEntry]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderEntry, FolderEntryKind, sort_entries};
+    use super::{FolderEntry, FolderEntryKind, read_folder, sort_entries};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn entry(name: &str, folder: bool) -> FolderEntry {
         let kind = if folder {
@@ -417,5 +424,31 @@ mod tests {
 
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "Gamma", "alpha", "beta"]);
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_is_a_folder_in_a_folder_preview() {
+        let root = std::env::temp_dir().join(format!(
+            "tfm-preview-folder-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real")).expect("the target directory creates");
+        std::fs::write(root.join("plain.txt"), b"x").expect("the file writes");
+        std::os::unix::fs::symlink("real", root.join("link-dir")).expect("the dir link creates");
+        std::os::unix::fs::symlink("plain.txt", root.join("link-file")).expect("the file link creates");
+        std::os::unix::fs::symlink("missing", root.join("broken")).expect("the broken link creates");
+
+        let preview = read_folder(&root, 20).expect("the folder preview reads");
+
+        assert_eq!(preview.summary.folders, 2, "the real directory and its symlink");
+        assert_eq!(preview.summary.files, 3, "the file and both file-shaped links");
+        let kinds: Vec<(PathBuf, bool)> =
+            preview.entries.iter().map(|entry| (PathBuf::from(&entry.name), entry.is_folder())).collect();
+        assert!(kinds.contains(&(PathBuf::from("link-dir"), true)));
+        assert!(kinds.contains(&(PathBuf::from("link-file"), false)));
+        assert!(kinds.contains(&(PathBuf::from("broken"), false)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

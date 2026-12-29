@@ -42,6 +42,7 @@ impl ShellRuntime {
         if active_target != active_live {
             self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(active_target, true));
         }
+        self.state.set_preferences(*self.active_pane().tabs.browser().preferences());
         let layout = self.state.browser_layout();
         let target = config.browser.layout();
         let mut changes = Vec::new();
@@ -400,19 +401,35 @@ fn keymap_changes(
     let mut changes = Vec::new();
     let target = wanted.binding_table();
     let live_table = live.binding_table();
-    let previous_table = previous.map(crate::keys::config::KeyConfig::binding_table);
     let preset_changed = previous.is_none_or(|previous| previous.preset() != wanted.preset());
     if preset_changed && live.preset() != wanted.preset() {
         changes.push(ConfigChange::KeymapPreset(wanted.preset()));
     }
+    // Compare explicit file overrides, not resolved preset defaults: a preset
+    // change already carries its own default table, and replaying every
+    // changed default as a Binding would materialize the old preset into
+    // runtime overrides.
+    let previous_overrides = previous.map(crate::keys::config::KeyConfig::overrides);
+    let wanted_overrides = wanted.overrides();
     for action in crate::keys::action::Action::all() {
         let target = target.get(action);
-        let file_changed = previous_table.as_ref().is_none_or(|table| table.get(action) != target);
+        let file_changed = match previous_overrides {
+            Some(previous) => override_for(previous, action) != override_for(wanted_overrides, action),
+            None => override_for(wanted_overrides, action).is_some(),
+        };
         if file_changed && live_table.get(action) != target {
             changes.push(ConfigChange::Binding { action, shortcuts: target.to_vec() });
         }
     }
     changes
+}
+
+/// One action's explicit override from a file, or `None` when it follows the preset.
+fn override_for(
+    overrides: &[(crate::keys::action::Action, Vec<String>)],
+    action: crate::keys::action::Action,
+) -> Option<&[String]> {
+    overrides.iter().find(|(candidate, _)| *candidate == action).map(|(_, shortcuts)| shortcuts.as_slice())
 }
 
 /// A live toggle the file owns only when the file itself changed it.
@@ -511,6 +528,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_external_preset_change_does_not_materialize_preset_defaults() {
+        let previous = KeyConfig::new(KeymapPreset::Tfm, Vec::new());
+        let mut live = previous.clone();
+        live.set_binding(Action::Quit, vec!["ctrl+x".to_owned()]);
+        let wanted = KeyConfig::new(KeymapPreset::Yazi, Vec::new());
+
+        let changes = keymap_changes(&live, Some(&previous), &wanted);
+
+        assert_eq!(changes, vec![ConfigChange::KeymapPreset(KeymapPreset::Yazi)], "only the preset changes");
+    }
+
     fn preferences(show_hidden: bool, sort: SortMode, zoom: i8, view: ViewMode) -> Preferences {
         Preferences { show_hidden, sort, direction: SortDirection::Ascending, zoom, view }
     }
@@ -535,6 +564,42 @@ mod tests {
         let live = preferences(true, SortMode::Modified, 3, ViewMode::List);
 
         assert_eq!(merged_preferences(live, Some(previous), previous), live);
+    }
+
+    #[test]
+    fn an_external_preset_change_keeps_explicit_view_and_has_no_materialized_overrides() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[file-view]\nview = \"grid\"\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        std::fs::write(&path, "[file-view]\nview = \"grid\"\n[keys]\npreset = \"yazi\"\n").expect("the edit writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                let runtime = runtime.borrow();
+                runtime.state.key_config().preset() == KeymapPreset::Yazi
+                    && !runtime.state.type_to_search()
+                    && runtime.active_pane().tabs.browser().preferences().view == ViewMode::Grid
+            }),
+            "the preset applies while the explicit view wins"
+        );
+        assert!(
+            runtime.borrow().state.key_config().overrides().is_empty(),
+            "a preset change does not materialize binding overrides"
+        );
+        assert_eq!(
+            runtime.borrow().state.settings_context().preferences().view,
+            ViewMode::Grid,
+            "the preference mirror follows the reloaded view"
+        );
     }
 
     #[test]
@@ -652,6 +717,12 @@ mod tests {
                 Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
             runtime.start_config_watch(&app);
             runtime.open_tab(&app);
+            let active = runtime.active_pane().tabs.active_index();
+            let hidden = usize::from(active == 0);
+            let mut preferences = *runtime.active_pane().tabs.browser().preferences();
+            preferences.show_hidden = true;
+            let tab = runtime.active_pane_mut().tabs.iter_mut().nth(hidden).expect("two tabs exist");
+            let _ = tab.browser_mut().transition(crate::browser::Event::ResetPreferences(preferences, false));
         }
         std::fs::write(&path, "[file-view]\nsort = \"size\"\n").expect("the edit writes");
 
@@ -662,6 +733,11 @@ mod tests {
             }),
             "the file's sort change reaches every tab, not just the visible one"
         );
+        let runtime_ref = runtime.borrow();
+        let active = runtime_ref.panes[0].tabs.active_index();
+        let hidden = usize::from(active == 0);
+        let hidden_tab = runtime_ref.panes[0].tabs.iter().nth(hidden).expect("two tabs exist");
+        assert!(hidden_tab.browser().preferences().show_hidden, "the hidden tab keeps its runtime override");
     }
 
     #[test]

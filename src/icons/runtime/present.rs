@@ -310,22 +310,33 @@ impl IconRuntime {
                                     LookupOutcome::Hit(pixels) => {
                                         (generation, PresentStep::Mount { pixels, procedural_fallback: true })
                                     }
-                                    LookupOutcome::New { request_id, record_key, .. }
-                                    | LookupOutcome::Join { request_id, record_key, .. } => {
-                                        if !engine.start(&record_key, stamped, request_id) {
+                                    LookupOutcome::New { request_id, record_key, generation: fallback_generation }
+                                    | LookupOutcome::Join { request_id, record_key, generation: fallback_generation } =>
+                                    {
+                                        if !engine.start(&record_key, fallback_generation, request_id) {
                                             return Err(IconRuntimeError::StaleGeneration);
                                         }
-                                        let Ok((coverage, pixels)) = IconEngine::raster(
+                                        let (coverage, pixels) = match IconEngine::raster(
                                             &engine.rasterizer(),
                                             &fallback,
                                             pixel_box,
                                             tint,
                                             background,
                                             raster_transparency,
-                                        ) else {
-                                            return Err(IconRuntimeError::RasterUnavailable);
+                                        ) {
+                                            Ok(pair) => pair,
+                                            Err(error) => {
+                                                engine.fail(&record_key, fallback_generation, request_id, error);
+                                                return Err(IconRuntimeError::RasterUnavailable);
+                                            }
                                         };
-                                        if !engine.finish(&record_key, stamped, request_id, coverage, pixels.clone()) {
+                                        if !engine.finish(
+                                            &record_key,
+                                            fallback_generation,
+                                            request_id,
+                                            coverage,
+                                            pixels.clone(),
+                                        ) {
                                             return Err(IconRuntimeError::StaleGeneration);
                                         }
                                         (generation, PresentStep::Mount { pixels, procedural_fallback: true })

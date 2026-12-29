@@ -8,6 +8,7 @@ use crate::sys;
 use crate::theme::ThemeOverrides;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
+use rustix::process::{Gid, Uid};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -84,13 +85,13 @@ impl ConfigWriter {
     /// rendered, written, or atomically replaced.
     pub fn save_all(&self, changes: &[&ConfigChange]) -> Result<(), ConfigSaveError> {
         self.writes.fetch_add(1, Ordering::Relaxed);
-        let path = &self.location.path;
-        let mut table = Self::read_table(path)?;
+        let path = resolve_write_path(&self.location.path)?;
+        let mut table = Self::read_table(&path)?;
         normalize::normalize_legacy_sections(&mut table);
         for change in changes {
-            patch_table(path, &mut table, change)?;
+            patch_table(&path, &mut table, change)?;
         }
-        self.write_table(&table)
+        Self::write_resolved(&path, &table)
     }
 
     /// The number of write cycles this writer performed. Test instrumentation.
@@ -107,12 +108,11 @@ impl ConfigWriter {
     /// replaced.
     pub(crate) fn reset(&self) -> Result<(), ConfigSaveError> {
         self.writes.fetch_add(1, Ordering::Relaxed);
-        self.write_table(&default_table())
+        let path = resolve_write_path(&self.location.path)?;
+        Self::write_resolved(&path, &default_table())
     }
 
-    fn write_table(&self, table: &Table) -> Result<(), ConfigSaveError> {
-        let path = resolve_write_path(&self.location.path)?;
-        let path = path.as_path();
+    fn write_resolved(path: &Path, table: &Table) -> Result<(), ConfigSaveError> {
         let rendered = render_table(table)?;
         let parent = parent_directory(path).unwrap_or_else(|| Path::new("."));
         let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
@@ -120,9 +120,10 @@ impl ConfigWriter {
             path: parent.to_owned(),
             source: io::Error::from(source),
         })?;
-        sys::dir::create_dir_all_at(&anchor_fd, parent).map_err(|source| ConfigSaveError::CreateDirectory {
-            path: parent.to_owned(),
-            source: io::Error::from(source),
+        // A user's config directory may itself be a symlink, so the parent walk
+        // follows a linked component instead of refusing it.
+        sys::dir::create_dir_all_at_following(&anchor_fd, parent).map_err(|source| {
+            ConfigSaveError::CreateDirectory { path: parent.to_owned(), source: io::Error::from(source) }
         })?;
 
         let directory = sys::dir::open_dir(parent).map_err(|source| ConfigSaveError::CreateTemporary {
@@ -130,9 +131,17 @@ impl ConfigWriter {
             source: io::Error::from(source),
         })?;
         let file_name = path.file_name().unwrap_or_else(|| OsStr::new("config.toml"));
-        let mode = sys::stat::stat(path).ok().map(|stat| rustix::fs::Mode::from_raw_mode(stat.st_mode));
-        let mut temporary =
-            write_temporary(&directory, parent, Path::new(file_name), file_name, rendered.as_bytes(), mode)?;
+        let existing = ExistingFile::open(path);
+        let mode = existing.as_ref().map(|file| file.mode);
+        let mut temporary = write_temporary(
+            &directory,
+            parent,
+            Path::new(file_name),
+            file_name,
+            rendered.as_bytes(),
+            mode,
+            existing.as_ref(),
+        )?;
         temporary.persist();
         Ok(())
     }
@@ -193,6 +202,37 @@ fn resolve_write_path(path: &Path) -> Result<PathBuf, ConfigSaveError> {
     Err(ConfigSaveError::ResolveTarget { path: current, source: io::Error::from(Errno::LOOP) })
 }
 
+/// The metadata of the existing target that a replacement keeps.
+struct ExistingFile {
+    fd: Option<OwnedFd>,
+    mode: rustix::fs::Mode,
+    owner: (u32, u32),
+}
+
+impl ExistingFile {
+    fn open(path: &Path) -> Option<Self> {
+        let fd = sys::file::open_read(path).ok();
+        let stat = match &fd {
+            Some(fd) => rustix::fs::fstat(fd).ok(),
+            None => sys::stat::stat(path).ok(),
+        }?;
+        Some(Self { fd, mode: rustix::fs::Mode::from_raw_mode(stat.st_mode), owner: (stat.st_uid, stat.st_gid) })
+    }
+}
+
+/// Copy every extended attribute, including a POSIX ACL, best effort.
+fn copy_xattrs(source: &OwnedFd, target: &OwnedFd) {
+    let Ok(names) = sys::file::flistxattr(source) else {
+        return;
+    };
+    for name in names {
+        let Ok(value) = sys::file::fgetxattr(source, &name) else {
+            continue;
+        };
+        let _ = sys::file::fsetxattr(target, &name, &value);
+    }
+}
+
 fn write_temporary(
     directory: &OwnedFd,
     parent: &Path,
@@ -200,6 +240,7 @@ fn write_temporary(
     file_name: &OsStr,
     bytes: &[u8],
     mode: Option<rustix::fs::Mode>,
+    existing: Option<&ExistingFile>,
 ) -> Result<TemporaryPath, ConfigSaveError> {
     for _ in 0..128 {
         let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -214,6 +255,16 @@ fn write_temporary(
             }
         };
         let temporary = TemporaryPath::new(temp_path.clone());
+        if let Some(existing) = existing {
+            // Ownership and ACLs are meaningful only where the process may set
+            // them; a failure leaves the new file usable instead of failing
+            // the save.
+            let _ =
+                rustix::fs::fchown(&file, Some(Uid::from_raw(existing.owner.0)), Some(Gid::from_raw(existing.owner.1)));
+            if let Some(source) = &existing.fd {
+                copy_xattrs(source, &file);
+            }
+        }
         if let Some(mode) = mode
             && let Err(source) = sys::file::fchmod(&file, mode)
         {
@@ -500,17 +551,40 @@ fn patch_table(path: &Path, table: &mut Table, change: &ConfigChange) -> Result<
             section.insert(spec.toml_key.to_owned(), change.toml_value());
         }
         section if section.starts_with("animations.") => {
+            let value = change.toml_value();
             let Some(section) = section_table_mut(table, spec.section) else {
                 return Err(ConfigSaveError::InvalidSection {
                     section: spec.section.to_owned(),
                     path: path.to_owned(),
                 });
             };
-            section.insert(spec.toml_key.to_owned(), change.toml_value());
+            section.insert(spec.toml_key.to_owned(), value.clone());
+            // The directory bar aliases the top-bar spec, so a save into one
+            // updates an existing sibling too; otherwise the alias would win
+            // on the next load and hide the change just saved.
+            let alias = match spec.section {
+                "animations.top-bar" => Some("animations.directory-bar"),
+                "animations.directory-bar" => Some("animations.top-bar"),
+                _ => None,
+            };
+            if let Some(alias) = alias
+                && let Some(section) = existing_section_table_mut(table, alias)
+            {
+                section.insert(spec.toml_key.to_owned(), value);
+            }
         }
         _ => return Err(ConfigSaveError::InvalidSection { section: spec.section.to_owned(), path: path.to_owned() }),
     }
     Ok(())
+}
+
+/// Resolve one existing dotted section path without creating missing tables.
+fn existing_section_table_mut<'a>(table: &'a mut Table, section: &str) -> Option<&'a mut Table> {
+    let mut current = table;
+    for part in section.split('.') {
+        current = current.get_mut(part)?.as_table_mut()?;
+    }
+    Some(current)
 }
 
 /// Merge a generated table into a live one. Nested tables merge, while scalars
@@ -1396,6 +1470,12 @@ mod tests {
         fs::write(&path, original).expect("the config should be written");
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500))
             .expect("the directory permissions should change");
+        if crate::sys::proc::uid() == 0 {
+            // Root keeps directory write access regardless of permission bits.
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+                .expect("the directory permissions should be restored");
+            return;
+        }
         let writer = writer(path.clone());
 
         let error =
@@ -1418,6 +1498,100 @@ mod tests {
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["appearance"]["mode"].as_str(), Some("light"));
+    }
+
+    #[test]
+    fn saving_a_top_bar_animation_updates_an_existing_directory_bar_alias() {
+        use crate::config::animation::{AnimationField, AnimationSurface, AnimationValue};
+        use crate::config::settings::{
+            SettingDirection, SettingsContext, SettingsInputs, SettingsModel, SettingsRowId,
+        };
+
+        let directory = TestDirectory::new("animation-alias-write");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[animations.top-bar]\nfade = 20\nms = 300\n[animations.directory-bar]\nfade = 80\n")
+            .expect("write");
+        let writer = writer(path.clone());
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::TopBar, AnimationValue::Enabled(true));
+        let context = SettingsContext::new(SettingsInputs { animations, ..Default::default() });
+        let model = SettingsModel::new(crate::theme::ThemeSettings::default());
+        let row = SettingsRowId::Animation(AnimationSurface::TopBar, AnimationField::Fade);
+        let adjustment = model.adjust(row, SettingDirection::Next, &context).expect("the Settings row adjusts");
+
+        writer.save(&adjustment.change).expect("the animation change saves");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["animations"]["top-bar"]["fade"].as_integer(), Some(0));
+        assert_eq!(table["animations"]["directory-bar"]["fade"].as_integer(), Some(0), "the alias follows");
+        assert_eq!(table["animations"]["top-bar"]["ms"].as_integer(), Some(300), "other fields survive");
+        assert_eq!(load_at(&path).animations.spec(AnimationSurface::TopBar).fade(), 0, "round-trip loads the change");
+    }
+
+    #[test]
+    fn resetting_restores_default_animations_and_round_trips() {
+        use crate::config::animation::{AnimationField, AnimationKey, AnimationSurface, AnimationValue};
+
+        let directory = TestDirectory::new("animation-reset");
+        let path = directory.path().join("config.toml");
+        let writer = writer(path.clone());
+        let key = AnimationKey::new(AnimationSurface::TopBar, AnimationField::Fade);
+        writer.save(&ConfigChange::Animation(key, AnimationValue::Fade(40))).expect("the change saves");
+        writer.reset().expect("the reset saves");
+
+        let loaded = load_at(&path);
+        assert_eq!(loaded, crate::config::Config::default(), "reset restores every default animation");
+    }
+
+    #[test]
+    fn moved_current_section_values_keep_precedence_over_legacy_duplicates() {
+        let directory = TestDirectory::new("moved-precedence");
+        let path = directory.path().join("config.toml");
+        fs::write(
+            &path,
+            "[appearance]\nthumbnail-fit = \"crop\"\nforced-glyphs = true\n[browser]\nthumbnail-fit = \"stretch\"\n[theme]\nforced-glyphs = false\n",
+        )
+        .expect("write");
+        let before = load_at(&path);
+        assert_eq!(before.browser.thumbnail_fit(), crate::config::ThumbnailFit::Crop);
+        assert_eq!(before.icons.mode(), IconMode::Glyph);
+
+        writer(path.clone()).save(&ConfigChange::WheelStep(3)).expect("the save succeeds");
+
+        let after = load_at(&path);
+        assert_eq!(after.browser.thumbnail_fit(), before.browser.thumbnail_fit(), "the winning moved value survives");
+        assert_eq!(after.icons.mode(), before.icons.mode(), "the winning moved icon mode survives");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["file-view"]["thumbnail-fit"].as_str(), Some("crop"));
+        assert_eq!(table["appearance"]["icon-mode"].as_str(), Some("glyph"));
+    }
+
+    #[test]
+    fn follow_terminal_saves_as_a_theme_name_without_flipping_precedence() {
+        let directory = TestDirectory::new("follow-terminal-save");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[ui]\nfollow-terminal = true\n").expect("write");
+        let config_writer = writer(path.clone());
+
+        config_writer.save(&ConfigChange::WheelStep(3)).expect("the save succeeds");
+
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["appearance"]["name"].as_str(), Some("system"));
+        assert!(table.get("ui").is_none(), "the legacy section is gone");
+        assert!(load_at(&path).theme.name().is_system(), "the save and load agree");
+
+        let path = directory.path().join("explicit.toml");
+        fs::write(&path, "[appearance]\nname = \"github\"\n[ui]\nfollow-terminal = true\n").expect("write");
+        let before = load_at(&path);
+        writer(path.clone()).save(&ConfigChange::WheelStep(3)).expect("the save succeeds");
+        assert_eq!(before.theme.name().as_str(), "github");
+        assert_eq!(load_at(&path).theme.name().as_str(), "github", "the explicit theme keeps winning");
+
+        let path = directory.path().join("false.toml");
+        fs::write(&path, "[ui]\nfollow-terminal = false\n").expect("write");
+        writer(path.clone()).save(&ConfigChange::WheelStep(3)).expect("the save succeeds");
+        let table: toml::Table = fs::read_to_string(&path).expect("read").parse().expect("parse");
+        assert_eq!(table["appearance"]["name"].as_str(), Some(ThemeName::default().as_str()));
     }
 }
 
@@ -1521,6 +1695,72 @@ mod review_tests {
             .filter(|pair| pair[1].starts_with("enabled =") && pair[0].starts_with("# "))
             .count();
         assert_eq!(commented, 2, "both sections keep their own enabled comment:\n{text}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saving_through_a_symlinked_parent_directories_creates_the_target() {
+        use std::os::unix::fs::symlink;
+
+        let directory = std::env::temp_dir().join(format!("tfm-writer-parent-link-{}", std::process::id()));
+        let real = directory.join("real");
+        let link = directory.join("linked");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&real).expect("directory");
+        symlink(&real, &link).expect("parent link");
+        let writer = ConfigWriter::new(ConfigLocation {
+            path: link.join("tfm").join("config.toml"),
+            origin: ConfigOrigin::Default,
+        });
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
+
+        assert!(fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the parent link stays");
+        let target = real.join("tfm").join("config.toml");
+        assert!(fs::read_to_string(&target).expect("target").contains("mode = \"light\""));
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saving_a_dangling_link_creates_its_target_and_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let directory = std::env::temp_dir().join(format!("tfm-writer-dangling-{}", std::process::id()));
+        let target = directory.join("missing").join("config.toml");
+        let link = directory.join("config.toml");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        symlink(Path::new("missing/config.toml"), &link).expect("dangling link");
+        let writer = ConfigWriter::new(ConfigLocation { path: link.clone(), origin: ConfigOrigin::Default });
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
+        assert!(fs::symlink_metadata(&link).expect("link").file_type().is_symlink(), "the link stays");
+        assert!(fs::read_to_string(&target).expect("target").contains("mode = \"light\""));
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn saving_preserves_mode_ownership_and_extended_attributes() {
+        use std::ffi::CString;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = std::env::temp_dir().join(format!("tfm-writer-xattr-{}", std::process::id()));
+        let path = directory.join("config.toml");
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(&path, "[appearance]\nname = \"github\"\n").expect("target");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("mode");
+        let before = fs::metadata(&path).expect("target metadata");
+        let fd = crate::sys::file::open_read(&path).expect("open target");
+        let name = CString::new("user.tfm-test").expect("xattr name");
+        crate::sys::file::fsetxattr(&fd, &name, b"kept").expect("set xattr");
+        let writer = ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default });
+
+        writer.save(&ConfigChange::ThemeMode(ThemeMode::Light)).expect("save");
+
+        let after = fs::metadata(&path).expect("target");
+        assert_eq!(after.permissions().mode() & 0o777, 0o640, "the target keeps its mode");
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()), "the target keeps its owner");
+        let fd = crate::sys::file::open_read(&path).expect("reopen target");
+        assert_eq!(crate::sys::file::fgetxattr(&fd, &name).expect("xattr reads"), b"kept");
         let _ = fs::remove_dir_all(&directory);
     }
 

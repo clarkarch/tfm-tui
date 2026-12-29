@@ -47,7 +47,9 @@ mod link_policy;
 pub mod member;
 pub mod reader;
 pub mod scheme;
+mod temp_file;
 pub mod write;
+mod zip_write;
 
 use crate::sys;
 use std::path::Path;
@@ -137,8 +139,67 @@ pub fn index_for(
     Ok(index)
 }
 
-/// Whether `path` names a file whose suffix is a recognized archive format.
+/// Whether `path` names a browsable archive by suffix or by its header magic.
+///
+/// A recognized suffix wins without reading the file, so a `.zip` that is not
+/// a zip still takes the archive path (and previews keep their binary
+/// fallback). An extensionless or unknown-suffix file is sniffed, and a
+/// symlinked archive is resolved before either check.
 #[must_use]
 pub fn is_archive_path(path: &Path) -> bool {
-    format::detect_by_suffix(path).is_some() || format::is_exotic_tar(path)
+    let file = sys::path::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if format::detect_by_suffix(&file).is_some() || format::is_exotic_tar(&file) {
+        return true;
+    }
+    reader::header_sniff(&file).is_some_and(|header| format::detect_by_magic(&header).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_archive_path;
+    use std::path::{Path, PathBuf};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tfm-archive-detect-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        dir
+    }
+
+    fn tar_magic() -> Vec<u8> {
+        let mut bytes = vec![0_u8; 512];
+        bytes[257..262].copy_from_slice(b"ustar");
+        bytes
+    }
+
+    #[test]
+    fn archive_detection_keeps_suffix_semantics_and_sniffs_magic() {
+        let dir = temp_dir("paths");
+        let extensionless = dir.join("blob");
+        std::fs::write(&extensionless, tar_magic()).expect("the extensionless tar");
+        assert!(is_archive_path(&extensionless), "extensionless magic is recognized");
+        let zip_named_txt = dir.join("bytes.txt");
+        std::fs::write(&zip_named_txt, b"PK\x03\x04rest").expect("the zip-magic text");
+        assert!(is_archive_path(&zip_named_txt), "unknown suffix sniffs magic");
+        let plain = dir.join("plain.txt");
+        std::fs::write(&plain, b"plain text").expect("the plain file");
+        assert!(!is_archive_path(&plain));
+        let plain_zip = dir.join("not-really.zip");
+        std::fs::write(&plain_zip, b"plain text").expect("the plain file named zip");
+        assert!(is_archive_path(&plain_zip), "a known suffix wins without sniffing");
+        assert!(is_archive_path(&dir.join("x.bz2")), "a bz2 suffix is an archive");
+        assert!(is_archive_path(&dir.join("x.xz")), "an xz suffix is an archive");
+        let link = dir.join("link.zip");
+        std::os::unix::fs::symlink(&extensionless, &link).expect("the link");
+        assert!(is_archive_path(&link), "a symlink resolves before suffix and magic detection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suffix_only_path_does_not_need_to_exist_for_detection() {
+        assert!(is_archive_path(Path::new("/nonexistent/a.tar.gz")));
+        assert!(is_archive_path(Path::new("/nonexistent/a.bz2")));
+        assert!(is_archive_path(Path::new("/nonexistent/a.xz")));
+        assert!(!is_archive_path(Path::new("/nonexistent/a.txt")));
+    }
 }

@@ -43,7 +43,7 @@ const MAGIC: [(&[u8], ArchiveFormat); 8] = [
 pub fn detect_by_suffix(path: &Path) -> Option<ArchiveFormat> {
     let name = path.file_name()?.as_encoded_bytes().to_ascii_lowercase();
     let name = String::from_utf8_lossy(&name);
-    let table: [(&str, ArchiveFormat); 16] = [
+    let table: [(&str, ArchiveFormat); 18] = [
         (".tar.gz", ArchiveFormat::TarGz),
         (".tar.bz2", ArchiveFormat::TarBz2),
         (".tar.xz", ArchiveFormat::TarXz),
@@ -59,6 +59,8 @@ pub fn detect_by_suffix(path: &Path) -> Option<ArchiveFormat> {
         (".7z", ArchiveFormat::SevenZ),
         (".rar", ArchiveFormat::Rar),
         (".gz", ArchiveFormat::TarGz),
+        (".bz2", ArchiveFormat::TarBz2),
+        (".xz", ArchiveFormat::TarXz),
         (".zst", ArchiveFormat::TarZst),
     ];
     table.iter().find(|(suffix, _)| name.ends_with(suffix)).map(|(_, format)| *format)
@@ -75,11 +77,41 @@ pub fn detect_by_magic(header: &[u8]) -> Option<ArchiveFormat> {
             return Some(format);
         }
     }
-    // A tar is identified by the ustar magic at offset 257.
-    if header.get(257..262) == Some(b"ustar") {
-        return Some(ArchiveFormat::Tar);
+    // A tar is identified by the ustar magic or a valid header checksum.
+    looks_like_tar(header).then_some(ArchiveFormat::Tar)
+}
+
+/// Whether one 512-byte block looks like a tar header.
+///
+/// An empty tar is all zero blocks; a real header carries the `ustar` magic or
+/// a matching octal checksum. The first decompressed block of a compressed
+/// stream is checked with this, so a bare gzip file is not a corrupt tar.
+#[must_use]
+pub fn looks_like_tar(header: &[u8]) -> bool {
+    if header.len() < 512 {
+        return false;
     }
-    None
+    if header.iter().all(|byte| *byte == 0) {
+        return true;
+    }
+    if header.get(257..262) == Some(b"ustar") {
+        return true;
+    }
+    let Some(stored) = header.get(148..156) else {
+        return false;
+    };
+    let Ok(stored) = std::str::from_utf8(stored) else {
+        return false;
+    };
+    let Ok(stored) = u64::from_str_radix(stored.trim_matches(|c: char| c == ' ' || c == '\0'), 8) else {
+        return false;
+    };
+    let sum: u64 = header
+        .iter()
+        .enumerate()
+        .map(|(index, byte)| if (148..156).contains(&index) { u64::from(b' ') } else { u64::from(*byte) })
+        .sum();
+    sum == stored
 }
 
 /// Whether the suffix names a tar with an exotic filter no chosen codec reads.
@@ -119,6 +151,11 @@ mod tests {
         assert_eq!(detect_by_magic(b"\x37\x7a\xbc\xaf\x27\x1crest"), Some(ArchiveFormat::SevenZ));
         assert_eq!(detect_by_magic(b"Rar!\x1a\x07\x00"), Some(ArchiveFormat::Rar));
         assert_eq!(detect_by_magic(b"not an archive"), None);
+        assert_eq!(detect_by_suffix(Path::new("a.bz2")), Some(ArchiveFormat::TarBz2));
+        assert_eq!(detect_by_suffix(Path::new("a.xz")), Some(ArchiveFormat::TarXz));
+        assert_eq!(detect_by_suffix(Path::new("a.tar.bz2")), Some(ArchiveFormat::TarBz2));
+        assert_eq!(detect_by_suffix(Path::new("a.tar.xz")), Some(ArchiveFormat::TarXz));
+        assert_eq!(detect_by_magic(&[0_u8; 512]), Some(ArchiveFormat::Tar), "an empty tar sniffs as tar");
     }
 
     #[test]

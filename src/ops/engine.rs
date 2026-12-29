@@ -25,6 +25,7 @@ impl Engine {
             phases: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            lifecycle: Mutex::new(false),
         });
         let processor_shared = Arc::clone(&shared);
         let pool = WorkPool::new(workers, Arc::new(move |job| process(&processor_shared, job)));
@@ -39,19 +40,25 @@ impl Engine {
         job.set_id(id);
         let controls = Arc::new(OpControls::default());
         let handle = OpHandle { id, controls: Arc::clone(&controls) };
-        if self.pool.phase() == crate::work::PhaseView::Stopped {
+        let stopped = match self.shared.lifecycle.lock() {
+            Ok(lifecycle) => {
+                if *lifecycle {
+                    true
+                } else {
+                    if let Ok(mut current) = self.shared.controls.lock() {
+                        let _ = current.insert(id, Arc::clone(&controls));
+                    }
+                    if let Ok(mut phases) = self.shared.phases.lock() {
+                        let _ = phases.insert(id, Phase::Pending);
+                    }
+                    self.pool.enqueue(job, priority, Duration::ZERO);
+                    false
+                }
+            }
+            Err(_) => true,
+        };
+        if stopped {
             self.settle(id, Outcome::Cancelled);
-            return handle;
-        }
-        if let Ok(mut current) = self.shared.controls.lock() {
-            let _ = current.insert(id, controls);
-        }
-        if let Ok(mut phases) = self.shared.phases.lock() {
-            let _ = phases.insert(id, Phase::Pending);
-        }
-        self.pool.enqueue(job, priority, Duration::ZERO);
-        if self.pool.phase() == crate::work::PhaseView::Stopped {
-            self.settle_pending(id);
         }
         handle
     }
@@ -72,8 +79,14 @@ impl Engine {
     ///
     /// Running jobs finish normally.
     pub fn clear(&self) {
-        let taking = self.take_pending();
-        self.pool.clear();
+        let taking = match self.shared.lifecycle.lock() {
+            Ok(_lifecycle) => {
+                let taking = self.take_pending();
+                self.pool.clear();
+                taking
+            }
+            Err(_) => Vec::new(),
+        };
         for id in taking {
             self.settle(id, Outcome::Cancelled);
         }
@@ -81,13 +94,20 @@ impl Engine {
 
     /// Settles pending jobs, stops the pool, and joins the workers.
     pub fn shutdown(&mut self) {
-        // A paused running job would otherwise hold the worker join forever.
-        if let Ok(controls) = self.shared.controls.lock() {
-            for control in controls.values() {
-                control.cancel();
+        // Serialize registration against stop; cancel every job registered
+        // before the stop, then release the lock before joining workers.
+        let taking = match self.shared.lifecycle.lock() {
+            Ok(mut lifecycle) => {
+                *lifecycle = true;
+                if let Ok(controls) = self.shared.controls.lock() {
+                    for control in controls.values() {
+                        control.cancel();
+                    }
+                }
+                self.take_pending()
             }
-        }
-        let taking = self.take_pending();
+            Err(_) => Vec::new(),
+        };
         self.pool.shutdown();
         for id in taking {
             self.settle(id, Outcome::Cancelled);
@@ -119,21 +139,6 @@ impl Engine {
             }
         }
         taking
-    }
-
-    fn settle_pending(&self, id: OpId) {
-        let Ok(mut phases) = self.shared.phases.lock() else {
-            return;
-        };
-        if phases.get(&id) != Some(&Phase::Pending) {
-            return;
-        }
-        let _ = phases.remove(&id);
-        drop(phases);
-        if let Ok(mut controls) = self.shared.controls.lock() {
-            let _ = controls.remove(&id);
-        }
-        (self.shared.sink)(OpEvent::Settled { id, outcome: Outcome::Cancelled });
     }
 
     fn settle(&self, id: OpId, outcome: Outcome) {

@@ -210,8 +210,12 @@ impl Pool {
     }
 
     fn stop(&mut self) {
-        if let Self::Running(pool) = std::mem::replace(self, Self::Stopped) {
-            drop(pool);
+        if let Self::Running(mut pool) = std::mem::replace(self, Self::Stopped)
+            && let Some(inner) = Arc::get_mut(&mut pool)
+        {
+            // A decode or ffmpeg wait is not cancellable, so quit detaches the
+            // workers instead of joining one on the UI thread.
+            inner.detach();
         }
     }
 }
@@ -308,7 +312,7 @@ impl ThumbnailState {
         let cache = Arc::new(Mutex::new(cache));
         let sink_proxy = proxy.clone();
         let sink: pool::ThumbnailSink = Arc::new(move |result: ThumbnailResult| {
-            let _ = sink_proxy.send(RuntimeEvent::ThumbnailSettled(result));
+            super::listing::send_must_deliver(&sink_proxy, RuntimeEvent::ThumbnailSettled(result));
         });
         let has_ffmpeg = ffmpeg.is_some();
         let cpu_threads = cpu_count();
@@ -850,6 +854,7 @@ impl ShellRuntime {
             self.state.thumbnail_file_cap(),
         );
         self.sync_file_area(app);
+        self.remount_preview_thumbnail();
     }
 
     /// Apply one settled worker result into the matching mounted slot.

@@ -6,8 +6,9 @@
 //! ignored with a reported warning, matching the config path resolver.
 //!
 //! The shared default locations are opened with `O_NOFOLLOW` and an owner
-//! check, so a planted symlink or another user's file is refused. Every open
-//! uses `O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC` at mode `0600`.
+//! check, so a planted final symlink or another user's file is refused, while
+//! a symlinked parent directory creation follows the user's own layout. Every
+//! open uses `O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC` at mode `0600`.
 //!
 //! Rotation happens once, at open: a file over [`ROTATION_LIMIT`] is renamed to
 //! `tfm.log.1` (replacing the old one) and a fresh file is created. Two files at
@@ -162,7 +163,7 @@ impl LogFile {
     /// owner check refuses.
     pub fn open(path: &Path, shared: bool) -> Result<Self, OpenError> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            dir::create_dir_all_at(&rustix::fs::CWD, parent).map_err(OpenError::Io)?;
+            dir::create_dir_all_at_following(&rustix::fs::CWD, parent).map_err(OpenError::Io)?;
         }
         let mut fd = open_fd(path, shared)?;
         if file_size(&fd)? > ROTATION_LIMIT {
@@ -333,6 +334,22 @@ mod tests {
             std::fs::read_to_string(&target).expect("the target").contains("allowed"),
             "an explicit path is the user's own choice"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_symlinked_parent_directory_is_followed() {
+        let root = temp_root("symlink-parent");
+        let real = root.join("real-state");
+        std::fs::create_dir(&real).expect("the real parent");
+        std::os::unix::fs::symlink(&real, root.join("state")).expect("the parent link");
+        let path = root.join("state").join("tfm").join("tfm.log");
+
+        let mut file = LogFile::open(&path, true).expect("the shared file follows the parent link");
+        file.append_line("through the link").expect("the write");
+
+        let written = std::fs::read_to_string(real.join("tfm").join("tfm.log")).expect("the real file");
+        assert_eq!(written, "through the link\n");
         let _ = std::fs::remove_dir_all(root);
     }
 

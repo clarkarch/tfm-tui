@@ -173,13 +173,25 @@ impl ToastModel {
                         if !self.focused {
                             let _ = holds.insert(HoldReason::Unfocused);
                         }
+                        let arm = holds.is_empty();
                         toast.phase = Phase::Visible {
                             lifetime: Lifetime::Timed { remaining_ms: 1000, generation: next_generation },
                             holds,
                         };
-                        if self.focused && !toast.expanded() {
+                        if arm {
                             effects.push(Effect::ArmExpiry { id, generation: next_generation, after_ms: 1000 });
                         }
+                    } else if matches!(outcome, ProgressOutcome::Failed)
+                        && matches!(toast.phase, Phase::Visible { lifetime: Lifetime::Timed { .. }, .. })
+                    {
+                        // A late Failed after a timed settle returns the card to
+                        // sticky and retires the old expiry timer.
+                        let holds = match &toast.phase {
+                            Phase::Visible { holds, .. } => holds.clone(),
+                            Phase::Fading { .. } => std::collections::BTreeSet::new(),
+                        };
+                        toast.phase = Phase::Visible { lifetime: Lifetime::Sticky, holds };
+                        effects.push(Effect::CancelExpiry(id));
                     }
                 }
             }
@@ -198,6 +210,7 @@ impl ToastModel {
                 toast.body = body;
             }
         }
+        effects.extend(self.evict_over_capacity());
         effects.push(self.bump());
         effects
     }

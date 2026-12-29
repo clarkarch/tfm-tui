@@ -199,7 +199,15 @@ impl ShellRuntime {
         let app = cx.app();
         // A launch or an empty-area click leaves the listing unfocused. The
         // entry actions seed the first entry so they have something to act on.
-        if matches!(action, Action::Open | Action::ToggleSelection) {
+        if matches!(
+            action,
+            Action::Open
+                | Action::ToggleSelection
+                | Action::Properties
+                | Action::OpenWith
+                | Action::Run
+                | Action::Bookmark
+        ) {
             self.seed_file_focus(app);
         }
         match action {
@@ -220,7 +228,9 @@ impl ShellRuntime {
                 }
             }
             Action::ToggleTerminal => self.apply_state_event(cx, ShellEvent::ToggleTerminal),
+            Action::Run => self.run_selected(cx),
             Action::RunInTerminal => self.run_in_terminal(cx),
+            Action::Bookmark => self.toggle_focused_bookmark(app),
             Action::TogglePreview => self.apply_state_event(cx, ShellEvent::TogglePreview),
             Action::ToggleSidebar => self.apply_state_event(cx, ShellEvent::ToggleSidebar),
             Action::DebugOverlay => self.apply_state_event(cx, ShellEvent::ToggleDebugOverlay),
@@ -332,6 +342,7 @@ impl ShellRuntime {
             Action::ZoomIn => self.apply_browser_event(app, BrowserEvent::ZoomIn),
             Action::ZoomOut => self.apply_browser_event(app, BrowserEvent::ZoomOut),
             Action::ReverseSort => self.apply_browser_event(app, BrowserEvent::ReverseSort),
+            Action::Eject | Action::Mount | Action::Disconnect => self.dispatch_device_action(cx, action),
             other => self.push_info(app, &format!("{} isn't available yet.", other.label())),
         }
     }
@@ -343,7 +354,7 @@ impl ShellRuntime {
     fn open_in_other_pane(&mut self, cx: &mut Cx<'_>) {
         let (location, selected) = match self.active_pane().tabs.browser().focus() {
             crate::browser::Focus::Entry { path, .. } => {
-                if crate::sys::stat::lstat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat)) {
+                if crate::sys::stat::stat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat)) {
                     (Location::Directory(path.clone()), None)
                 } else {
                     (Location::Directory(path.parent().unwrap_or(path).to_path_buf()), Some(path.clone()))
@@ -368,10 +379,128 @@ impl ShellRuntime {
         // its selection, unlike a pointer click into the other pane.
         let outgoing = self.active_side();
         self.clear_pane_selection(app, outgoing);
-        self.set_dual_pane(app, true);
+        if self.layout.is_split() {
+            self.set_dual_pane(app, true);
+        } else {
+            // Enabling the split from an action is the same user-visible
+            // setting flip as the toggle action: state, layout, and the saved
+            // config must agree when later UI reads dual-pane mode.
+            let effects = self.state.apply_config_change(crate::config::writer::ConfigChange::DualPane(true));
+            self.set_dual_pane(app, true);
+            for effect in effects {
+                self.apply_effect(app, effect);
+            }
+        }
         let other = self.active_side().other();
         self.in_pane(app, other, false, |this| this.navigate_fresh(app, location, selected));
         other
+    }
+
+    /// Run the focused executable, or offer to make an executable-looking
+    /// file executable first.
+    fn run_selected(&mut self, cx: &mut Cx<'_>) {
+        let app = cx.app();
+        let path = match self.active_pane_mut().tabs.browser().focus() {
+            crate::browser::Focus::Entry { path, .. } => path.clone(),
+            crate::browser::Focus::None => {
+                self.push_info(app, "Select a file first.");
+                return;
+            }
+        };
+        self.run_path(cx, &path);
+    }
+
+    /// Run one file path, asking to add execute bits when it only looks
+    /// executable.
+    pub(super) fn run_path(&mut self, cx: &mut Cx<'_>, path: &std::path::Path) {
+        let app = cx.app();
+        let stat = match crate::sys::stat::stat(path) {
+            Ok(stat) => stat,
+            Err(error) => {
+                self.push_error(app, &format!("Couldn't run {}: {error}.", crate::notify::text::path_name(path)));
+                return;
+            }
+        };
+        if crate::sys::stat::is_dir(&stat) {
+            self.push_info(app, "Select a file to run.");
+            return;
+        }
+        let mode = stat.st_mode & 0o7777;
+        if mode & 0o111 != 0 {
+            self.spawn_executable(app, path);
+            return;
+        }
+        if crate::shell::properties::runnable(path, false) {
+            let name = path
+                .file_name()
+                .map_or_else(|| crate::notify::text::path_name(path), |name| name.to_string_lossy().into_owned());
+            self.open_confirm(
+                cx,
+                "Make executable?",
+                &format!("{name} doesn't have execute permission yet."),
+                "Run",
+                super::dialogs::DialogFollowup::MakeExecutableAndRun(path.to_path_buf()),
+            );
+        } else {
+            self.push_info(app, &format!("{} isn't executable.", crate::notify::text::path_name(path)));
+        }
+    }
+
+    /// Spawn one executable directly and reap it on the shared pool.
+    fn spawn_executable(&mut self, app: &App, path: &std::path::Path) {
+        let mut command = std::process::Command::new(path);
+        if let Some(parent) = path.parent() {
+            command.current_dir(parent);
+        }
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match command.spawn() {
+            Ok(child) => {
+                self.reap_child(child);
+                self.push_success(app, &format!("Running {}.", crate::notify::text::path_name(path)));
+            }
+            Err(error) => {
+                self.push_error(app, &format!("Couldn't run {}: {error}.", crate::notify::text::path_name(path)));
+            }
+        }
+    }
+
+    /// Add execute bits and then run the confirmed file.
+    pub(super) fn make_executable_and_run(&mut self, cx: &mut Cx<'_>, path: &std::path::Path) {
+        let app = cx.app();
+        let result = crate::sys::stat::lstat(path).and_then(|stat| {
+            let mode = crate::fs::props::execute_on(stat.st_mode & 0o7777);
+            let fd = crate::sys::file::open_read(path)?;
+            crate::sys::file::fchmod(&fd, rustix::fs::Mode::from_raw_mode(mode))
+        });
+        match result {
+            Ok(()) => self.spawn_executable(app, path),
+            Err(error) => {
+                self.push_error(
+                    app,
+                    &format!("Couldn't make {} executable: {error}.", crate::notify::text::path_name(path)),
+                );
+            }
+        }
+    }
+
+    /// Toggle the focused folder bookmark from the keyboard.
+    fn toggle_focused_bookmark(&mut self, app: &App) {
+        let path = match self.active_pane_mut().tabs.browser().focus() {
+            crate::browser::Focus::Entry { path, .. } => path.clone(),
+            crate::browser::Focus::None => {
+                self.push_info(app, "Select a folder first.");
+                return;
+            }
+        };
+        let is_dir = crate::sys::stat::stat(&path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat));
+        if !is_dir {
+            self.push_info(app, "Bookmark needs a folder.");
+            return;
+        }
+        self.toggle_bookmark(app, &path);
     }
 
     /// Open the drawer at the focused item's parent and type its quoted path.
@@ -449,6 +578,11 @@ impl ShellRuntime {
                 Some(path) => self.open_properties(cx, crate::shell::properties::PropsTarget::Single(path)),
                 None => self.push_info(app, "Select a file or folder first."),
             },
+            Action::Bookmark => match self.open_with_place() {
+                Some(path) => self.toggle_bookmark(app, &path),
+                None => self.push_info(app, "Select a folder first."),
+            },
+            Action::Eject | Action::Mount | Action::Disconnect => self.dispatch_device_action(cx, action),
             Action::MoveLeft | Action::MoveRight | Action::RangeLeft | Action::RangeRight => {
                 self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
                 // A place click left the listing unfocused. Handing the keyboard
@@ -477,6 +611,8 @@ fn builtin_for_action(action: Action) -> Option<crate::config::BuiltinCommand> {
         Action::NewFile => BuiltinCommand::NewFile,
         Action::NewFolder => BuiltinCommand::NewFolder,
         Action::SelectAll => BuiltinCommand::SelectAll,
+        Action::Run => BuiltinCommand::Run,
+        Action::Bookmark => BuiltinCommand::Bookmark,
         _ => return None,
     })
 }
@@ -509,5 +645,169 @@ mod tests {
             !file_input_waits(FocusTarget::Workspace(WorkspaceRegion::Sidebar), true, Action::MoveDown),
             "the sidebar keeps its own movement"
         );
+    }
+    fn send_event(app: &opentui::testing::TestApp, event: crate::shell::runtime::RuntimeEvent) {
+        app.proxy().send(event).expect("the event sends");
+        app.advance(std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn run_executes_an_executable_file() {
+        use super::super::tests::{TempTree, thumbnail_runtime};
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let marker = tree.root.join("ran");
+        let script = tree.root.join("run.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).expect("script writes");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode set");
+        let _runtime = thumbnail_runtime(&app, &tree);
+        send_event(&app, RuntimeEvent::Action(Action::Run));
+        assert!(app.wait_until(Duration::from_secs(2), || marker.exists()), "the script ran");
+    }
+
+    #[test]
+    fn run_make_executable_confirm_chmods_then_runs() {
+        use super::super::tests::{TempTree, thumbnail_runtime};
+        use crate::keys::action::Action;
+        use crate::shell::dialog::DialogKind;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let marker = tree.root.join("ran");
+        let script = tree.root.join("run.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).expect("script writes");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).expect("mode set");
+        let runtime = thumbnail_runtime(&app, &tree);
+        send_event(&app, RuntimeEvent::Action(Action::Run));
+        assert!(
+            matches!(
+                runtime.borrow().state.dialog().map(crate::shell::dialog::Dialog::kind),
+                Some(DialogKind::Confirm { .. })
+            ),
+            "the confirm opens for a runnable file without execute bits"
+        );
+        assert!(runtime.borrow().state.dialog().is_some());
+        send_event(&app, RuntimeEvent::DialogActivate(1));
+        assert!(app.wait_until(Duration::from_secs(2), || marker.exists()), "the script ran after chmod");
+        let mode = std::fs::metadata(&script).expect("metadata").permissions().mode() & 0o777;
+        assert_ne!(mode & 0o111, 0, "execute bits were added");
+    }
+
+    #[test]
+    fn bookmark_action_toggles_the_focused_folder() {
+        use super::super::tests::{TempTree, thumbnail_runtime};
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        use std::time::Duration;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::create_dir(tree.root.join("folder")).expect("folder creates");
+        let _runtime = thumbnail_runtime(&app, &tree);
+        send_event(&app, RuntimeEvent::Action(Action::Bookmark));
+        let bookmarks = tree.places().config_home().join("gtk-3.0/bookmarks");
+        assert!(
+            app.wait_until(Duration::from_secs(2), || std::fs::read_to_string(&bookmarks)
+                .is_ok_and(|text| text.contains("folder"))),
+            "bookmark file updated"
+        );
+        send_event(&app, RuntimeEvent::Action(Action::Bookmark));
+        assert!(
+            app.wait_until(Duration::from_secs(2), || std::fs::read_to_string(&bookmarks)
+                .map_or(true, |text| !text.contains("folder"))),
+            "bookmark removed"
+        );
+    }
+
+    #[test]
+    fn properties_and_open_with_seed_an_unfocused_listing() {
+        use super::super::tests::{TempTree, thumbnail_runtime};
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        std::fs::write(tree.root.join("a.txt"), b"x").expect("file writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        send_event(&app, RuntimeEvent::Action(Action::Properties));
+        assert!(
+            runtime.borrow().state.dialog().and_then(crate::shell::dialog::Dialog::properties).is_some(),
+            "Properties seeds the first entry instead of reporting no selection"
+        );
+        app.proxy().send(RuntimeEvent::State(crate::shell::state::ShellEvent::CloseDialog)).expect("close");
+        app.advance(std::time::Duration::ZERO);
+        send_event(&app, RuntimeEvent::Action(Action::OpenWith));
+        assert!(
+            runtime.borrow().state.dialog().and_then(crate::shell::dialog::Dialog::picker).is_some(),
+            "Open With seeds the first entry too"
+        );
+    }
+
+    #[test]
+    fn device_actions_reach_the_place_handler_instead_of_the_generic_fallback() {
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        app.proxy().send(RuntimeEvent::Action(Action::Mount)).expect("mount sends");
+        app.advance(std::time::Duration::ZERO);
+        let runtime = runtime.borrow();
+        let text = runtime
+            .notify
+            .model()
+            .toasts()
+            .iter()
+            .map(|toast| format!("{} {}", toast.title(), toast.message()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Select a place in the sidebar first") || text.contains("already mounted"), "{text}");
+        assert!(!text.contains("Mount isn't available yet"), "{text}");
+    }
+
+    #[test]
+    fn every_action_dispatches_without_the_unavailable_fallback() {
+        use crate::keys::action::Action;
+        use crate::shell::runtime::RuntimeEvent;
+        use opentui::testing::TestApp;
+        for action in Action::all() {
+            let app = TestApp::new(120, 24);
+            let tree = super::super::tests::TempTree::new();
+            let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+            runtime.borrow_mut().restart_exec = std::sync::Arc::new(|_plan| std::io::Error::other("test"));
+            app.proxy().send(RuntimeEvent::Action(action)).expect("the action sends");
+            app.advance(std::time::Duration::ZERO);
+            let text = runtime
+                .borrow()
+                .notify
+                .model()
+                .toasts()
+                .iter()
+                .map(|toast| format!("{} {}", toast.title(), toast.message()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("isn't available yet"), "{} fell through: {text}", action.command_name());
+        }
+    }
+
+    #[test]
+    fn open_in_other_pane_syncs_the_dual_pane_setting() {
+        use crate::fs::location::Location;
+        use opentui::testing::TestApp;
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().open_location_in_other_pane(&app, Location::Directory(tree.root.clone()), None);
+        assert!(runtime.borrow().layout.split_visible());
+        assert!(runtime.borrow().state.dual_pane(), "the setting follows the layout");
     }
 }

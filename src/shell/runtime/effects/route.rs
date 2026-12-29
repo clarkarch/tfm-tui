@@ -20,10 +20,25 @@ impl ShellRuntime {
         if matches!(event, ShellEvent::ResetContextAll) {
             self.pending_dialog = Some(super::super::dialogs::DialogFollowup::ResetAllMenus);
         }
+        if matches!(event, ShellEvent::CloseDialog) {
+            self.close_dialog_raw(cx);
+            self.sync_effect_gates();
+            return;
+        }
         // An explicit close tears the terminal session down; every other
         // visibility change only hides the drawer and keeps the shell alive.
         let close_terminal = matches!(event, ShellEvent::CloseTerminal);
+        let editor_open =
+            matches!(self.state.toolbar_mode(), Some(crate::shell::state::ToolbarMode::PathEditor { .. }));
         let effects = self.state.transition(event);
+        // A focus change, menu, or search can close the path editor inside the
+        // transition without emitting a separate CloseToolbar event. Retire any
+        // resolve stamped for that editor so its late result cannot navigate.
+        if editor_open
+            && !matches!(self.state.toolbar_mode(), Some(crate::shell::state::ToolbarMode::PathEditor { .. }))
+        {
+            self.resolve.invalidate();
+        }
         for effect in effects {
             match effect {
                 ShellEffect::TerminalVisibility(false) if close_terminal => {
@@ -98,5 +113,8 @@ impl ShellRuntime {
             }
             ShellEffect::Quit => super::quit::deferred(self, app),
         }
+        // Every effect can change mode, capture, or live config preferences;
+        // keep the key-closure gates in step even on direct apply_effect paths.
+        self.sync_effect_gates();
     }
 }

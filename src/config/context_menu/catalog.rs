@@ -84,11 +84,15 @@ pub enum BuiltinCommand {
     NoActions,
     /// Open the menu editor.
     Customize,
+    /// Refresh the current listing.
+    Refresh,
+    /// Open the help panel.
+    Help,
 }
 
 impl BuiltinCommand {
     /// Every built-in command.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::Open,
         Self::Copy,
         Self::Cut,
@@ -122,6 +126,8 @@ impl BuiltinCommand {
         Self::Header,
         Self::NoActions,
         Self::Customize,
+        Self::Refresh,
+        Self::Help,
     ];
 
     /// The stable token.
@@ -161,6 +167,8 @@ impl BuiltinCommand {
             Self::Header => "header",
             Self::NoActions => "no-actions",
             Self::Customize => "customize",
+            Self::Refresh => "refresh",
+            Self::Help => "help",
         }
     }
 
@@ -207,6 +215,8 @@ impl BuiltinCommand {
             Self::Header => "",
             Self::NoActions => "No Actions",
             Self::Customize => "Customize This Menu…",
+            Self::Refresh => "Refresh",
+            Self::Help => "Help",
         }
     }
 
@@ -226,7 +236,7 @@ impl BuiltinCommand {
             Self::Duplicate => "content-duplicate",
             Self::Rename => "pencil",
             Self::Trash | Self::DeleteForever | Self::EmptyTrash => "trash",
-            Self::Restore => "rotate-left",
+            Self::Restore | Self::Refresh => "rotate-left",
             Self::NewFile => "file",
             Self::NewFolder => "folder-plus",
             Self::SelectAll => "select-all",
@@ -240,6 +250,7 @@ impl BuiltinCommand {
             Self::Eject => "eject",
             Self::Disconnect => "network",
             Self::Preview => "eye",
+            Self::Help => "help",
             Self::Header | Self::NoActions => "",
         }
     }
@@ -280,12 +291,16 @@ impl BuiltinCommand {
                 | Self::Preview
                 | Self::OpenInTerminal
                 | Self::RunInTerminal
+                | Self::Run
                 | Self::Properties
+                | Self::Bookmark
                 | Self::Compress
                 | Self::Extract
                 | Self::Header
                 | Self::NoActions
                 | Self::Customize
+                | Self::Refresh
+                | Self::Help
         )
     }
 
@@ -323,9 +338,14 @@ impl BuiltinCommand {
             | Self::Eject
             | Self::Disconnect
             | Self::CopyPath => matches!(surface, MenuSurface::Files | MenuSurface::Sidebar),
-            Self::Open | Self::OpenTerminalHere | Self::Mount | Self::Customize | Self::Header | Self::NoActions => {
-                true
-            }
+            Self::Open
+            | Self::OpenTerminalHere
+            | Self::Mount
+            | Self::Customize
+            | Self::Header
+            | Self::NoActions
+            | Self::Refresh
+            | Self::Help => true,
         }
     }
 }

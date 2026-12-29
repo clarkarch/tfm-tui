@@ -6,13 +6,12 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let mut raw_arguments = env::args_os().skip(1);
-    match raw_arguments.next() {
-        Some(argument) if argument == "--internal-sudo-stat" => return internal_sudo_stat(raw_arguments),
-        Some(argument) if argument == "--internal-sudo-list" => return internal_sudo_list(raw_arguments),
+    let arguments: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+    match arguments.first().and_then(|argument| argument.to_str()) {
+        Some("--internal-sudo-stat") => return internal_sudo_stat(arguments.get(1..).unwrap_or_default()),
+        Some("--internal-sudo-list") => return internal_sudo_list(arguments.get(1..).unwrap_or_default()),
         _ => {}
     }
-    let arguments = env::args_os().skip(1);
     let options = match tfm::cli::parse_args(arguments) {
         Ok(tfm::cli::Action::Help) => {
             println!("{}", tfm::cli::help_text());
@@ -23,6 +22,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(tfm::cli::Action::Run(options)) => options,
+        Ok(tfm::cli::Action::Update(options)) => return run_update(options),
         Err(error) => {
             eprintln!("tfm: {error}");
             eprintln!("Try 'tfm --help'.");
@@ -42,13 +42,17 @@ fn main() -> ExitCode {
     tfm::log::init(log_level(options.debug, loaded.config.advanced.log_level()), resolved_log.path.as_ref());
     install_panic_hook();
     tfm::log::info("startup", &format!("tfm {}", env!("CARGO_PKG_VERSION")));
-    tfm::log::info("startup", &format!("config {} ({:?})", loaded.location.path.display(), loaded.location.origin));
+    tfm::log::info(
+        "startup",
+        &format!("config {} ({:?})", tfm::fs::path_display::encode_path(&loaded.location.path), loaded.location.origin),
+    );
     for warning in &loaded.warnings {
         tfm::log::warn("startup", &warning.to_string());
         eprintln!("tfm: {warning}");
     }
     if let Some(ignored) = &resolved_log.ignored_relative_xdg {
-        tfm::log::warn("startup", &format!("XDG_STATE_HOME must be absolute; ignoring {}", ignored.display()));
+        let ignored = tfm::fs::path_display::encode_path(ignored);
+        tfm::log::warn("startup", &format!("XDG_STATE_HOME must be absolute; ignoring {ignored}"));
     }
     if resolved_log.path.is_none() {
         tfm::log::warn("startup", "no log file: set HOME or XDG_STATE_HOME");
@@ -63,7 +67,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tfm::log::info("startup", &format!("cwd {}", current_directory.display()));
+    tfm::log::info("startup", &format!("cwd {}", tfm::fs::path_display::encode_path(&current_directory)));
 
     let target = match tfm::launch::resolve_launch(options.path.as_deref(), &current_directory) {
         Ok(target) => target,
@@ -72,9 +76,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tfm::log::info("startup", &format!("launch {}", target.directory.display()));
+    tfm::log::info("startup", &format!("launch {}", tfm::fs::path_display::encode_path(&target.directory)));
     if let Some(selected) = &target.selected {
-        tfm::log::debug("startup", &format!("selected {}", selected.display()));
+        tfm::log::debug("startup", &format!("selected {}", tfm::fs::path_display::encode_path(selected)));
     }
 
     // Painting stays event-driven. The extra headroom keeps the 60 Hz glide
@@ -106,16 +110,74 @@ fn main() -> ExitCode {
     }
 }
 
-/// Hidden helper for `sudo -n EXE --internal-sudo-stat -- PATH`.
-fn internal_sudo_stat(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    if arguments.next().is_some_and(|argument| argument == "--") {
-        // The optional separator is accepted for paths beginning with '-'.
-    }
-    let Some(path) = arguments.next() else {
-        eprintln!("tfm: --internal-sudo-stat needs a path");
-        return ExitCode::from(2);
+/// Run the headless `tfm update` command.
+fn run_update(options: tfm::cli::UpdateOptions) -> ExitCode {
+    let runner = tfm::update::run::UpdateRunner::system();
+    let latest = match options.tag {
+        Some(tag) => {
+            if !runner.tag_exists(&tag) {
+                eprintln!("tfm: release v{tag} was not found.");
+                return ExitCode::FAILURE;
+            }
+            tag
+        }
+        None => match runner.check() {
+            tfm::update::CheckOutcome::Latest(version) => version,
+            tfm::update::CheckOutcome::Unknown => {
+                eprintln!("tfm: couldn't check for updates.");
+                return ExitCode::FAILURE;
+            }
+        },
     };
-    match tfm::sudo::helper::read_stat(&std::path::PathBuf::from(path)) {
+    let current = tfm::update::current_version();
+    if !options.force && latest <= current {
+        println!("tfm v{current} is up to date.");
+        return ExitCode::SUCCESS;
+    }
+    match runner.install(1, &latest) {
+        Ok(()) => {
+            println!("tfm {latest} ready, restart to use");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("tfm: couldn't install tfm: {reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Parse the one path of a hidden sudo helper argument list.
+///
+/// The `--` separator is optional, but when present it must be the first
+/// argument and is consumed before the path. Extra arguments are refused.
+fn helper_path(arguments: &[std::ffi::OsString], helper: &str) -> Result<std::path::PathBuf, String> {
+    let (path, rest) = match arguments.first() {
+        Some(first) if first == "--" => {
+            let Some(path) = arguments.get(1) else {
+                return Err(format!("{helper} needs a path"));
+            };
+            (path, arguments.get(2..).unwrap_or_default())
+        }
+        Some(path) => (path, arguments.get(1..).unwrap_or_default()),
+        None => return Err(format!("{helper} needs a path")),
+    };
+    if let Some(extra) = rest.first() {
+        let extra = tfm::fs::path_display::encode_path(std::path::Path::new(extra));
+        return Err(format!("{helper} takes one path, not '{extra}'"));
+    }
+    Ok(std::path::PathBuf::from(path))
+}
+
+/// Hidden helper for `sudo -n EXE --internal-sudo-stat -- PATH`.
+fn internal_sudo_stat(arguments: &[std::ffi::OsString]) -> ExitCode {
+    let path = match helper_path(arguments, "--internal-sudo-stat") {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("tfm: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    match tfm::sudo::helper::read_stat(&path) {
         Ok(stat) => {
             print!("{}", tfm::sudo::helper::format_stat(stat.identity, stat.mode));
             ExitCode::SUCCESS
@@ -128,15 +190,15 @@ fn internal_sudo_stat(mut arguments: impl Iterator<Item = std::ffi::OsString>) -
 }
 
 /// Hidden helper for `sudo -n EXE --internal-sudo-list -- PATH`.
-fn internal_sudo_list(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    if arguments.next().is_some_and(|argument| argument == "--") {
-        // The optional separator is accepted for paths beginning with '-'.
-    }
-    let Some(path) = arguments.next() else {
-        eprintln!("tfm: --internal-sudo-list needs a path");
-        return ExitCode::from(2);
+fn internal_sudo_list(arguments: &[std::ffi::OsString]) -> ExitCode {
+    let path = match helper_path(arguments, "--internal-sudo-list") {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("tfm: {message}");
+            return ExitCode::from(2);
+        }
     };
-    match tfm::sudo::helper::encode_listing(&std::path::PathBuf::from(path)) {
+    match tfm::sudo::helper::encode_listing(&path) {
         Ok(bytes) => {
             use std::io::Write;
             let mut stdout = std::io::stdout().lock();
@@ -171,4 +233,30 @@ fn install_panic_hook() {
         tfm::log::try_error("panic", &format!("{} at {location}", tfm::log::panic_message(info.payload())));
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::helper_path;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_helper_path_accepts_with_or_without_the_separator() {
+        let bare = vec![OsString::from("/tmp/a")];
+        assert_eq!(helper_path(&bare, "helper"), Ok(PathBuf::from("/tmp/a")));
+        let separated = vec![OsString::from("--"), OsString::from("-dash")];
+        assert_eq!(helper_path(&separated, "helper"), Ok(PathBuf::from("-dash")));
+        let dashed_path = vec![OsString::from("--"), OsString::from("--")];
+        assert_eq!(helper_path(&dashed_path, "helper"), Ok(PathBuf::from("--")));
+    }
+
+    #[test]
+    fn a_helper_path_refuses_missing_and_extra_arguments() {
+        let missing = vec![OsString::from("--")];
+        assert_eq!(helper_path(&missing, "helper"), Err("helper needs a path".to_owned()));
+        assert_eq!(helper_path(&[], "helper"), Err("helper needs a path".to_owned()));
+        let extra = vec![OsString::from("one"), OsString::from("two")];
+        assert_eq!(helper_path(&extra, "helper"), Err("helper takes one path, not 'two'".to_owned()));
+    }
 }

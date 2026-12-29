@@ -244,7 +244,16 @@ impl ShellEvent {
     /// the palette or the editor) must not lose its open, so the transition
     /// finishes the closing exit first.
     pub(super) fn reopens_overlay(&self) -> bool {
-        matches!(self, Self::OpenMenu { .. } | Self::OpenContextMenu { .. } | Self::OpenDialog(_))
+        matches!(
+            self,
+            Self::OpenMenu { .. }
+                | Self::OpenContextMenu { .. }
+                | Self::OpenDialog(_)
+                | Self::OpenInlineEdit { .. }
+                | Self::OpenSearch
+                | Self::OpenPathEditor { .. }
+                | Self::OpenSortMenu { .. }
+        )
     }
 }
 
@@ -492,6 +501,42 @@ mod tests {
             ),
             "the editor opens instead of being dropped"
         );
+    }
+
+    #[test]
+    fn follow_up_opens_arrive_while_an_overlay_exit_runs() {
+        use crate::shell::state::{ToolbarMode, WorkspaceRegion};
+        type AppliedCheck = fn(&ShellState) -> bool;
+        let path = std::path::PathBuf::from("/tmp/a.txt");
+        let edit = crate::shell::inline_edit::InlineEdit::rename(path.clone());
+        let cases: Vec<(ShellEvent, AppliedCheck)> = vec![
+            (ShellEvent::OpenInlineEdit { edit, path }, |state| state.inline_edit().is_some()),
+            (ShellEvent::OpenSearch, |state| matches!(state.toolbar_mode(), Some(ToolbarMode::Search))),
+            (
+                ShellEvent::OpenPathEditor { draft: "/tmp".to_owned() },
+                |state| matches!(state.toolbar_mode(), Some(ToolbarMode::PathEditor { draft }) if draft == "/tmp"),
+            ),
+            (ShellEvent::OpenSortMenu { selected: crate::browser::SortMode::Name }, |state| {
+                matches!(state.toolbar_mode(), Some(ToolbarMode::SortMenu { .. }))
+            }),
+        ];
+        for (event, applied) in cases {
+            let mut state = state();
+            enable_exit(&mut state, AnimationSurface::Menu);
+            open_menu(&mut state);
+            let _ = state.transition(ShellEvent::CloseMenu);
+            assert!(state.menu_phase().is_some_and(OverlayPhase::is_closing));
+            let effects = state.transition(event);
+            assert!(!effects.is_empty(), "the follow-up open is not dropped");
+            assert!(applied(&state), "the follow-up open applied: {effects:?}");
+            assert!(state.menu_view().is_none(), "the closing menu finished first");
+            if let Some(ToolbarMode::Search) = state.toolbar_mode() {
+                assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+            } else if state.toolbar_mode().is_some() {
+                assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+            }
+            let _ = WorkspaceRegion::Files;
+        }
     }
 
     #[test]

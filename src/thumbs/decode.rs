@@ -8,7 +8,8 @@
 //! - Raster and SVG output keep the source aspect. `thumbnail` has no
 //!   no-upscale guard, so a source smaller than the box is scaled up.
 //! - An SVG never resolves an external `<image href>`; embedded data URIs are
-//!   allowed.
+//!   allowed within the data, image-count, raster-dimension, nested-depth, and
+//!   total peak-memory caps.
 //! - A failed decode is a typed error, never a partial buffer.
 
 use super::{MAX_ALLOC, MAX_SIDE, ThumbnailBox, ThumbnailPixels};
@@ -16,6 +17,26 @@ use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Limits, RgbImage};
 use resvg::{tiny_skia, usvg};
 use std::io::Cursor;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The deepest SVG element nesting the parser accepts.
+const SVG_MAX_DEPTH: u32 = 256;
+/// The largest decoded embedded data URI accepted by the SVG lane.
+const SVG_DATA_MAX: usize = 8 * 1024 * 1024;
+/// The most embedded raster and nested SVG images one document may carry.
+const SVG_IMAGE_MAX: usize = 32;
+/// The deepest nested SVG document chain the resolver accepts.
+const SVG_NESTED_DEPTH_MAX: usize = 8;
+
+/// What one SVG parse has spent so far.
+#[derive(Default)]
+struct SvgBudget {
+    depth: usize,
+    max_depth: usize,
+    images: usize,
+    raster_bytes: u64,
+    too_large: bool,
+}
 
 /// Whether one buffer starts like a JPEG.
 fn is_jpeg(bytes: &[u8]) -> bool {
@@ -89,24 +110,111 @@ pub fn decode(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, Dec
 /// nothing instead of opening the referenced path. Embedded data URIs still
 /// decode through the default data resolver.
 fn decode_svg(bytes: &[u8], target: ThumbnailBox) -> Result<ThumbnailPixels, DecodeError> {
-    let options = usvg::Options { resources_dir: None, ..usvg::Options::default() };
+    let budget = Arc::new(Mutex::new(SvgBudget::default()));
+    let resolver_budget = Arc::clone(&budget);
+    let options = usvg::Options { resources_dir: None, max_depth: SVG_MAX_DEPTH, ..usvg::Options::default() };
     let resolvers = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(move |mime, data, options, resolvers| {
+                resolve_svg_data(mime, &data, options, resolvers, &resolver_budget)
+            }),
             resolve_string: Box::new(|_, _, _| None),
-            ..usvg::ImageHrefResolver::default()
         },
     };
     let tree = usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|_| DecodeError::Unsupported)?;
-    let source = tree.size();
-    let (width, height, scale) = svg_fit(source.width(), source.height(), target)?;
-    // The pixmap holds RGBA, and `take_demultiplied` allocates a second copy of
-    // it before the result takes ownership.
-    if u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4).saturating_mul(2) > MAX_ALLOC {
+    let budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+    if budget.too_large {
         return Err(DecodeError::TooLarge);
     }
+    let source = tree.size();
+    let (width, height, scale) = svg_fit(source.width(), source.height(), target)?;
+    // The output pixmap, its demultiplied copy, and one sub-pixmap per nested
+    // SVG level all stay resident together.
+    let output = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4);
+    let peak = output
+        .saturating_mul(u64::try_from(budget.max_depth).unwrap_or(u64::MAX).saturating_add(2))
+        .saturating_add(budget.raster_bytes);
+    if peak > MAX_ALLOC {
+        return Err(DecodeError::TooLarge);
+    }
+    drop(budget);
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(DecodeError::Allocation)?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     ThumbnailPixels::from_rgba(width, height, pixmap.take_demultiplied()).map_err(|_| DecodeError::Allocation)
+}
+
+/// Resolve one embedded data URI while respecting the SVG memory budget.
+fn resolve_svg_data(
+    mime: &str,
+    data: &[u8],
+    options: &usvg::Options,
+    resolvers: &usvg::Resolvers<'_>,
+    budget: &Arc<Mutex<SvgBudget>>,
+) -> Option<usvg::ImageKind> {
+    if data.len() > SVG_DATA_MAX {
+        budget.lock().unwrap_or_else(PoisonError::into_inner).too_large = true;
+        return None;
+    }
+    match mime {
+        "image/jpg" | "image/jpeg" => resolve_svg_raster(data, budget, usvg::ImageKind::JPEG),
+        "image/png" => resolve_svg_raster(data, budget, usvg::ImageKind::PNG),
+        "image/gif" => resolve_svg_raster(data, budget, usvg::ImageKind::GIF),
+        "image/webp" => resolve_svg_raster(data, budget, usvg::ImageKind::WEBP),
+        "image/svg+xml" => resolve_nested_svg(data, options, resolvers, budget),
+        "text/plain" => match image::guess_format(data) {
+            Ok(image::ImageFormat::Png) => resolve_svg_raster(data, budget, usvg::ImageKind::PNG),
+            Ok(image::ImageFormat::Jpeg) => resolve_svg_raster(data, budget, usvg::ImageKind::JPEG),
+            Ok(image::ImageFormat::Gif) => resolve_svg_raster(data, budget, usvg::ImageKind::GIF),
+            Ok(image::ImageFormat::WebP) => resolve_svg_raster(data, budget, usvg::ImageKind::WEBP),
+            _ => resolve_nested_svg(data, options, resolvers, budget),
+        },
+        _ => None,
+    }
+}
+
+/// Validate one embedded raster's dimensions and charge its decode memory.
+fn resolve_svg_raster(
+    data: &[u8],
+    budget: &Arc<Mutex<SvgBudget>>,
+    kind: impl FnOnce(Arc<Vec<u8>>) -> usvg::ImageKind,
+) -> Option<usvg::ImageKind> {
+    let reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    let bytes = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4);
+    let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+    let image = budget.images.saturating_add(1);
+    let total = budget.raster_bytes.saturating_add(bytes);
+    if width > MAX_SIDE || height > MAX_SIDE || image > SVG_IMAGE_MAX || total > MAX_ALLOC || bytes > MAX_ALLOC {
+        budget.too_large = true;
+        return None;
+    }
+    budget.images = image;
+    budget.raster_bytes = total;
+    drop(budget);
+    Some(kind(Arc::new(data.to_vec())))
+}
+
+/// Parse one nested SVG image while bounding its depth and count.
+fn resolve_nested_svg(
+    data: &[u8],
+    options: &usvg::Options,
+    resolvers: &usvg::Resolvers<'_>,
+    budget: &Arc<Mutex<SvgBudget>>,
+) -> Option<usvg::ImageKind> {
+    {
+        let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+        if budget.depth >= SVG_NESTED_DEPTH_MAX || budget.images >= SVG_IMAGE_MAX {
+            budget.too_large = true;
+            return None;
+        }
+        budget.depth = budget.depth.saturating_add(1);
+        budget.max_depth = budget.max_depth.max(budget.depth);
+        budget.images = budget.images.saturating_add(1);
+    }
+    let parsed = usvg::Tree::from_data_nested(data, options, resolvers).ok();
+    let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+    budget.depth = budget.depth.saturating_sub(1);
+    parsed.map(usvg::ImageKind::SVG)
 }
 
 /// The contain-fit output size and uniform scale for one SVG.
@@ -441,5 +549,55 @@ mod tests {
         let bytes = svg(10, 100, r##"<rect width="10" height="100" fill="#00ff00"/>"##);
         let pixels = decode(&bytes, ThumbnailBox::clamped(20, 20)).expect("the svg renders");
         assert_eq!((pixels.width(), pixels.height()), (2, 20));
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        let digit = |value: u32, shift: u32| {
+            let index = usize::try_from((value >> shift) & 63).expect("six bits fit an index");
+            char::from(TABLE[index])
+        };
+        for chunk in bytes.chunks(3) {
+            let first = u32::from(chunk[0]);
+            let second = u32::from(chunk.get(1).copied().unwrap_or(0));
+            let third = u32::from(chunk.get(2).copied().unwrap_or(0));
+            let value = (first << 16) | (second << 8) | third;
+            out.push(digit(value, 18));
+            out.push(digit(value, 12));
+            out.push(if chunk.len() > 1 { digit(value, 6) } else { '=' });
+            out.push(if chunk.len() > 2 { digit(value, 0) } else { '=' });
+        }
+        out
+    }
+
+    fn nested_svg(depth: usize) -> Vec<u8> {
+        let mut document =
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#f00"/></svg>"##
+                .to_owned();
+        for _ in 0..depth {
+            let encoded = base64(document.as_bytes());
+            document = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="data:image/svg+xml;base64,{encoded}" width="8" height="8"/></svg>"#
+            );
+        }
+        document.into_bytes()
+    }
+
+    #[test]
+    fn an_svg_embedded_raster_over_the_decode_limit_is_refused() {
+        let raster = png(super::MAX_SIDE + 1, 1, None);
+        let body = format!(r#"<image href="data:image/png;base64,{}" width="8" height="8"/>"#, base64(&raster));
+        assert_eq!(decode(&svg(8, 8, &body), ThumbnailBox::clamped(8, 8)), Err(DecodeError::TooLarge));
+    }
+
+    #[test]
+    fn a_deeply_nested_svg_chain_is_bounded_and_renders_short_chains() {
+        let rendered = decode(&nested_svg(2), ThumbnailBox::clamped(8, 8)).expect("a short nested svg renders");
+        assert!(
+            rendered.bytes().as_chunks::<4>().0.iter().any(|pixel| pixel.get(3).is_some_and(|alpha| *alpha > 0)),
+            "the nested rect paints"
+        );
+        assert_eq!(decode(&nested_svg(9), ThumbnailBox::clamped(8, 8)), Err(DecodeError::TooLarge));
     }
 }

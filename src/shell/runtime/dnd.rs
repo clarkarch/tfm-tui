@@ -117,21 +117,32 @@ pub(super) fn reply(runtime: &mut ShellRuntime, cx: &mut Cx<'_>, bytes: &[u8]) {
             }
         }
         protocol::MetaKind::Report => incoming_report(runtime, app, &meta, payload),
-        protocol::MetaKind::Error => {
-            if meta.acknowledged(payload) {
-                runtime.dnd.log("terminal ack OK");
-                if matches!(runtime.dnd.op(), Op::Unannounced) {
-                    feed(runtime, app, DndEvent::Op(Op::Unannounced));
-                }
-                return;
-            }
-            let text = String::from_utf8_lossy(payload).into_owned();
-            runtime.dnd.log(&format!("terminal error {text}"));
-            let reason = if text.is_empty() { "the terminal refused it".to_owned() } else { text };
-            runtime.push_error(app, &format!("Couldn't drop: {}", super::notify_ops::ended(&reason)));
-            feed(runtime, app, DndEvent::Cancel);
-        }
+        protocol::MetaKind::Error => protocol_error(runtime, app, &meta, payload),
         other => runtime.dnd.log(&format!("ignored {other:?}")),
+    }
+}
+
+/// One terminal error frame: an ack, or an error routed to the live drop.
+fn protocol_error(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, payload: &[u8]) {
+    if meta.acknowledged(payload) {
+        runtime.dnd.log("terminal ack OK");
+        if matches!(runtime.dnd.op(), Op::Unannounced) {
+            feed(runtime, app, DndEvent::Op(Op::Unannounced));
+        }
+        return;
+    }
+    let text = String::from_utf8_lossy(payload).into_owned();
+    runtime.dnd.log(&format!("terminal error {text}"));
+    let errno = text.trim().to_owned();
+    if runtime.dnd.incoming().is_fetching() {
+        let keys = fetch_keys(meta);
+        feed(runtime, app, DndEvent::Fetch(FetchEvent::Report { keys, errno, description: String::new() }));
+    } else if runtime.dnd.incoming().is_live() {
+        feed(runtime, app, DndEvent::Incoming(IncomingEvent::Report { errno, description: String::new() }));
+    } else {
+        let reason = if text.is_empty() { "the terminal refused it".to_owned() } else { text };
+        runtime.push_error(app, &format!("Couldn't drop: {}", super::notify_ops::ended(&reason)));
+        feed(runtime, app, DndEvent::Cancel);
     }
 }
 
@@ -242,6 +253,15 @@ fn fetch_frame(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta, byt
     let keys = fetch_keys(meta);
     if bytes.is_empty() && !meta.more {
         runtime.dnd.log("fetch eof");
+        // A typed terminator still names an empty entry's kind; feed it as the
+        // first chunk before settling so an empty file or folder keeps it.
+        if meta.pixel_x.is_some() {
+            feed(
+                runtime,
+                app,
+                DndEvent::Fetch(FetchEvent::Chunk { keys, served: served(meta), more: false, payload: Vec::new() }),
+            );
+        }
         feed(runtime, app, DndEvent::Fetch(FetchEvent::Eof { keys }));
         return;
     }
@@ -259,8 +279,15 @@ fn incoming_report(runtime: &mut ShellRuntime, app: &App, meta: &protocol::Meta,
     let event = if runtime.dnd.incoming().is_fetching() {
         let keys = fetch_keys(meta);
         DndEvent::Fetch(FetchEvent::Report { keys, errno, description: String::new() })
-    } else {
+    } else if runtime.dnd.incoming().is_live() {
         DndEvent::Incoming(IncomingEvent::Report { errno, description: String::new() })
+    } else if runtime.dnd.is_session_live() || runtime.dnd.is_live() {
+        let reason = if errno.is_empty() { "the terminal refused it".to_owned() } else { errno };
+        runtime.push_error(app, &format!("Couldn't drop: {}", super::notify_ops::ended(&reason)));
+        feed(runtime, app, DndEvent::Cancel);
+        return;
+    } else {
+        return;
     };
     feed(runtime, app, event);
 }
@@ -299,8 +326,14 @@ fn departing(meta: &protocol::Meta) -> bool {
 }
 
 /// One base64 chunk, or the reason it did not decode.
+///
+/// One frame carries at most [`protocol::ENCODED_CHUNK_MAX`] base64
+/// characters, so a hostile frame cannot allocate an unbounded decode buffer.
 fn decode_chunk(payload: &[u8]) -> Result<Vec<u8>, String> {
     use base64::Engine;
+    if payload.len() > protocol::ENCODED_CHUNK_MAX {
+        return Err(format!("a chunk is over {} encoded bytes", protocol::ENCODED_CHUNK_MAX));
+    }
     let text = std::str::from_utf8(payload).map_err(|error| error.to_string())?;
     base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(text.trim_end_matches('='))
@@ -358,7 +391,7 @@ pub(super) fn serve(runtime: &mut ShellRuntime, app: &App, index: u32) {
     let item = runtime
         .dnd
         .session_payload()
-        .and_then(|payload| usize::try_from(index).ok().and_then(|index| payload.items().get(index)));
+        .and_then(|payload| usize::try_from(index).ok().and_then(|index| payload.served_item(index)));
     let Some(item) = item else {
         runtime.dnd.log(&format!("serve {index} out of range"));
         write_frame(runtime, app, &protocol::serve_error("EINVAL"), "serve EINVAL");
@@ -419,13 +452,15 @@ pub(super) fn self_drop(
                 }
             }
         }
-        Some(Target::Tab { index, path }) => {
+        Some(Target::Tab { pane, index, path }) => {
             if wire {
                 write_frame(runtime, app, &protocol::finish_self_drop(), "finish self drop");
             }
             runtime.dnd.log(&format!("self drop on tab {index} opens {}", path.display()));
-            runtime.select_tab(app, index);
-            runtime.navigate_fresh(app, Location::Directory(path), None);
+            runtime.in_pane(app, pane, true, |this| {
+                this.select_tab(app, index);
+                this.navigate_fresh(app, Location::Directory(path), None);
+            });
         }
         Some(target) => {
             let Some(destination) = super::gesture::resolve_drop_target(runtime, &target) else {
@@ -516,7 +551,13 @@ fn land(runtime: &mut ShellRuntime, app: &App, paths: Vec<PathBuf>, landing: Opt
     if paths.is_empty() {
         return;
     }
-    if runtime.operation_place() == super::notify_ops::OperationPlace::Trash {
+    let snapshot_trash = landing.as_deref().is_some_and(|path| runtime.is_trash_path(path));
+    let trashes = if landing.is_some() {
+        snapshot_trash
+    } else {
+        runtime.operation_place() == super::notify_ops::OperationPlace::Trash
+    };
+    if trashes {
         let staging = runtime.remote.take_staging();
         runtime.dnd.log(&format!("incoming trashes {}", paths.len()));
         runtime.trash_paths(app, paths, staging);
@@ -658,6 +699,7 @@ mod tests {
     use crate::shell::runtime::RuntimeEvent;
     use opentui::prelude::Widget;
     use opentui::testing::TestApp;
+    use std::path::Path;
     use std::time::Duration;
 
     #[test]
@@ -667,14 +709,19 @@ mod tests {
         assert_eq!(decode_chunk(b""), Ok(Vec::new()), "the empty terminator is valid");
         assert!(decode_chunk(b"!!").is_err(), "an invalid alphabet is an error, not empty data");
         assert!(decode_chunk(&[0xff]).is_err(), "non UTF-8 is an error");
+        assert!(decode_chunk(&vec![b'A'; super::protocol::ENCODED_CHUNK_MAX]).is_ok(), "the frame limit fits");
+        assert!(
+            decode_chunk(&vec![b'A'; super::protocol::ENCODED_CHUNK_MAX.saturating_add(1)]).is_err(),
+            "one byte over the per-frame decode cap is rejected"
+        );
     }
 
     #[test]
     fn a_move_epilogue_never_trashes_an_archive_member_address() {
         let real = std::path::PathBuf::from("/tmp/inner.txt");
         let member = std::path::PathBuf::from(crate::fs::archive::scheme::format(
-            std::path::Path::new("/tmp/a.zip"),
-            std::path::Path::new("inner.txt"),
+            Path::new("/tmp/a.zip"),
+            Path::new("inner.txt"),
         ));
         assert_eq!(super::real_paths(vec![real.clone(), member]), vec![real], "only the real path is trashable");
     }
@@ -866,6 +913,301 @@ mod tests {
             runtime.borrow().active_pane().tabs.browser().location().as_path(),
             Some(second.as_path()),
             "and lands in that pane's folder, not the previously active one"
+        );
+    }
+    /// Drain OSC 72 frames until at least `count` arrived, or panic after five seconds.
+    fn frames_until(app: &TestApp, count: usize) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        let arrived = app.wait_until(Duration::from_secs(5), || {
+            frames.extend(written(app));
+            frames.len() >= count
+        });
+        assert!(arrived, "the expected frames arrived: got {frames:?}");
+        frames
+    }
+
+    #[test]
+    fn a_remote_empty_file_keeps_its_kind() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/empty");
+        reply(&app, "t=r:x=1:y=1:X=0:m=1;");
+        reply(&app, "t=r:x=1:y=1:X=0:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                tree.root.join("empty").is_file()
+            }),
+            "an empty remote file lands"
+        );
+        assert_eq!(std::fs::read(tree.root.join("empty")).expect("the empty file reads"), b"");
+        let _ = runtime;
+    }
+
+    #[test]
+    fn a_remote_empty_file_with_a_typed_terminator_keeps_its_kind() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let _runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/empty");
+        reply(&app, "t=r:x=1:y=1:X=0:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                tree.root.join("empty").is_file()
+            }),
+            "a typed terminator still names an empty file"
+        );
+    }
+
+    #[test]
+    fn a_remote_empty_directory_keeps_its_kind() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let _runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/emptydir");
+        reply(&app, "t=r:x=1:y=1:X=2:m=1;");
+        reply(&app, "t=r:x=1:y=1:X=2:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                tree.root.join("emptydir").is_dir()
+            }),
+            "an empty remote directory lands"
+        );
+        assert_eq!(
+            std::fs::read_dir(tree.root.join("emptydir")).expect("the folder reads").count(),
+            0,
+            "the folder stays empty"
+        );
+    }
+
+    #[test]
+    fn a_terminal_error_frame_cancels_an_incoming_drop_with_a_cancel_frame() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        let _ = written(&app);
+        reply(&app, "t=m;text/uri-list");
+        reply(&app, "t=M;text/uri-list");
+        reply(&app, "t=E;ENOENT");
+        assert!(
+            written(&app).iter().any(|frame| frame.as_slice() == b"\x1b]72;t=r:o=0\x1b\\".as_slice()),
+            "an error report cancels a live incoming drop"
+        );
+        assert!(!runtime.borrow().dnd.incoming().is_live());
+        app.advance(Duration::from_millis(50));
+        assert!(app.render().text().contains("Couldn't drop"));
+    }
+
+    #[test]
+    fn a_terminal_error_frame_aborts_a_remote_fetch_and_clears_its_staging() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/x");
+        let staging = runtime.borrow().remote.staging().map(Path::to_path_buf).expect("staging exists");
+        reply(&app, "t=E;EPERM");
+        assert!(
+            written(&app).iter().any(|frame| frame.as_slice() == b"\x1b]72;t=r:o=0\x1b\\".as_slice()),
+            "a fetch error cancels the drop"
+        );
+        assert!(!runtime.borrow().dnd.incoming().is_live());
+        assert!(app.wait_until(Duration::from_secs(5), || !staging.exists()), "the fetch error removes staging");
+    }
+
+    #[test]
+    fn a_stale_remote_timer_token_cannot_abort_the_next_fetch() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/x");
+        let _ = written(&app);
+        reply(&app, "t=m:x=-1:y=-1");
+        assert!(!runtime.borrow().dnd.incoming().is_live());
+
+        begin_remote_file(&app, b"file:///far/x");
+        let staging = runtime.borrow().remote.staging().map(Path::to_path_buf).expect("second staging exists");
+        let app_proxy = app.proxy();
+        app_proxy.send(RuntimeEvent::RemoteTimer { token: 1 }).expect("the stale timer sends");
+        app.advance(Duration::ZERO);
+        assert!(runtime.borrow().dnd.incoming().is_fetching(), "the new fetch is still waiting");
+        assert!(staging.is_dir());
+        reply(&app, "t=r:x=1:y=1:X=0:m=1;");
+        reply(&app, "t=r:x=1:y=1:X=0:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                tree.root.join("x").is_file()
+            }),
+            "the second fetch completes"
+        );
+    }
+
+    #[test]
+    fn a_remote_drop_lands_in_the_snapshot_when_the_user_enters_the_trash() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let trash = tree.places().data_home().join("Trash").join("files");
+        std::fs::create_dir_all(&trash).expect("the trash folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/snapshot");
+        let _ = written(&app);
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(trash), None);
+        reply(&app, "t=r:x=1:y=1:X=0:m=1;");
+        reply(&app, "t=r:x=1:y=1:X=0:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                tree.root.join("snapshot").is_file()
+            }),
+            "the drop lands in the folder accepted at, not the Trash opened later"
+        );
+    }
+
+    #[test]
+    fn a_remote_drop_accepted_in_the_trash_trashes_after_navigation() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let places = tree.places();
+        let data_home = places.data_home();
+        let trash = data_home.join("Trash").join("files");
+        let info = data_home.join("Trash").join("info");
+        std::fs::create_dir_all(&trash).expect("the trash folder creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(trash.clone()), None);
+        let _ = app.render();
+        begin_remote_file(&app, b"file:///far/trashed");
+        let _ = written(&app);
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(tree.root.clone()), None);
+        reply(&app, "t=r:x=1:y=1:X=0:m=1;");
+        reply(&app, "t=r:x=1:y=1:X=0:m=0;");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(5));
+                trash.join("trashed").is_file()
+            }),
+            "the drop accepted in the Trash lands there"
+        );
+        assert!(
+            app.wait_until(Duration::from_secs(5), || info.join("trashed.trashinfo").is_file()),
+            "the Trash decision creates its metadata"
+        );
+    }
+
+    #[test]
+    fn consecutive_serve_requests_answer_in_fifo_order() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let one = tree.root.join("one");
+        let two = tree.root.join("two");
+        std::fs::write(&one, b"A").expect("one writes");
+        std::fs::write(&two, b"B").expect("two writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        let payload = crate::dnd::Payload::new(vec![
+            crate::dnd::PendingItem::real(one, false),
+            crate::dnd::PendingItem::real(two, false),
+        ]);
+        {
+            let mut rt = runtime.borrow_mut();
+            let effects = rt.dnd.transition(
+                crate::dnd::DndEvent::PressEntry {
+                    payload,
+                    collapse: None,
+                    pending: None,
+                    mods: crate::dnd::PressMods::default(),
+                    at: (1, 1),
+                },
+                1,
+            );
+            rt.apply_dnd_effects(&app, effects);
+            let effects = rt.dnd.transition(crate::dnd::DndEvent::Offer, 1);
+            rt.apply_dnd_effects(&app, effects);
+        }
+        let _ = written(&app);
+        reply(&app, "t=k:x=1");
+        reply(&app, "t=k:x=2");
+        let frames = frames_until(&app, 4);
+        let first = frames.iter().position(|frame| frame.starts_with(b"\x1b]72;t=k:x=1:m=1;")).expect("first data");
+        let first_end =
+            frames.iter().position(|frame| frame.as_slice() == b"\x1b]72;t=k:x=1:m=0\x1b\\").expect("first end");
+        let second = frames.iter().position(|frame| frame.starts_with(b"\x1b]72;t=k:x=2:m=1;")).expect("second data");
+        let second_end =
+            frames.iter().position(|frame| frame.as_slice() == b"\x1b]72;t=k:x=2:m=0\x1b\\").expect("second end");
+        assert!(first < first_end && first_end < second && second < second_end, "FIFO order: {frames:?}");
+    }
+
+    #[test]
+    fn a_drop_on_the_inactive_panes_tab_chip_targets_that_tab() {
+        let app = TestApp::new(120, 32);
+        let tree = TempTree::new();
+        let first = tree.root.join("a");
+        let dest = tree.root.join("dest");
+        std::fs::create_dir(&first).expect("the first folder");
+        std::fs::create_dir(&dest).expect("the dest folder");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.navigate_fresh(&app, Location::Directory(tree.root.clone()), None);
+            this.open_tab_at(&app, Location::Directory(first), None);
+        });
+        let mut cell = None;
+        for _ in 0..100 {
+            let _ = app.render();
+            for row in 0..12 {
+                for column in 0..120 {
+                    if runtime.borrow().pane(PaneSide::Second).tab_strip.chip_at(column, row) == Some(1) {
+                        cell = Some((column, row));
+                        break;
+                    }
+                }
+                if cell.is_some() {
+                    break;
+                }
+            }
+            if cell.is_some() {
+                break;
+            }
+            app.advance(Duration::from_millis(20));
+        }
+        let cell = cell.expect("the second pane's second chip mounts");
+        let payload = crate::dnd::Payload::new(vec![crate::dnd::PendingItem::real(dest.clone(), true)]);
+        {
+            let mut rt = runtime.borrow_mut();
+            let effects = rt.dnd.transition(
+                crate::dnd::DndEvent::PressEntry {
+                    payload: payload.clone(),
+                    collapse: None,
+                    pending: None,
+                    mods: crate::dnd::PressMods::default(),
+                    at: (1, 1),
+                },
+                1,
+            );
+            rt.apply_dnd_effects(&app, effects);
+        }
+        let target = runtime.borrow().drop_target(cell.0, cell.1);
+        assert!(
+            matches!(&target, Some(crate::dnd::Target::Tab { pane: PaneSide::Second, index: 1, path }) if *path == dest),
+            "the inactive pane's chip names its pane and index: {target:?}"
+        );
+        {
+            let mut rt = runtime.borrow_mut();
+            super::self_drop(&mut rt, &app, crate::dnd::DropSource::Local, target, &payload, false);
+        }
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "the active pane stays put");
+        assert_eq!(
+            runtime.borrow().pane(PaneSide::Second).tabs.browser().location().as_path(),
+            Some(dest.as_path()),
+            "the drop opens the dragged folder in the inactive pane's tab"
         );
     }
 }

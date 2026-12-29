@@ -1077,6 +1077,14 @@ fn a_live_wrap_adjustment_relayouts_and_saves() -> TestResult {
 
     let text = app.render().text();
     assert!(!text.contains("…"), "the live wrap change reached the grid:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| saved.contains("wrap = \"word\""))
+        }),
+        "the wrap save settles: {}",
+        fs::read_to_string(&config)?
+    );
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("wrap = \"word\""), "the wrap change was saved:\n{saved}");
     Ok(())
@@ -1350,7 +1358,7 @@ fn the_keys_category_lists_the_preset_and_every_binding() -> TestResult {
 }
 
 #[test]
-fn capturing_a_free_key_rebinds_without_saving() -> TestResult {
+fn capturing_a_free_key_rebinds_and_saves() -> TestResult {
     let tree = three_entries("capture")?;
     let (_cfg, config) = config_file("capture-cfg", "")?;
     let loaded = tfm::config::load_startup(Some(&config))?;
@@ -1369,7 +1377,15 @@ fn capturing_a_free_key_rebinds_without_saving() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("ctrl+shift+c"), "the row shows the new binding:\n{text}");
-    assert_eq!(fs::read_to_string(&config)?, "", "a binding change stays in this session");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config)
+                .is_ok_and(|saved| saved.contains("\"file.copy\"") && saved.contains("ctrl+shift+c"))
+        }),
+        "the captured binding is persisted: {}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 
@@ -1395,7 +1411,15 @@ fn a_capture_conflict_offers_swap_and_keep_both() -> TestResult {
 
     let text = app.render().text();
     assert!(text.contains("unbound"), "Copy lost the swapped key:\n{text}");
-    assert_eq!(fs::read_to_string(&config)?, "", "the swapped binding stays in this session");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config)
+                .is_ok_and(|saved| saved.contains("\"file.copy\"") && saved.contains("[]") && saved.contains("ctrl+c"))
+        }),
+        "the swapped binding is persisted: {}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 
@@ -1629,7 +1653,14 @@ fn keep_both_binds_the_new_action_and_leaves_the_occupant() -> TestResult {
     assert!(frame.row(u32::from(copy_row)).contains("ctrl+c"), "Copy kept its key:\n{}", frame.text());
     let (_, paste_row) = find(&frame, "Paste")?;
     assert!(frame.row(u32::from(paste_row)).contains("ctrl+c"), "Paste gained the key:\n{}", frame.text());
-    assert_eq!(fs::read_to_string(&config)?, "", "the new binding stays in this session");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| saved.contains("\"file.paste\"") && saved.contains("ctrl+c"))
+        }),
+        "the new binding is persisted: {}",
+        fs::read_to_string(&config)?
+    );
     Ok(())
 }
 
@@ -1778,6 +1809,14 @@ fn the_tile_gap_row_adjusts_from_settings() -> TestResult {
     let frame = app.render();
     let (_, row) = find(&frame, "Tile gap")?;
     assert!(frame.row(u32::from(row)).contains("1 cells"), "the gap advanced to 1:\n{}", frame.text());
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| saved.contains("tile-gap = 1"))
+        }),
+        "the gap save settles: {}",
+        fs::read_to_string(&config)?
+    );
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("tile-gap = 1"), "the gap was saved:\n{saved}");
     Ok(())
@@ -1848,7 +1887,10 @@ fn a_live_wheel_step_adjustment_scrolls_two_cells() -> TestResult {
     app.press("escape");
     app.press("escape");
     assert!(
-        fs::read_to_string(&config)?.contains("wheel-step = 2"),
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| saved.contains("wheel-step = 2"))
+        }),
         "the step saved: {}",
         fs::read_to_string(&config)?
     );
@@ -2119,9 +2161,8 @@ fn sliding_a_hovered_tile_out_clears_the_hover() -> TestResult {
     app.press("end");
     let frame = app.render();
     assert!(!frame.text().contains("f020.txt"), "the hovered entry left the window:\n{}", frame.text());
-    let now = frame.row(u32::from(y)).trim().to_owned();
-    assert!(!now.is_empty(), "the pointer's row is still painted");
-    assert_eq!(background(&frame, &now)?, resting, "the row now under the pointer is resting");
+    let pointer = frame.cell(u32::from(x), u32::from(y)).ok_or_else(|| io::Error::other("pointer cell"))?;
+    assert_eq!(pointer.bg, resting, "the tile now under the pointer is resting");
     Ok(())
 }
 
@@ -2187,6 +2228,16 @@ fn live_layout_changes_keep_focus_and_selection() -> TestResult {
     let resting = background(&frame, "beta.rs")?;
     assert_ne!(background(&frame, "folder")?, resting, "the focus surface stayed on the focused entry");
     assert!(text.contains("1 selected"), "the selection held:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| {
+                saved.contains("wrap = \"word\"") && saved.contains("tile-width = 21") && saved.contains("tile-gap = 1")
+            })
+        }),
+        "the layout saves settle: {}",
+        fs::read_to_string(&config)?
+    );
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("wrap = \"word\""), "the wrap change saved:\n{saved}");
     assert!(saved.contains("tile-width = 21"), "the width change saved:\n{saved}");
@@ -2333,6 +2384,14 @@ fn the_optimization_row_flips_live_and_persists() -> TestResult {
     let row = find(&frame, "Windowed rendering")?.1;
     assert!(frame.row(u32::from(row)).contains("Off"), "the row flipped:\n{}", frame.text());
     assert_eq!(mount_counts().grid_mounted, 60, "the toggle remounted every entry in the same path");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            app.advance(Duration::from_millis(20));
+            fs::read_to_string(&config).is_ok_and(|saved| saved.contains("windowed-rendering = false"))
+        }),
+        "the toggle save settles: {}",
+        fs::read_to_string(&config)?
+    );
     let saved = fs::read_to_string(&config)?;
     assert!(saved.contains("windowed-rendering = false"), "the toggle saved:\n{saved}");
     Ok(())

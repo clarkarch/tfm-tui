@@ -123,6 +123,29 @@ fn a_wedged_child_is_killed_at_the_deadline() {
 }
 
 #[test]
+fn a_wedged_child_after_writing_keeps_its_head() {
+    let mut child = spawn_head("printf head; exec sleep 30");
+    let read = read_child_head_deadline(&mut child, 4096, Duration::from_millis(120))
+        .expect("a timed-out child keeps the bytes it already wrote");
+    assert_eq!(read.bytes, b"head");
+    assert!(read.truncated, "the timeout left the head incomplete");
+    assert!(child.try_wait().expect("the child state reads").is_some(), "the child was reaped");
+}
+
+#[test]
+fn a_zero_size_proc_file_is_read_instead_of_empty() {
+    let path = Path::new("/proc/self/status");
+    if !path.exists() {
+        return;
+    }
+    let (_, content) = read_file(path, TEXT_HEAD, &NoPrivilege, None, &AtomicBool::new(false));
+    let PreviewContent::Text { head } = content else {
+        panic!("a proc status file previews as text");
+    };
+    assert!(head.text.contains("Name:"), "the zero-size stat did not hide the content: {:?}", head.text);
+}
+
+#[test]
 fn markdown_is_decided_by_extension_only() {
     assert!(is_markdown(Path::new("notes.md")));
     assert!(is_markdown(Path::new("NOTES.MARKDOWN")));

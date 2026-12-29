@@ -136,18 +136,19 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Can't create: open a folder first.");
             return;
         };
+        let pane_generation = self.active_pane().pane_generation;
+        let tab_id = self.active_pane().tabs.active().id();
+        if self.pending_create.iter().any(|create| create.pane_generation == pane_generation) {
+            self.push_info(cx.app(), "Finish creating the current item first.");
+            return;
+        }
         let base = match kind {
             CreateKind::File => "Untitled.txt",
             CreateKind::Folder => "Untitled folder",
         };
-        // A quick second press while the placeholder or its job is pending
-        // reuses the editor already running, so a stray placeholder can never
-        // be orphaned.
-        if self.pending_create.is_some() {
-            return;
-        }
         if self.state.inline_edit().is_some() {
             if self.state.inline_edit().and_then(InlineEdit::placeholder).is_some() {
+                self.push_info(cx.app(), "Finish creating the current item first.");
                 return;
             }
             self.cancel_inline(cx.app());
@@ -166,7 +167,14 @@ impl ShellRuntime {
             },
         );
         let handle = self.ops.submit(Job::Create(job), Priority::Visible(0));
-        self.pending_create = Some((handle.id(), candidate, kind));
+        self.pending_create.push(crate::shell::runtime::notify_ops::PendingCreate {
+            id: handle.id(),
+            pane_generation,
+            tab_id,
+            location: parent,
+            placeholder: candidate,
+            kind,
+        });
     }
 
     /// Opens the rename editor.
@@ -375,7 +383,6 @@ impl ShellRuntime {
             self.push_info(cx.app(), "Nothing to replay: no step can be undone.");
             return;
         }
-        let count = jobs.len();
         let batch_id = self.next_batch;
         self.start_job_batch(
             cx.app(),
@@ -396,9 +403,6 @@ impl ShellRuntime {
             batch.history_generation = generation;
             batch.redo_epoch = redo_epoch;
         }
-        let steps = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
-        let gerund = if label == "Undo" { "Undoing" } else { "Redoing" };
-        self.push_success(cx.app(), &format!("{gerund} {steps}."));
     }
 }
 

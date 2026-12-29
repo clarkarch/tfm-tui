@@ -75,6 +75,12 @@ pub fn placeholders(command: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether a command has a `{` that no `}` closes.
+#[must_use]
+pub(super) fn has_unclosed(command: &str) -> bool {
+    segments(command).into_iter().any(|segment| matches!(segment, Segment::Unclosed(_)))
+}
+
 /// One rendered command line for a target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpandedCommand {
@@ -158,16 +164,18 @@ impl std::fmt::Display for ExpandError {
 
 /// Expands one shell-mode command line for `target`.
 ///
-/// Every path value is POSIX single-quoted.
+/// Every path value is POSIX single-quoted. The line stays an [`OsString`], so
+/// a non-UTF-8 path reaches `sh -c` byte for byte instead of through a lossy
+/// replacement character.
 ///
 /// # Errors
 ///
 /// [`ExpandError::UnknownPlaceholder`] or [`ExpandError::UnclosedPlaceholder`].
 pub fn expand_shell(command: &CustomCommand, target: &ExpandTarget) -> Result<ExpandedCommand, ExpandError> {
-    let line = substitute(&command.run, target, |value| crate::ops::shell_quote(OsString::from(value).as_os_str()))?;
+    let line = OsString::from(substitute_shell(&command.run, target)?);
     Ok(ExpandedCommand {
-        argv: vec![OsString::from("sh"), OsString::from("-c"), OsString::from(line.clone())],
-        line: Some(OsString::from(line)),
+        argv: vec![OsString::from("sh"), OsString::from("-c"), line.clone()],
+        line: Some(line),
         directory: target.directory(command.folder),
     })
 }
@@ -190,38 +198,47 @@ pub fn expand_argv(command: &CustomCommand, target: &ExpandTarget) -> Result<Exp
     Ok(ExpandedCommand { argv, line: None, directory: target.directory(command.folder) })
 }
 
+/// One named placeholder as an [`OsStr`], without a lossy conversion.
+fn placeholder_os<'a>(name: &str, target: &'a ExpandTarget) -> Result<&'a OsStr, ExpandError> {
+    match name {
+        "path" => Ok(target.path.as_os_str()),
+        "name" => Ok(target.path.file_name().unwrap_or(OsStr::new(""))),
+        "stem" => Ok(target.path.file_stem().unwrap_or(OsStr::new(""))),
+        "ext" => Ok(target.path.extension().unwrap_or(OsStr::new(""))),
+        "parent" => Ok(target.path.parent().map_or(OsStr::new(""), |parent| parent.as_os_str())),
+        "cwd" => Ok(target.cwd.as_os_str()),
+        other => Err(ExpandError::UnknownPlaceholder(other.to_owned())),
+    }
+}
+
 /// The argv-mode substitution: path values stay [`OsStr`], so a non-UTF-8 name
-/// survives. Only the shell line needs a UTF-8 string.
+/// survives.
 fn substitute_os(text: &str, target: &ExpandTarget) -> Result<OsString, ExpandError> {
     let mut out = OsString::new();
     for segment in segments(text) {
         match segment {
             Segment::Literal(literal) => out.push(literal),
             Segment::Unclosed(_) => return Err(ExpandError::UnclosedPlaceholder),
-            Segment::Placeholder(name) => match name {
-                "paths" => {
-                    for (index, path) in target.paths.iter().enumerate() {
-                        if index > 0 {
-                            out.push(" ");
-                        }
-                        out.push(path.as_os_str());
+            Segment::Placeholder("paths") => {
+                for (index, path) in target.paths.iter().enumerate() {
+                    if index > 0 {
+                        out.push(" ");
                     }
+                    out.push(path.as_os_str());
                 }
-                "path" => out.push(target.path.as_os_str()),
-                "name" => out.push(target.path.file_name().unwrap_or(OsStr::new(""))),
-                "stem" => out.push(target.path.file_stem().unwrap_or(OsStr::new(""))),
-                "ext" => out.push(target.path.extension().unwrap_or(OsStr::new(""))),
-                "parent" => out.push(target.path.parent().map_or(OsStr::new(""), |parent| parent.as_os_str())),
-                "cwd" => out.push(target.cwd.as_os_str()),
-                other => return Err(ExpandError::UnknownPlaceholder(other.to_owned())),
-            },
+            }
+            Segment::Placeholder(name) => out.push(placeholder_os(name, target)?),
         }
     }
     Ok(out)
 }
 
-fn substitute(text: &str, target: &ExpandTarget, quote: impl Fn(&str) -> String) -> Result<String, ExpandError> {
-    let mut out = String::with_capacity(text.len());
+/// The shell-mode substitution, quoting each placeholder as it lands.
+///
+/// The shared quote keeps control bytes and non-UTF-8 bytes exact, so the
+/// shell line never goes through `to_string_lossy`.
+fn substitute_shell(text: &str, target: &ExpandTarget) -> Result<String, ExpandError> {
+    let mut out = String::new();
     for segment in segments(text) {
         match segment {
             Segment::Literal(literal) => out.push_str(literal),
@@ -229,21 +246,15 @@ fn substitute(text: &str, target: &ExpandTarget, quote: impl Fn(&str) -> String)
             Segment::Placeholder("paths") => {
                 // Every path is quoted on its own, so a shell command sees one
                 // word per target instead of one space-joined word.
-                let joined =
-                    target.paths.iter().map(|path| quote(&path.to_string_lossy())).collect::<Vec<_>>().join(" ");
-                out.push_str(&joined);
+                for (index, path) in target.paths.iter().enumerate() {
+                    if index > 0 {
+                        out.push(' ');
+                    }
+                    out.push_str(&crate::ops::shell_quote(path.as_os_str()));
+                }
             }
             Segment::Placeholder(name) => {
-                let raw = match name {
-                    "path" => target.path.to_string_lossy().into_owned(),
-                    "name" => target.name(),
-                    "stem" => target.stem(),
-                    "ext" => target.ext(),
-                    "parent" => target.parent(),
-                    "cwd" => target.cwd.to_string_lossy().into_owned(),
-                    other => return Err(ExpandError::UnknownPlaceholder(other.to_owned())),
-                };
-                out.push_str(&quote(&raw));
+                out.push_str(&crate::ops::shell_quote(placeholder_os(name, target)?));
             }
         }
     }

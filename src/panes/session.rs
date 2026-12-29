@@ -27,21 +27,15 @@
 //! 5. An unknown version is ignored whole, never half-read.
 
 use crate::fs::location::Location;
+use crate::fs::name;
 use crate::fs::path_display;
 use crate::json::Json;
 use crate::panes::tabs::TabSet;
 use crate::places::PlacesEnvironment;
 use crate::sys::dir;
 use crate::sys::file;
+use rustix::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// One serial per temporary session file.
-///
-/// The debounced worker and the synchronous quit write can overlap; a shared
-/// temporary name would make the second create fail, and its cleanup would
-/// unlink the first writer's file.
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// The generation this build writes.
 pub(crate) const SESSION_VERSION: usize = 3;
@@ -510,10 +504,24 @@ pub(crate) fn write_to(path: &Path, bytes: &[u8]) -> Result<(), SessionWriteErro
     let anchor_fd = dir::open_dir(anchor)?;
     dir::create_dir_all_at(&anchor_fd, parent)?;
     let directory = dir::open_dir(parent)?;
-    let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temporary = PathBuf::from(format!("session.json.{}.{serial}.tmp", std::process::id()));
-    let name = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("session.json"));
-    file::write_atomic(&directory, &temporary, Path::new(name), bytes).map_err(SessionWriteError::Io)
+    write_unique_temp(&directory, path, bytes).map_err(SessionWriteError::Io)
+}
+
+/// Write the document through a fresh sibling temporary name.
+///
+/// The shared temp-name helper mixes the process id, a process-local token,
+/// and the clock, so concurrent or leftover writers never claim the same name.
+/// A rare `EXIST` collision retries with a fresh name.
+fn write_unique_temp(directory: &OwnedFd, path: &Path, bytes: &[u8]) -> Result<(), rustix::io::Errno> {
+    let target = path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("session.json"));
+    for _ in 0..8 {
+        let temporary = name::temp_name(target, crate::sys::proc::pid());
+        match file::write_atomic(directory, Path::new(&temporary), Path::new(target), bytes) {
+            Err(rustix::io::Errno::EXIST) => {}
+            result => return result,
+        }
+    }
+    Err(rustix::io::Errno::EXIST)
 }
 
 #[cfg(test)]
@@ -824,5 +832,63 @@ mod tests {
             super::write_to(Path::new("/nonexistent/session.json"), &bytes),
             Err(SessionWriteError::TooLarge { bytes: SESSION_MAX + 1 })
         );
+    }
+
+    #[test]
+    fn a_leftover_temp_name_does_not_block_or_survive_the_write() {
+        let root = std::env::temp_dir().join(format!("tfm-session-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the directory creates");
+        let path = root.join("session.json");
+        let bytes = encode(&session()).into_bytes();
+        let stale_name = format!("session.json.{}.0.tmp", std::process::id());
+        let stale = root.join(&stale_name);
+        std::fs::write(&stale, b"old").expect("the stale temp writes");
+
+        super::write_to(&path, &bytes).expect("the write succeeds beside a stale temp");
+
+        assert_eq!(std::fs::read(&path).expect("the session reads"), bytes);
+        assert!(stale.is_file(), "another writer's temp is left alone");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("the dir reads")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name != std::ffi::OsStr::new("session.json") && name != std::ffi::OsStr::new(&stale_name))
+            .collect();
+        assert!(leftovers.is_empty(), "no temporary survived: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_writers_use_distinct_temp_names() {
+        let root = std::env::temp_dir().join(format!("tfm-session-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the directory creates");
+        let path = root.join("session.json");
+        let bytes = encode(&session()).into_bytes();
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                let bytes = bytes.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        super::write_to(&path, &bytes).expect("a concurrent write lands");
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("the writer finishes");
+        }
+
+        assert_eq!(std::fs::read(&path).expect("the session reads"), bytes);
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("the dir reads")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name != std::ffi::OsStr::new("session.json"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temporary survived: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

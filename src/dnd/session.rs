@@ -44,13 +44,11 @@ impl Dnd {
     }
     /// Record the announced operation, starting the drag if it was only offered.
     ///
-    /// The first specific op wins: a later frame never turns a move back into
-    /// `Unannounced` or another op, or the epilogue would skip or misdo the
-    /// source cleanup.
+    /// A later specific announcement replaces the operation the terminal chose
+    /// earlier; an op-less frame keeps the one already announced.
     pub(super) fn operated(&mut self, op: Op) -> Vec<DndEffect> {
         self.dragging();
         if let Live::Dragging { op: slot, .. } = &mut self.live
-            && *slot == Op::Unannounced
             && op != Op::Unannounced
         {
             *slot = op;

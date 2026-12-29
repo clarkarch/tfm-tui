@@ -6,7 +6,7 @@
 //! could be.
 
 use super::{EmptyTrashJob, Fault, OpControls, OpEvent, ProgressUnit, delete};
-use crate::sys::{dir, file, stat};
+use crate::sys::{dir, stat};
 use rustix::fd::OwnedFd;
 use rustix::fs::FileType;
 use rustix::io::Errno;
@@ -36,11 +36,11 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &EmptyTra
             }
         };
         let info = match dir::open_dir(&root.info) {
-            Ok(info) => info,
+            Ok(info) => Some(info),
             Err(error) => {
                 first_failure
                     .get_or_insert_with(|| super::OpFailure::Message(format!("{}: {error}", root.info.display())));
-                continue;
+                None
             }
         };
         match empty_files(&files, controls, sink, job.id, &mut removed, &mut first_failure) {
@@ -53,7 +53,19 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, job: &EmptyTra
                 first_failure.get_or_insert(partial.failure);
             }
         }
-        let _ = empty_info(&files, &info, controls, sink, job.id, &mut removed, &mut first_failure);
+        if let Some(info) = info {
+            match empty_info(&files, &info, controls, sink, job.id, &mut removed, &mut first_failure) {
+                Ok(()) => {}
+                Err(Fault::Cancelled) => return Err(Fault::Cancelled),
+                Err(Fault::Failed(failure)) => {
+                    first_failure.get_or_insert(failure);
+                }
+                Err(Fault::Partial(partial)) => {
+                    first_failure.get_or_insert(partial.failure);
+                }
+                Err(Fault::Skipped | Fault::TimedOut) => {}
+            }
+        }
     }
     match first_failure {
         Some(failure) if removed == 0 => Err(Fault::Failed(failure)),
@@ -134,15 +146,12 @@ fn empty_info(
             Err(Errno::NOENT) => {}
             _ => continue,
         }
-        match file::open_at(info, name) {
-            Ok(fd) => drop(fd),
-            Err(_) => continue,
-        }
         match dir::remove_file_at(info, name) {
             Ok(()) => {
                 *removed = 1_u64.saturating_add(*removed);
                 progress(sink, id, *removed);
             }
+            Err(Errno::NOENT) => {}
             Err(error) => {
                 first_failure.get_or_insert_with(|| super::OpFailure::Message(error.to_string()));
             }

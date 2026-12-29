@@ -435,6 +435,13 @@ impl ShellState {
         if matches!(&change, ConfigChange::PreviewEnabled(false) | ConfigChange::SidebarEnabled(false)) {
             effects.extend(self.repair_hidden_regions());
         }
+        self.revalidate_suspended_settings();
+        if let Some(page) = &mut self.context_page {
+            page.repair_focus(&self.context_menu);
+        }
+        if self.menu_view().is_some() {
+            self.revalidate_settings_focus();
+        }
         let ShellMode::Menu { settings, .. } = &self.mode else {
             effects.push(ShellEffect::ConfigChanged(change));
             return effects;
@@ -472,6 +479,8 @@ impl ShellState {
     }
 
     pub(super) fn theme_settings_changed(&mut self, settings: ThemeSettings) -> Vec<ShellEffect> {
+        self.replace_suspended_theme(&settings);
+        self.revalidate_suspended_settings();
         let context = self.settings_context();
         let ShellMode::Menu { view, settings: model, .. } = &mut self.mode else {
             return Vec::new();
@@ -562,6 +571,31 @@ mod tests {
         assert!(!state.sidebar().show_free_space());
         assert!(changes.contains(&ConfigChange::SizeUnits(crate::config::SizeUnits::Compact)));
         assert!(changes.contains(&ConfigChange::SidebarShowFreeSpace(false)));
+    }
+
+    #[test]
+    fn a_preset_cycle_keeps_explicit_overrides_and_reset_clears_them() {
+        use crate::keys::action::Action;
+        use crate::keys::presets::KeymapPreset;
+
+        let mut state = state();
+        let _ = state
+            .apply_config_change(ConfigChange::Binding { action: Action::Quit, shortcuts: vec!["ctrl+x".to_owned()] });
+        let _ = state.apply_config_change(ConfigChange::KeymapPreset(KeymapPreset::Yazi));
+        assert_eq!(state.key_config().preset(), KeymapPreset::Yazi);
+        assert_eq!(state.key_config().binding_table().get(Action::Quit), ["ctrl+x"], "the override survives");
+        let _ = state.apply_config_change(ConfigChange::KeymapPreset(KeymapPreset::Tfm));
+        assert_eq!(
+            state.key_config().binding_table().get(Action::Quit),
+            ["ctrl+x"],
+            "cycling presets never loses the override or materializes defaults"
+        );
+
+        let changes = state.reset_to_defaults();
+        assert_eq!(state.key_config(), &crate::keys::config::KeyConfig::default());
+        assert_eq!(state.key_config().overrides(), []);
+        assert_eq!(state.key_config().preset(), KeymapPreset::default());
+        assert!(changes.contains(&ConfigChange::KeymapPreset(KeymapPreset::default())));
     }
 
     #[test]

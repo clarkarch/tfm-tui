@@ -218,6 +218,7 @@ fn typing_filters_the_listing_and_the_status_counts_matches() -> TestResult {
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
     wait_contains(&app, "cat.txt");
+    wait_missing(&app, "dog.txt");
     let frame = app.render();
     let text = frame.text();
     assert!(text.contains("cat.txt"), "the match shows:\n{text}");
@@ -286,6 +287,7 @@ fn typing_search_still_works_after_clicking_a_file_with_the_sidebar_focused() ->
     app.type_text("cat");
     app.advance(Duration::from_millis(200));
     wait_contains(&app, "cat.txt");
+    wait_missing(&app, "dog.txt");
     let text = app.render().text();
     assert!(text.contains("cat.txt"), "typing starts the search again:\n{text}");
     assert!(!text.contains("dog.txt"), "the miss hides:\n{text}");
@@ -726,10 +728,10 @@ fn a_failed_save_keeps_the_live_type_to_search_setting() -> TestResult {
     tree.file("cat.txt")?;
     let app = TestApp::new(120, 24);
     tree.build(&app)?;
-    // A read-only directory makes the atomic save fail.
-    let mut permissions = std::fs::metadata(&tree.home)?.permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&tree.home, permissions)?;
+    // A directory at the config path makes the read-and-replace save fail even
+    // for root, unlike permission bits that root bypasses.
+    std::fs::remove_file(&tree.config)?;
+    std::fs::create_dir(&tree.config)?;
 
     app.press("escape");
     app.press("down");
@@ -740,8 +742,11 @@ fn a_failed_save_keeps_the_live_type_to_search_setting() -> TestResult {
     app.press("enter");
     app.press("escape");
 
-    let text = app.render().text();
-    assert!(text.contains("Settings not saved"), "the failed save is visible:\n{text}");
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Settings not saved")),
+        "the failed save is visible:\n{}",
+        app.render().text()
+    );
     app.type_text("c");
     app.advance(Duration::from_millis(200));
     assert!(!app.render().text().contains("Search"), "the live setting stays off:\n{}", app.render().text());

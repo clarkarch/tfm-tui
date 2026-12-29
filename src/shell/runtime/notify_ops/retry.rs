@@ -116,7 +116,7 @@ impl ShellRuntime {
         }
         let done = batch.settled >= batch.total;
         if done {
-            self.finish_batch(app, batch_id);
+            self.complete_batch(app, batch_id);
         }
     }
 }
@@ -187,6 +187,7 @@ mod tests {
             extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
+            skipped: std::collections::HashSet::new(),
             stashes: Vec::new(),
             retry: RetryState::AwaitingAuth { label: "Copy".to_owned() },
             templates: HashMap::new(),

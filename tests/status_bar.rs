@@ -424,8 +424,6 @@ fn clicking_inverts_or_clears_according_to_the_setting() -> TestResult {
 #[cfg(unix)]
 #[test]
 fn a_failed_save_keeps_the_live_bar_setting() -> TestResult {
-    use std::os::unix::fs::PermissionsExt;
-
     let tree = TempTree::new("failed-save")?;
     tree.file("one.txt", b"x")?;
     let directory = tree.root.join("config-dir");
@@ -434,6 +432,11 @@ fn a_failed_save_keeps_the_live_bar_setting() -> TestResult {
     fs::write(&config, "")?;
     let app = TestApp::new(120, 24);
     let _shell = build_config(&app, &tree, &config)?;
+    // Replace config.toml's parent directory with a regular file so the save
+    // fails with ENOTDIR for root and non-root alike.
+    fs::remove_file(&config)?;
+    fs::remove_dir(&directory)?;
+    fs::write(&directory, b"")?;
 
     app.press("escape");
     app.press("down");
@@ -442,14 +445,12 @@ fn a_failed_save_keeps_the_live_bar_setting() -> TestResult {
         app.press("down");
     }
     app.press("enter");
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o500))?;
     app.press("right");
     app.press("escape");
 
     let text = app.render().text();
     assert!(!text.contains("0 selected"), "the live bar hides:\n{text}");
     assert!(text.contains("Settings not saved"), "the save failure shows:\n{text}");
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 

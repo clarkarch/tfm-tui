@@ -271,7 +271,7 @@ impl ChoiceBody {
         icons: &mut IconRuntime,
         icon_settings: IconSettings,
     ) {
-        if !self.filter.is_focused() && self.filter.value() != model.filter {
+        if self.filter.value() != model.filter {
             self.filter.set_value(&model.filter);
         }
         let muted = crate::shell::theme_adapter::to_open_color(resolved.text_muted);
@@ -292,7 +292,12 @@ impl ChoiceBody {
             .skip(start)
             .take(rows_budget)
             .map(|row| format!("{}:{}", row.label, row.hint))
-            .chain([format!("start:{start}"), format!("hint:{hint_width}"), format!("retry:{}", model.retry)])
+            .chain([
+                format!("filter:{}", model.filter),
+                format!("start:{start}"),
+                format!("hint:{hint_width}"),
+                format!("retry:{}", model.retry),
+            ])
             .collect();
         if signature != self.signature {
             self.signature = signature;

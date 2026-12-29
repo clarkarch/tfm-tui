@@ -70,6 +70,10 @@ const ADD_PANEL_WIDTH: u16 = 30;
 /// The Settings header height: the tab strip, the surface strip, and its rule.
 const HEADER_HEIGHT: u16 = 3;
 
+mod rows;
+pub(crate) use rows::EXTRA_LABELS;
+use rows::{extra_value, label_of, reorder_enabled, row_signature, slot_row};
+
 /// The recolorable pieces of one Extras row.
 struct ExtraParts {
     label: Text,
@@ -368,8 +372,7 @@ impl ContextSettingsView {
         self.extra_parts.clear();
         // One scrollbar column stays clear; the row padding is inside the width.
         let row_width = self.content_width.saturating_sub(SCROLLBAR);
-        let entry_count = rows.iter().filter(|row| matches!(row, ContextRow::Entry { .. })).count();
-        let mut entry_position = 0_usize;
+        let entry_count = page.entry_count(document);
         let mut y = 0_u16;
         for row in rows {
             let root = View::new(app)
@@ -413,14 +416,14 @@ impl ContextSettingsView {
                     root.add(&text);
                 }
                 ContextRow::Entry { index, entry } => {
-                    let position = entry_position;
-                    entry_position = entry_position.saturating_add(1);
                     let index = *index;
                     let label = Text::new(app, label_of(*entry, document)).height(1).grow(1.0).selectable(false);
                     label.fg(open(resolved.text_base));
                     root.add(&label);
-                    for (glyph, enabled, up) in [("↑", position > 0, true), ("↓", position + 1 < entry_count, false)]
-                    {
+                    for (glyph, enabled, up) in [
+                        ("↑", reorder_enabled(index, entry_count, true), true),
+                        ("↓", reorder_enabled(index, entry_count, false), false),
+                    ] {
                         let button = Text::new(app, glyph).width(1).selectable(false);
                         button.fg(open(if enabled { resolved.text_base } else { resolved.text_muted }));
                         if enabled {
@@ -779,63 +782,6 @@ impl ContextSettingsView {
     }
 }
 
-/// The Extras labels.
-pub(crate) const EXTRA_LABELS: [&str; 9] = [
-    "Enable right-click menus",
-    "Show icons",
-    "Show shortcut hints",
-    "Count items in labels",
-    "Show item header",
-    "Show Customize row",
-    "Filter as you type",
-    "Animate menu changes",
-    "Animation length",
-];
-
-fn extra_value(index: u8, document: &ContextMenuSettings) -> String {
-    let on = match index {
-        0 => document.enabled(),
-        1 => document.show_icons(),
-        2 => document.show_shortcuts(),
-        3 => document.label_counts(),
-        4 => document.show_header(),
-        5 => document.show_customize_row(),
-        6 => document.type_ahead(),
-        7 => document.animate_reorder(),
-        _ => return format!("{} ms", document.reorder_ms()),
-    };
-    if on { "On".to_owned() } else { "Off".to_owned() }
-}
-
-/// The rendered content identity of one row, so a document edit rebuilds it.
-fn row_signature(row: &ContextRow, document: &ContextMenuSettings, page: &ContextPage) -> String {
-    match row {
-        ContextRow::Entry { entry, .. } => format!("e:{}", label_of(*entry, document)),
-        ContextRow::Available(choice) => format!("a:{}", label_of_choice(*choice, document)),
-        ContextRow::Insert(choice) => format!("i:{}", label_of_choice(*choice, document)),
-        ContextRow::Extra(index) => format!("x:{index}:{}", extra_value(*index, document)),
-        ContextRow::SubmenuLabel => {
-            format!("l:{}", page.submenu_label(document).unwrap_or_default())
-        }
-        other => format!("{other:?}"),
-    }
-}
-
-/// The painted row index of one insertion slot. The open Add panel projects
-/// its own slot row, so the panel and its ghost anchor there instead of the
-/// Available title.
-fn slot_row(page: &ContextPage, document: &ContextMenuSettings, slot: usize) -> u16 {
-    let index = page.rows(document).iter().position(|row| *row == ContextRow::Slot(slot)).unwrap_or(slot);
-    u16::try_from(index).unwrap_or(u16::MAX)
-}
-
-fn label_of(entry: crate::config::MenuEntry, document: &ContextMenuSettings) -> String {
-    super::context_settings::label_of(entry, document, DIVIDER_LABEL)
-}
-
-/// How the page paints a divider row between entry labels.
-const DIVIDER_LABEL: &str = "──────── Divider ────────";
-
 fn open(color: ThemeColor) -> OpenColor {
     super::theme_adapter::to_open_color(color)
 }
@@ -941,5 +887,12 @@ mod tests {
         let wide = view.rows.first().map_or(0.0, |row| row.rect().width);
         assert!(wide > narrow, "the rows follow the wider content box: {narrow} then {wide}");
         assert_eq!(wide, f32::from(view.content_width.saturating_sub(super::SCROLLBAR)));
+    }
+    #[test]
+    fn reorder_arrows_use_the_full_entry_count_under_a_filter() {
+        assert!(super::reorder_enabled(2, 5, true), "a hidden earlier entry still allows moving up");
+        assert!(!super::reorder_enabled(0, 5, true));
+        assert!(super::reorder_enabled(0, 5, false));
+        assert!(!super::reorder_enabled(4, 5, false));
     }
 }

@@ -39,6 +39,7 @@ mod submission;
 mod transfer;
 
 pub(super) use batch::{
-    Batch, BatchKind, BatchTag, Clipboard, ExtractBatch, OperationPlace, PendingConflict, RenamePrep, StageSource,
+    Batch, BatchKind, BatchTag, Clipboard, ExtractBatch, OperationPlace, PendingConflict, PendingCreate, RenamePrep,
+    StageSource,
 };
 pub(super) use landing::{clean_stages, ended, remove_staging, unique_path};

@@ -38,7 +38,13 @@ pub(in crate::shell::runtime) fn clean_stages(stages: Vec<StageSource>, keep: bo
                     remove_staging(&path);
                 }
             }
-            StageSource::Temp(path) => remove_path(&path),
+            StageSource::Temp(path) => {
+                if keep && sys::stat::lstat(&path).is_ok() {
+                    kept.push(path);
+                } else {
+                    remove_path(&path);
+                }
+            }
         }
     }
     kept
@@ -76,9 +82,9 @@ pub(in crate::shell::runtime) fn refresh_undo_plan(
         UndoStep::Created { kind, .. } => UndoStep::Created { path, identity, kind },
         UndoStep::MoveLanded { to, .. } => UndoStep::MoveLanded { from: path, to, identity },
         UndoStep::Renamed { to, .. } => UndoStep::Renamed { from: path, to, identity },
-        UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
+        UndoStep::Trashed { trash_name, .. } => UndoStep::Trashed { original: path, trash_name, identity },
         UndoStep::Restored { original, .. } => UndoStep::Restored { original, trash_name: path, identity },
-        UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
+        UndoStep::VictimStashed { trash_name, .. } => UndoStep::VictimStashed { trash_name, original: path, identity },
         UndoStep::Extracted { .. } => UndoStep::Extracted { path, identity },
     }
 }
@@ -98,7 +104,7 @@ pub(in crate::shell::runtime) fn refresh_step(
         UndoStep::MoveLanded { from, .. } => UndoStep::MoveLanded { from, to: path, identity },
         UndoStep::Renamed { from, .. } => UndoStep::Renamed { from, to: path, identity },
         UndoStep::Trashed { original, .. } => UndoStep::Trashed { original, trash_name: path, identity },
-        UndoStep::Restored { original, trash_name, .. } => UndoStep::Restored { original, trash_name, identity },
+        UndoStep::Restored { trash_name, .. } => UndoStep::Restored { original: path, trash_name, identity },
         UndoStep::VictimStashed { original, .. } => UndoStep::VictimStashed { trash_name: path, original, identity },
         UndoStep::Extracted { .. } => UndoStep::Extracted { path, identity },
     }
@@ -201,5 +207,56 @@ mod tests {
         assert!(!stage.exists(), "the sweepable name is gone");
         assert_eq!(std::fs::read(kept[0].join("member.txt")).expect("the member survives"), b"kept");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keeping_a_temp_stage_keeps_the_file() {
+        let root = std::env::temp_dir().join(format!("tfm-keep-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the root");
+        let temp = root.join("member.tfm-part-1-abcdef12");
+        std::fs::write(&temp, b"kept").expect("the temp");
+
+        let kept = clean_stages(vec![StageSource::Temp(temp.clone())], true);
+
+        assert_eq!(kept, vec![temp.clone()]);
+        assert_eq!(std::fs::read(&temp).expect("the temp survives"), b"kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refreshed_plans_follow_the_actual_landed_path() {
+        use super::{refresh_step, refresh_undo_plan};
+        use crate::fs::identity::FileId;
+        use crate::ops::UndoStep;
+        use std::path::PathBuf;
+        let id = FileId { device: 1, inode: 2, birth: None };
+        let restored = PathBuf::from("/a/restored (copy)");
+        let trashed_step = UndoStep::Trashed {
+            original: PathBuf::from("/a/restored"),
+            trash_name: PathBuf::from("/trash/files/x"),
+            identity: id,
+        };
+        let redo = refresh_undo_plan(trashed_step, restored.clone(), id);
+        let UndoStep::Trashed { original, .. } = redo else { panic!("a trashed step") };
+        assert_eq!(original, restored, "redo trashes the actual restored path");
+
+        let victim = UndoStep::VictimStashed {
+            trash_name: PathBuf::from("/trash/files/v"),
+            original: PathBuf::from("/a/v"),
+            identity: id,
+        };
+        let redo = refresh_undo_plan(victim, restored.clone(), id);
+        let UndoStep::VictimStashed { original, .. } = redo else { panic!("a victim step") };
+        assert_eq!(original, restored, "redo stashes the actual restored victim path");
+
+        let restored_step = UndoStep::Restored {
+            original: PathBuf::from("/a/old"),
+            trash_name: PathBuf::from("/trash/files/r"),
+            identity: id,
+        };
+        let undo = refresh_step(restored_step, restored.clone(), id);
+        let UndoStep::Restored { original, .. } = undo else { panic!("a restored step") };
+        assert_eq!(original, restored, "undo trashes the bumped original path");
     }
 }

@@ -92,7 +92,7 @@ impl ShellRuntime {
         view.set_resize_enabled(state.resize_edges());
         view.apply_layout(state.layout(), state.viewport(), false);
         let embedded_terminal =
-            super::terminal::EmbeddedTerminal::new(proxy, view.terminal_view(), terminal_open, &terminal_settings);
+            super::terminal::EmbeddedTerminal::new(proxy, app, view.terminal_view(), terminal_open, &terminal_settings);
         // The launch theme must reach the shell before it spawns, through the
         // same path a live publish uses, or a fresh launch shows the default
         // terminal palette until the next theme switch.
@@ -186,6 +186,7 @@ impl ShellRuntime {
         let (keybindings, _) = KeyBindings::new(proxy, &keys.binding_table());
         let post = effects::post::PostProcessing::new(app, state.fun(), view.post_layer_widget());
         let mut runtime = Self {
+            app: app.clone(),
             state,
             view,
             terminal: embedded_terminal,
@@ -262,6 +263,7 @@ impl ShellRuntime {
             credential_under: None,
             open_pool: None,
             open_generation: 0,
+            open_pending: std::collections::HashSet::new(),
             batches: std::collections::HashMap::new(),
             next_batch: 1,
             restart: effects::restart::Request::default(),
@@ -280,12 +282,13 @@ impl ShellRuntime {
             pending_dialog: None,
             pending_entries: None,
             pending_commands: None,
-            pending_create: None,
+            pending_create: Vec::new(),
             test_generation: 0,
             picker_generation: 0,
             picker_jobs: None,
             props_generation: 0,
             props_jobs: None,
+            props_cancel: None,
             props_followup: None,
             props_pending_chmod: None,
             shut_down: false,
@@ -311,6 +314,7 @@ impl ShellRuntime {
         // remembered second pane after a single-pane session.
         runtime.set_dual_pane(app, runtime.state.dual_pane());
         runtime.journal_boot();
+        runtime.sweep_orphan_temps();
         if runtime.places_environment.is_none() {
             runtime.show_notice(app, "No home folder is set; places are unavailable.".to_owned());
         }

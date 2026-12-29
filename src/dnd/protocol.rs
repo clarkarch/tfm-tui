@@ -18,7 +18,8 @@
 use crate::fs::uri::file_uri_to_path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
 /// The one MIME type the protocol always carries.
@@ -31,7 +32,10 @@ const PREFIX: &[u8] = b"\x1b]72;";
 const TERMINATOR: &[u8] = b"\x1b\\";
 
 /// The encoded chunk limit.
-const CHUNK: usize = 4096;
+pub const ENCODED_CHUNK_MAX: usize = 4096;
+
+/// The encoded chunk limit.
+const CHUNK: usize = ENCODED_CHUNK_MAX;
 
 /// What a metadata `t` key announces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,11 +181,7 @@ pub fn present(uri_list: &[u8]) -> Vec<Vec<u8>> {
 #[must_use]
 pub fn uri_list(payload: &super::state::Payload) -> Vec<u8> {
     let mut out = Vec::new();
-    for item in payload.items() {
-        // A member URI is synthetic; it never leaves tfm as a file URL.
-        if item.is_member() {
-            continue;
-        }
+    for item in payload.served_items() {
         out.extend_from_slice(crate::fs::uri::path_to_uri(&item.path).as_bytes());
         if item.is_dir && !item.path.as_os_str().as_bytes().ends_with(b"/") {
             out.push(b'/');
@@ -399,26 +399,54 @@ pub fn split_sequence(sequence: &[u8]) -> Option<(&str, &[u8])> {
     Some((std::str::from_utf8(meta).ok()?, payload))
 }
 
+/// One ASCII-whitespace-trimmed line without its line ending.
+#[must_use]
+pub fn trim_line(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let mut start = 0;
+    let mut end = line.len();
+    while start < end && line.get(start).is_some_and(u8::is_ascii_whitespace) {
+        start = start.saturating_add(1);
+    }
+    while end > start && line.get(end.saturating_sub(1)).is_some_and(u8::is_ascii_whitespace) {
+        end = end.saturating_sub(1);
+    }
+    line.get(start..end).unwrap_or(&[])
+}
+
+/// The non-empty, non-comment lines of a URI-list payload.
+#[must_use]
+pub fn uri_list_lines(text: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(text)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The paths of a dropped URI list.
 ///
 /// `file://` lines decode first; only when none did do bare absolute lines
-/// count, which some sources send as `text/plain`.
+/// count, which some sources send as `text/plain`. Blank lines and lines
+/// starting with `#` are comments.
 #[must_use]
 pub fn decode_uri_list(text: &[u8]) -> Vec<PathBuf> {
-    let text = String::from_utf8_lossy(text);
     let mut uris = Vec::new();
     let mut bare = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+    for line in text.split(|byte| *byte == b'\n') {
+        let line = trim_line(line);
+        if line.is_empty() || line.first() == Some(&b'#') {
             continue;
         }
-        if line.starts_with("file://") {
-            if let Ok(path) = file_uri_to_path(line) {
+        if line.starts_with(b"file://") {
+            if let Ok(line) = std::str::from_utf8(line)
+                && let Ok(path) = file_uri_to_path(line)
+            {
                 uris.push(path);
             }
-        } else if line.starts_with('/') {
-            bare.push(PathBuf::from(line));
+        } else if line.first() == Some(&b'/') {
+            bare.push(PathBuf::from(OsString::from_vec(line.to_vec())));
         }
     }
     if uris.is_empty() { bare } else { uris }
@@ -702,5 +730,23 @@ mod tests {
         assert_eq!(decode_uri_list(b"/tmp/a\r\n/tmp/b c"), [PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b c")]);
         assert_eq!(decode_uri_list(b"/tmp/a\r\nfile:///tmp/b"), [PathBuf::from("/tmp/b")]);
         assert_eq!(decode_uri_list(b""), Vec::<PathBuf>::new());
+    }
+    #[test]
+    fn uri_list_comment_and_blank_lines_are_ignored() {
+        assert_eq!(
+            decode_uri_list(b"# comment\r\n\r\n  file:///tmp/a%20b  \r\n# another\nfile:///tmp/c\n"),
+            [PathBuf::from("/tmp/a b"), PathBuf::from("/tmp/c")]
+        );
+        assert_eq!(decode_uri_list(b"# /tmp/a\r\n\r\n/tmp/b\r\n"), [PathBuf::from("/tmp/b")]);
+        assert_eq!(super::uri_list_lines(b"# comment\r\n\r\n file:///far/x \n"), vec!["file:///far/x".to_owned()]);
+    }
+
+    #[test]
+    fn a_bare_uri_list_line_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let line = b"/tmp/a\xffb\r\n";
+        let decoded = decode_uri_list(line);
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded.first().map(|path| path.as_os_str().as_bytes()), Some(&b"/tmp/a\xffb"[..]));
     }
 }

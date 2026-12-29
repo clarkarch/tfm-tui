@@ -25,6 +25,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// How many name-race retries a unique landing spends before giving up.
+const UNIQUE_ATTEMPTS: u16 = 16;
+
 /// Whether `inner` is `outer` or sits below it, by path components.
 ///
 /// A component prefix, not a byte prefix: `/a/b` is inside `/a` while `/a/bc`
@@ -47,18 +50,16 @@ impl StashedVictim {
         self.root.files.join(&self.files_name)
     }
 
-    /// Puts the victim back at `name` below `dirfd`, best effort.
+    /// Puts the victim back at `name` below `dirfd`, reporting why not.
     ///
     /// A failed restore leaves the complete trash copy and its info: the
     /// victim is never lost, only reported where it is.
-    fn restore(self, dirfd: &OwnedFd, name: &Path) {
-        let Ok(files) = crate::sys::dir::open_dir(&self.root.files) else {
-            return;
-        };
-        if super::r#move::rename_noreplace(&files, Path::new(&self.files_name), dirfd, name).is_err() {
-            return;
-        }
+    fn restore(self, dirfd: &OwnedFd, name: &Path) -> Result<(), String> {
+        let files = crate::sys::dir::open_dir(&self.root.files).map_err(|error| error.to_string())?;
+        super::r#move::rename_noreplace(&files, Path::new(&self.files_name), dirfd, name)
+            .map_err(|error| error.to_string())?;
         let _ = crate::fs::trash::remove_info(&self.root, &self.files_name);
+        Ok(())
     }
 }
 
@@ -94,6 +95,7 @@ pub(crate) fn stash_victim(
                 Conflict::Fail,
             );
             copy.id = id;
+            copy.guard = Guard::Same(victim);
             let devices = Mutex::new(HashMap::new());
             // The stash is one detail of the caller's job, so its internal
             // copy and delete report no landing or progress of their own.
@@ -146,18 +148,25 @@ pub(crate) fn land(
 ) -> Result<PathBuf, Fault> {
     let landed_name: PathBuf = match landing {
         Landing::Unique => {
-            controls.checkpoint()?;
-            match super::r#move::rename_noreplace(dirfd, temp, dirfd, name) {
-                Ok(()) => name.to_owned(),
-                Err(rustix::io::Errno::EXIST) => {
+            let mut attempts = 0_u16;
+            loop {
+                attempts = attempts.saturating_add(1);
+                if attempts > UNIQUE_ATTEMPTS {
+                    return Err(Fault::message(format!("Couldn't find a free name for {}.", base.to_string_lossy())));
+                }
+                controls.checkpoint()?;
+                let candidate = if attempts == 1 {
+                    name.to_path_buf()
+                } else {
                     // Another writer took the name after the unique scan; bump
                     // from the original base so it never becomes `x (copy) (copy)`.
-                    let bumped = unique_name(dirfd, base)?;
-                    let bumped = PathBuf::from(bumped);
-                    super::r#move::rename_noreplace(dirfd, temp, dirfd, &bumped)?;
-                    bumped
+                    PathBuf::from(unique_name(dirfd, base)?)
+                };
+                match super::r#move::rename_noreplace(dirfd, temp, dirfd, &candidate) {
+                    Ok(()) => break candidate,
+                    Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(Fault::from(error)),
                 }
-                Err(error) => return Err(Fault::from(error)),
             }
         }
         Landing::Exact => {
@@ -230,8 +239,74 @@ fn land_over(
             Ok(())
         }
         Err(error) => {
-            victim.restore(dirfd, name);
-            Err(Fault::from(error))
+            let trashed = victim.path();
+            match victim.restore(dirfd, name) {
+                Ok(()) => Err(Fault::from(error)),
+                Err(reason) => {
+                    // The landing failed and the victim could not return; tell
+                    // the batch where it stayed so undo can still restore it.
+                    (sink)(OpEvent::VictimStashed { id, original: original.to_path_buf(), trashed: trashed.clone() });
+                    Err(Fault::message(format!(
+                        "Couldn't land {} ({error}); the old entry stays in Trash at {}: {reason}",
+                        name.display(),
+                        trashed.display()
+                    )))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::land_over;
+    use crate::fs::trash::TrashRoot;
+    use crate::ops::{EventSink, OpEvent, OpId};
+    use std::sync::{Arc, Mutex};
+
+    /// One failed swap whose victim cannot return reports where it stayed and
+    /// still announces the stash so undo can restore it.
+    #[test]
+    fn a_failed_victim_restore_is_reported_and_announced() {
+        let root = std::env::temp_dir().join(format!("tfm-landing-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the root");
+        let dirfd = crate::sys::dir::open_dir(&root).expect("the root opens");
+        let trash = TrashRoot { files: root.join("missing-files"), info: root.join("info") };
+        let victim = super::StashedVictim { root: trash.clone(), files_name: "victim".into() };
+        let trashed = victim.path();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&events);
+        let sink: EventSink = Arc::new(move |event| {
+            collected.lock().expect("events").push(event);
+        });
+        let original = root.join("dest");
+
+        let error = land_over(
+            &dirfd,
+            std::path::Path::new("missing-temp"),
+            std::path::Path::new("dest"),
+            &original,
+            victim,
+            &sink,
+            OpId::new(3),
+        )
+        .expect_err("the missing temp fails the landing");
+        let message = error_to_text(error);
+        assert!(message.contains(&trashed.display().to_string()), "{message}");
+        assert!(events.lock().expect("events").iter().any(|event| matches!(
+            event,
+            OpEvent::VictimStashed { original: path, trashed: path_trashed, .. }
+                if path == &original && path_trashed == &trashed
+        )));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn error_to_text(error: crate::ops::Fault) -> String {
+        match error {
+            crate::ops::Fault::Failed(failure) => failure.text(),
+            crate::ops::Fault::Partial(partial) => partial.message,
+            other => format!("{other:?}"),
         }
     }
 }

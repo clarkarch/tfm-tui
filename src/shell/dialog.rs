@@ -32,8 +32,9 @@ use crate::config::context_menu::{ContextMenuSettings, CustomCommand};
 use crate::fs::bulk_rename::{BulkError, BulkPlan, NumberStyle, plan};
 pub use crate::shell::command_editor::{CommandEditor, EditorField};
 use crate::shell::palette::Palette;
-use crate::shell::picker::{FormatPicker, Picker, PickerOutcome};
+use crate::shell::picker::{FormatPicker, Picker};
 use crate::shell::properties::{Properties, PropsOutcome};
+mod choice;
 mod password;
 pub use password::PasswordPrompt;
 
@@ -301,23 +302,6 @@ impl Dialog {
     #[must_use]
     pub fn password(prompt: PasswordPrompt) -> Self {
         Self { kind: DialogKind::Password(prompt), selected: 1 }
-    }
-
-    /// The palette, when this is it.
-    #[must_use]
-    pub fn palette(&self) -> Option<&Palette> {
-        match &self.kind {
-            DialogKind::Palette(palette) => Some(palette),
-            _ => None,
-        }
-    }
-
-    /// The palette for mutation.
-    pub fn palette_mut(&mut self) -> Option<&mut Palette> {
-        match &mut self.kind {
-            DialogKind::Palette(palette) => Some(palette),
-            _ => None,
-        }
     }
 
     /// The kind.
@@ -664,75 +648,6 @@ impl Dialog {
         }
     }
 
-    /// Whether the confirming action is allowed.
-    #[must_use]
-    pub fn apply_enabled(&self) -> bool {
-        match &self.kind {
-            DialogKind::BulkRename { .. } => self.bulk_plan().is_some(),
-            DialogKind::Picker(picker) => picker.has_selection(),
-            DialogKind::Palette(palette) => palette.has_selection(),
-            // A properties body paints its own rows: its only apply is closing
-            // on Enter, which every phase allows, even a gone target. Every
-            // other remaining kind allows apply too.
-            _ => true,
-        }
-    }
-
-    /// The picker, when this is the picker.
-    #[must_use]
-    pub fn picker(&self) -> Option<&Picker> {
-        match &self.kind {
-            DialogKind::Picker(picker) => Some(picker),
-            _ => None,
-        }
-    }
-
-    /// The picker for mutation.
-    pub fn picker_mut(&mut self) -> Option<&mut Picker> {
-        match &mut self.kind {
-            DialogKind::Picker(picker) => Some(picker),
-            _ => None,
-        }
-    }
-
-    /// The selected picker choice.
-    #[must_use]
-    pub fn picker_choice(&self) -> Option<crate::desktop::apps::AppChoice> {
-        self.picker().and_then(Picker::selected).cloned()
-    }
-
-    /// Replaces the open chooser's filter.
-    pub fn choice_filter(&mut self, value: String) {
-        if let Some(palette) = self.palette_mut() {
-            palette.set_filter(value);
-            return;
-        }
-        match &mut self.kind {
-            DialogKind::Picker(picker) => picker.set_filter(value),
-            DialogKind::ArchiveFormat(picker) => picker.set_filter(value),
-            _ => {}
-        }
-    }
-
-    /// Moves the open chooser's cursor to one visible row.
-    pub fn choice_hover(&mut self, index: usize) {
-        if let Some(palette) = self.palette_mut() {
-            if palette.selected_visible() != Some(index) {
-                palette.select(index);
-            }
-            return;
-        }
-        match &mut self.kind {
-            DialogKind::Picker(picker) if picker.selected_visible() != Some(index) => {
-                picker.select(index);
-            }
-            DialogKind::ArchiveFormat(picker) if picker.selected_visible() != Some(index) => {
-                picker.select(index);
-            }
-            _ => {}
-        }
-    }
-
     /// Moves the action cursor to one flat action index under the pointer.
     ///
     /// The index is clamped to the action count, so a stale hover can never
@@ -753,11 +668,6 @@ impl Dialog {
             return;
         }
         self.selected = index;
-    }
-
-    /// Settles one picker generation. Returns whether it applied.
-    pub fn settle_picker(&mut self, generation: u64, outcome: PickerOutcome) -> bool {
-        self.picker_mut().is_some_and(|picker| picker.settle(generation, outcome))
     }
 
     /// The properties dialog, when this is it.
@@ -1255,5 +1165,44 @@ mod tests {
         );
         dialog.choice_hover(1);
         assert_eq!(dialog.palette().and_then(Palette::selected_visible), Some(1), "hover moves the cursor");
+    }
+    #[test]
+    fn an_archive_picker_with_no_visible_match_is_not_applicable() {
+        let mut dialog =
+            Dialog::archive_format(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        assert!(dialog.apply_enabled());
+        dialog.choice_filter("no-such-format".to_owned());
+        assert!(!dialog.apply_enabled());
+        dialog.choice_filter(String::new());
+        assert!(dialog.apply_enabled());
+    }
+
+    #[test]
+    fn the_command_editor_fields_follow_the_painted_reading_order() {
+        use crate::shell::dialog::Move;
+        let mut dialog = Dialog::command(CommandEditor::new());
+        assert_eq!(dialog.editor().map(|editor| editor.focus), Some(EditorField::Label));
+        let expected = [
+            EditorField::Command,
+            EditorField::Shell,
+            EditorField::Targets,
+            EditorField::Folder,
+            EditorField::Confirm,
+            EditorField::Refresh,
+            EditorField::Mode,
+            EditorField::Timeout,
+            EditorField::Files,
+            EditorField::Background,
+            EditorField::Trash,
+            EditorField::Sidebar,
+            EditorField::Icon,
+            EditorField::Test,
+            EditorField::Save,
+            EditorField::Cancel,
+        ];
+        for field in expected {
+            dialog.move_selection(Move::Down);
+            assert_eq!(dialog.editor().map(|editor| editor.focus), Some(field));
+        }
     }
 }

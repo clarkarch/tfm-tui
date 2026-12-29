@@ -307,7 +307,7 @@ impl Incoming {
         }
         if remote {
             let mut fetch = remote::Fetch::new(mime_index);
-            let uri_list = String::from_utf8_lossy(&payload).lines().map(str::to_owned).collect();
+            let uri_list = protocol::uri_list_lines(&payload);
             let effects = fetch.transition(remote::Event::Start { uri_list });
             self.state = State::Fetching { fetch, landing: landing.clone() };
             // The first fetch answer can already be an ending: an empty URI
@@ -772,5 +772,22 @@ mod tests {
             vec![Effect::Cancel, Effect::Fetch(remote::Effect::ReleaseHandle(9))]
         );
         assert!(!machine.is_live());
+    }
+    #[test]
+    fn a_remote_uri_list_ignores_blank_and_comment_lines() {
+        let mut machine = Incoming::new();
+        let _ = entered(&mut machine, Some(1));
+        let _ = landed(&mut machine, Some(1));
+        let _ = data(&mut machine, Some(1), true, true, b"# remote files\r\n\r\nfile:///far/a\r\n");
+        let effects = data(&mut machine, Some(1), true, false, b"");
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Fetch(remote::Effect::Request(remote::Request::File { index: 1, sub: 1 })),
+                Effect::Fetch(remote::Effect::ArmTimeout { token: 1, ms: remote::TIMEOUT_MS }),
+            ],
+            "comments and blank lines are not fetched as URIs"
+        );
+        assert!(machine.is_fetching());
     }
 }

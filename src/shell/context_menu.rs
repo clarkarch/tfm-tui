@@ -201,10 +201,11 @@ impl ContextMenu {
         self.submenu.as_ref().map_or("", |submenu| submenu.filter.as_str())
     }
 
-    /// Moves the anchor to the pointer, clamped inside the viewport.
-    pub fn set_anchor(&mut self, column: u16, row: u16, viewport_width: u16) {
-        self.anchor =
-            super::context_menu_view::clamp_anchor(column, row, Self::width(), 1, (viewport_width, self.viewport.1));
+    /// Moves the anchor to the pointer and records the live viewport, clamped
+    /// inside it.
+    pub fn set_anchor(&mut self, column: u16, row: u16, viewport: (u16, u16)) {
+        self.viewport = viewport;
+        self.anchor = super::context_menu_view::clamp_anchor(column, row, Self::width(), 1, viewport);
     }
 
     /// The panel width in cells, the same for every surface and row.
@@ -319,6 +320,9 @@ impl ContextMenu {
 
     /// Adds one typed character and filters the active list.
     pub fn type_char(&mut self, character: char) {
+        if !self.document.type_ahead() {
+            return;
+        }
         if let Some(submenu) = &mut self.submenu {
             submenu.filter.push(character);
             refilter_list(&mut submenu.rows, &submenu.all_rows, &submenu.filter);
@@ -332,6 +336,9 @@ impl ContextMenu {
 
     /// Removes the last filter character from the active list.
     pub fn backspace(&mut self) {
+        if !self.document.type_ahead() {
+            return;
+        }
         if let Some(submenu) = &mut self.submenu {
             let _ = submenu.filter.pop();
             refilter_list(&mut submenu.rows, &submenu.all_rows, &submenu.filter);
@@ -606,14 +613,16 @@ impl ContextMenu {
             | BuiltinCommand::OpenWithOther
             | BuiltinCommand::Preview
             | BuiltinCommand::OpenInTerminal
+            | BuiltinCommand::Run
             | BuiltinCommand::RunInTerminal => self.clicked.is_some() && !self.clicked_dir,
+            BuiltinCommand::Bookmark => self.bookmark_target().is_some(),
             BuiltinCommand::OpenTerminalHere => self.terminal_directory().is_some(),
             BuiltinCommand::OpenInNewTab | BuiltinCommand::OpenInNewPane => self.clicked_dir,
             BuiltinCommand::Extract => {
                 self.clicked.as_ref().is_some_and(|path| crate::fs::archive::is_archive_path(path))
             }
             BuiltinCommand::Compress => self.clicked.is_some() && !self.read_only,
-            BuiltinCommand::Header | BuiltinCommand::NoActions => true,
+            BuiltinCommand::Header | BuiltinCommand::NoActions | BuiltinCommand::Refresh | BuiltinCommand::Help => true,
             _ => false,
         }
     }
@@ -629,7 +638,10 @@ impl ContextMenu {
             BuiltinCommand::Rename => !self.targets.is_empty(),
             BuiltinCommand::Open => self.clicked.is_some() || self.place_open(),
             BuiltinCommand::OpenWithDefault => self.clicked.is_some() && !self.clicked_dir,
-            BuiltinCommand::OpenWithOther | BuiltinCommand::Preview => self.clicked.is_some(),
+            BuiltinCommand::OpenWithOther | BuiltinCommand::Preview | BuiltinCommand::Run => {
+                self.clicked.is_some() && !self.clicked_dir
+            }
+            BuiltinCommand::Bookmark => self.bookmark_target().is_some(),
             BuiltinCommand::OpenInTerminal | BuiltinCommand::RunInTerminal => {
                 self.surface == MenuSurface::Files && self.clicked.is_some() && !self.clicked_dir
             }
@@ -638,7 +650,11 @@ impl ContextMenu {
             BuiltinCommand::Properties => self.clicked.is_some() || self.background_directory(),
             BuiltinCommand::Paste => self.paste_target(),
             BuiltinCommand::NewFile | BuiltinCommand::NewFolder => self.writable_background(),
-            BuiltinCommand::EmptyTrash | BuiltinCommand::Mount | BuiltinCommand::SelectAll => true,
+            BuiltinCommand::EmptyTrash
+            | BuiltinCommand::Mount
+            | BuiltinCommand::SelectAll
+            | BuiltinCommand::Refresh
+            | BuiltinCommand::Help => true,
             BuiltinCommand::Extract => {
                 self.clicked.as_ref().is_some_and(|path| crate::fs::archive::is_archive_path(path))
             }
@@ -675,6 +691,18 @@ impl ContextMenu {
 
     fn background_directory(&self) -> bool {
         matches!(&self.targets, MenuTargets::EmptyArea { directory: Some(_) })
+    }
+
+    /// The folder a Bookmark row toggles, when the target names one.
+    fn bookmark_target(&self) -> Option<&std::path::Path> {
+        match &self.targets {
+            MenuTargets::Items(_) => self.clicked.as_deref().filter(|_| self.clicked_dir),
+            MenuTargets::Place { open: Some(Location::Directory(path)), .. }
+            | MenuTargets::Place { destination: Some(path), .. } => Some(path),
+            MenuTargets::EmptyArea { directory } => directory.as_deref(),
+            MenuTargets::Place { open: None, destination: None, .. }
+            | MenuTargets::Place { open: Some(_), destination: None, .. } => None,
+        }
     }
 
     /// The directory an Open in Terminal row would open, when the target names one.
@@ -1601,7 +1629,7 @@ mod tests {
             super::super::context_menu_view::panel_bounds(&menu, &document, crate::config::UiStyle::Solid, (30, 20));
         assert_eq!(width, 30);
         assert!(width < MENU_WIDTH);
-        menu.set_anchor(200, 10, 30);
+        menu.set_anchor(200, 10, (30, 24));
         assert_eq!(menu.anchor().0, 0);
     }
 
@@ -1609,9 +1637,9 @@ mod tests {
     fn the_anchor_clamps_inside_the_viewport() {
         let document = ContextMenuSettings::default();
         let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
-        menu.set_anchor(200, 10, 80);
+        menu.set_anchor(200, 10, (80, 24));
         assert!(menu.anchor().0 < 200);
-        menu.set_anchor(10, 200, 80);
+        menu.set_anchor(10, 200, (80, 24));
         assert_eq!(menu.anchor().1, 23, "the row clamps to the menu's viewport height");
     }
 
@@ -1644,6 +1672,23 @@ mod tests {
     }
 
     #[test]
+    fn the_background_menu_exposes_refresh_and_help_for_the_mouse() {
+        let document = ContextMenuSettings::default();
+        let menu = build_with(
+            &document,
+            MenuSurface::Background,
+            MenuTargets::EmptyArea { directory: Some(std::env::temp_dir()) },
+            None,
+            false,
+        );
+        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
+        assert!(labels.contains(&"Refresh"), "{labels:?}");
+        assert!(labels.contains(&"Help"), "{labels:?}");
+        assert_eq!(super::action_for(BuiltinCommand::Refresh), Some(crate::keys::action::Action::RefreshListing));
+        assert_eq!(super::action_for(BuiltinCommand::Help), Some(crate::keys::action::Action::Help));
+    }
+
+    #[test]
     fn defaults_separate_groups_on_background_trash_and_sidebar() {
         let document = ContextMenuSettings::default();
         let background = build_with(
@@ -1656,7 +1701,19 @@ mod tests {
         assert_canonical_dividers(background.rows());
         assert_eq!(
             row_shape(background.rows()),
-            ["New File", "New Folder", "|", "Select All", "Paste", "|", "Open Terminal Here", "|", "Properties…"]
+            [
+                "New File",
+                "New Folder",
+                "|",
+                "Select All",
+                "Paste",
+                "|",
+                "Open Terminal Here",
+                "Refresh",
+                "Help",
+                "|",
+                "Properties…",
+            ]
         );
 
         let trash_item = build_with(
@@ -1723,7 +1780,7 @@ mod tests {
             build_with(&document, MenuSurface::Background, MenuTargets::EmptyArea { directory: None }, None, false);
         assert_canonical_dividers(virtual_background.rows());
         let labels = row_shape(virtual_background.rows());
-        assert_eq!(labels, ["Select All"]);
+        assert_eq!(labels, ["Select All", "|", "Refresh", "Help"]);
     }
 
     #[test]
@@ -1793,5 +1850,40 @@ mod tests {
         let many = menu(3);
         let labels: Vec<&str> = many.rows().iter().map(super::MenuRow::label).collect();
         assert!(labels.contains(&"Paste 3 Items"), "{labels:?}");
+    }
+    #[test]
+    fn a_resize_reclamps_the_anchor_against_height() {
+        let document = ContextMenuSettings::default();
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.set_anchor(10, 30, (80, 24));
+        assert_eq!(menu.anchor().1, 23);
+        menu.set_anchor(10, 30, (80, 10));
+        assert_eq!(menu.anchor().1, 9, "height shrinking clamps the anchor");
+    }
+
+    #[test]
+    fn type_ahead_off_ignores_typed_filter_characters() {
+        let mut document = ContextMenuSettings::default();
+        document.set_type_ahead(false);
+        let mut menu = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        menu.type_char('z');
+        assert_eq!(menu.filter(), "");
+        assert!(menu.rows().iter().any(|row| row.label() == "Copy"));
+        menu.backspace();
+        assert_eq!(menu.filter(), "");
+    }
+
+    #[test]
+    fn run_and_bookmark_rows_resolve_their_targets() {
+        let document = ContextMenuSettings::default();
+        let file = build(&document, MenuSurface::Files, Some("/t/a.txt"), &["/t/a.txt"]);
+        assert!(file.relevant(BuiltinCommand::Run));
+        assert!(file.enabled(BuiltinCommand::Run));
+        assert!(!file.relevant(BuiltinCommand::Bookmark));
+        let mut menu = build(&document, MenuSurface::Files, Some("/t/folder"), &["/t/folder"]);
+        menu.clicked_dir = true;
+        assert!(menu.relevant(BuiltinCommand::Bookmark));
+        assert!(menu.enabled(BuiltinCommand::Bookmark));
+        assert!(!menu.relevant(BuiltinCommand::Run));
     }
 }

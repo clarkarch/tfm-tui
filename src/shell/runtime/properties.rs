@@ -85,6 +85,7 @@ pub(super) struct StampedJob {
     generation: u64,
     job: PropsJob,
     proxy: AppProxy,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// A stat time as a `SystemTime`.
@@ -168,20 +169,21 @@ fn sudo_chmod(path: &Path, mode: u32) -> Result<u32, OpFailure> {
 #[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
 fn processor(job: StampedJob) {
     let generation = job.generation;
+    let cancel = job.cancel.clone().unwrap_or_default();
     let send = |outcome| {
-        let _ = job.proxy.send(RuntimeEvent::PropsSettled { generation, outcome });
+        super::listing::send_must_deliver(&job.proxy, RuntimeEvent::PropsSettled { generation, outcome });
     };
     match job.job {
         PropsJob::Facts(path) => match facts(&path) {
             Ok((facts, mode)) => send(PropsOutcome::Facts(facts, mode)),
             Err(reason) => send(PropsOutcome::Gone(reason)),
         },
-        PropsJob::Size(path) => send(PropsOutcome::Size(crate::fs::props::walk_stats(&path, &AtomicBool::new(false)))),
+        PropsJob::Size(path) => send(PropsOutcome::Size(crate::fs::props::walk_stats(&path, &cancel))),
         PropsJob::Aggregate(paths) => {
             let mut total = crate::fs::props::DirStats::default();
             let mut capped = false;
             for path in paths {
-                if let Some(stats) = crate::fs::props::walk_stats(&path, &AtomicBool::new(false)) {
+                if let Some(stats) = crate::fs::props::walk_stats(&path, &cancel) {
                     total.merge(stats);
                 } else {
                     capped = true;
@@ -199,7 +201,7 @@ fn processor(job: StampedJob) {
         },
         PropsJob::Chmod { path, mode } => match mode {
             Some(mode) => match chmod(&path, mode) {
-                Ok(fresh) => send(PropsOutcome::Mode(fresh)),
+                Ok(fresh) => send(PropsOutcome::Applied(fresh)),
                 Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
             },
             None => send(PropsOutcome::ChmodFailed(OpFailure::Message(
@@ -207,16 +209,16 @@ fn processor(job: StampedJob) {
             ))),
         },
         PropsJob::SudoChmod { path, mode } => match sudo_chmod(&path, mode) {
-            Ok(fresh) => send(PropsOutcome::Mode(fresh)),
+            Ok(fresh) => send(PropsOutcome::Applied(fresh)),
             Err(reason) => send(PropsOutcome::ChmodFailed(reason)),
         },
         PropsJob::Bookmark { path, config_home, on } => {
             let ok = crate::places::bookmarks::set_bookmarked(&config_home, &path, on).is_ok();
-            send(PropsOutcome::Bookmark(ok));
+            send(PropsOutcome::Bookmark { on, ok });
         }
         PropsJob::Star { path, state_home, on } => {
             let ok = crate::fs::virtual_places::set_starred(&state_home, &path, on).is_ok();
-            send(PropsOutcome::Star(ok));
+            send(PropsOutcome::Star { on, ok });
         }
     }
 }
@@ -239,7 +241,8 @@ impl ShellRuntime {
             )));
             return;
         };
-        pool.enqueue(StampedJob { generation, job, proxy }, Priority::Visible(0), Duration::ZERO);
+        let cancel = self.props_cancel.clone();
+        pool.enqueue(StampedJob { generation, job, proxy, cancel }, Priority::Visible(0), Duration::ZERO);
     }
 
     /// The properties target: the whole selection, or the focused entry.
@@ -257,9 +260,17 @@ impl ShellRuntime {
     /// Opens the dialog for one path or a frozen selection.
     pub(super) fn open_properties(&mut self, cx: &mut Cx<'_>, target: PropsTarget) {
         // A new dialog starts a new chmod chain; the old chain's pending step
-        // must never be replayed under the new generation.
+        // must never be replayed under the new generation, and its queued
+        // walks are dropped instead of piling behind a slow one.
         self.props_followup = None;
         self.props_pending_chmod = None;
+        if let Some(cancel) = self.props_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.props_cancel = Some(Arc::new(AtomicBool::new(false)));
+        if let Some(pool) = &self.props_jobs {
+            pool.clear();
+        }
         self.props_generation = self.props_generation.wrapping_add(1);
         let generation = self.props_generation;
         let dialog = match &target {
@@ -288,7 +299,7 @@ impl ShellRuntime {
         crate::fs::virtual_places::read_starred(environment.state_home()).iter().any(|entry| entry.path == path)
     }
 
-    fn bookmarked_now(&self, path: &Path) -> bool {
+    pub(super) fn bookmarked_now(&self, path: &Path) -> bool {
         let Some(environment) = self.places_environment.as_ref() else {
             return false;
         };
@@ -301,6 +312,21 @@ impl ShellRuntime {
             .is_ok_and(|read| read.text.lines().any(|line| line.split(' ').next() == Some(uri.as_str())))
     }
 
+    /// Toggle one folder's GTK bookmark and report the result.
+    pub(super) fn toggle_bookmark(&mut self, app: &opentui::prelude::App, path: &Path) {
+        let Some(config_home) = self.places_environment.as_ref().map(|env| env.config_home().to_path_buf()) else {
+            self.push_error(app, "Couldn't save the bookmark: the home folder is not set.");
+            return;
+        };
+        let on = !self.bookmarked_now(path);
+        if crate::places::bookmarks::set_bookmarked(&config_home, path, on).is_ok() {
+            self.reload_places(app);
+            self.push_success(app, "Bookmark updated.");
+        } else {
+            self.push_error(app, "Couldn't save the bookmark: the bookmark file couldn't be written.");
+        }
+    }
+
     /// Activates one property row, or the popup choice when one is open.
     pub(super) fn activate_property(&mut self, cx: &mut Cx<'_>, index: Option<usize>) {
         let Some(mut dialog) = self.state.dialog().cloned() else {
@@ -309,20 +335,21 @@ impl ShellRuntime {
         let Some(properties) = dialog.properties_mut() else {
             return;
         };
-        if let Some(index) = index {
-            properties.focus(index);
-        }
+        // A click activates the open permission popup before any row action,
+        // even when it lands on another field or header toggle.
         if properties.popup().is_some() {
-            if let Some(bits) = properties.popup_bits() {
-                let Some(class) = properties.popup().map(|popup| popup.class) else {
-                    return;
-                };
-                let generation = properties.generation();
-                properties.close_popup();
-                self.replace_dialog(cx, dialog);
+            let class = properties.popup().map(|popup| popup.class);
+            let bits = properties.popup_bits();
+            let generation = properties.generation();
+            properties.close_popup();
+            self.replace_dialog(cx, dialog);
+            if let (Some(class), Some(bits)) = (class, bits) {
                 self.chmod_recheck(generation, PropsFollowup::Class { class, bits });
             }
             return;
+        }
+        if let Some(index) = index {
+            properties.focus(index);
         }
         match properties.action(properties.selected()) {
             Some(PropAction::Bookmark) => {
@@ -443,9 +470,8 @@ impl ShellRuntime {
                 }
             }
             PropsOutcome::Mode(mode) => {
-                if followup.is_none() {
-                    self.props_pending_chmod = None;
-                }
+                // A second Mode settle in the same chain must not clear the
+                // pending chmod the first one already armed.
                 if let Some(followup) = followup {
                     let path = properties.target().single().cloned();
                     if let Some(path) = path {
@@ -460,9 +486,14 @@ impl ShellRuntime {
                     }
                 }
             }
+            PropsOutcome::Applied(_) => {
+                if self.props_pending_chmod.as_ref().is_some_and(|(stamp, _, _)| *stamp == generation) {
+                    self.props_pending_chmod = None;
+                }
+            }
             PropsOutcome::Gone(_) | PropsOutcome::Size(_) => {}
-            PropsOutcome::Bookmark(ok) => bookmark = Some(ok),
-            PropsOutcome::Star(ok) => star = Some(ok),
+            PropsOutcome::Bookmark { ok, .. } => bookmark = Some(ok),
+            PropsOutcome::Star { ok, .. } => star = Some(ok),
             PropsOutcome::ChmodFailed(failure) => {
                 if failure.privilege().is_some()
                     && let Some((stamp, path, mode)) = self.props_pending_chmod.take()
@@ -506,7 +537,7 @@ impl ShellRuntime {
 mod tests {
     use super::{PropsFollowup, PropsJob, StampedJob};
     use crate::shell::dialog::Dialog;
-    use crate::shell::properties::{Properties, PropsOutcome};
+    use crate::shell::properties::{Facts, PermClass, Properties, PropsOutcome};
     use crate::shell::runtime::RuntimeEvent;
     use crate::shell::state::ShellEvent;
     use crate::work::WorkPool;
@@ -596,7 +627,7 @@ mod tests {
         }
 
         app.proxy()
-            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Bookmark(false) })
+            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Bookmark { on: true, ok: false } })
             .expect("the settle sends");
         app.advance(Duration::from_millis(30));
 
@@ -626,5 +657,88 @@ mod tests {
 
         assert!(runtime.borrow().state.dialog().is_none(), "escape closes the dialog");
         assert!(runtime.borrow().props_followup.is_none(), "a closed dialog drops its follow-up");
+    }
+    #[test]
+    fn double_execute_mode_settles_keep_the_pending_chmod() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let (seen, pool) = recording_pool();
+        let path = tree.root.join("item.sh");
+        std::fs::write(&path, b"#!/bin/sh\n").expect("the item writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.props_jobs = Some(pool);
+            let dialog = Dialog::with_properties(Properties::single(path, 2, false, false));
+            for effect in runtime.state.transition(ShellEvent::OpenDialog(dialog)) {
+                runtime.apply_effect(&app, effect);
+            }
+            runtime.props_followup = Some(PropsFollowup::Execute(true));
+        }
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Mode(0o644) })
+            .expect("the mode settle sends");
+        app.advance(Duration::from_millis(30));
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled { generation: 2, outcome: PropsOutcome::Mode(0o644) })
+            .expect("the second mode settle sends");
+        app.advance(Duration::from_millis(30));
+        assert!(runtime.borrow().props_pending_chmod.is_some(), "a second mode settle does not drop the pending chmod");
+        assert!(app.wait_until(Duration::from_secs(1), || seen.lock().is_ok_and(|seen| seen.contains(&"chmod"))));
+    }
+
+    #[test]
+    fn the_popup_commits_before_a_clicked_row_action() {
+        let app = TestApp::new(120, 24);
+        let tree = super::super::tests::TempTree::new();
+        let runtime = super::super::tests::thumbnail_runtime(&app, &tree);
+        let (seen, pool) = recording_pool();
+        let path = tree.root.join("item.txt");
+        std::fs::write(&path, b"x").expect("the item writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.props_jobs = Some(pool);
+            let dialog = Dialog::with_properties(Properties::single(path, 2, false, false));
+            for effect in runtime.state.transition(ShellEvent::OpenDialog(dialog)) {
+                runtime.apply_effect(&app, effect);
+            }
+        }
+        app.proxy()
+            .send(RuntimeEvent::PropsSettled {
+                generation: 2,
+                outcome: PropsOutcome::Facts(
+                    Facts {
+                        size: 1,
+                        modified: None,
+                        accessed: None,
+                        uid: 1,
+                        gid: 1,
+                        is_dir: false,
+                        is_symlink: false,
+                        executable: false,
+                        runnable: false,
+                    },
+                    0o644,
+                ),
+            })
+            .expect("facts send");
+        app.advance(Duration::from_millis(20));
+        // Open the class popup for "others" (actions: Star=0, You=1, Group=2, Others=3, Execute=4).
+        app.proxy().send(RuntimeEvent::DialogActivate(3)).expect("class opens");
+        app.advance(Duration::from_millis(20));
+        assert!(runtime.borrow().state.dialog().and_then(Dialog::properties).is_some_and(|p| p.popup().is_some()));
+        // Click the Star header toggle while the popup is open: the popup commits.
+        app.proxy().send(RuntimeEvent::DialogActivate(0)).expect("star click");
+        app.advance(Duration::from_millis(20));
+        assert!(
+            runtime.borrow().state.dialog().and_then(Dialog::properties).is_some_and(|p| p.popup().is_none()),
+            "the popup closed"
+        );
+        assert_eq!(runtime.borrow().props_followup, Some(PropsFollowup::Class { class: PermClass::Others, bits: 0o4 }));
+        assert!(app.wait_until(Duration::from_secs(1), || seen.lock().is_ok_and(|seen| seen.contains(&"mode"))));
+        assert!(
+            !runtime.borrow().state.dialog().and_then(Dialog::properties).is_some_and(Properties::starred),
+            "the star action did not also run"
+        );
     }
 }

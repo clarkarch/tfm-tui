@@ -47,10 +47,18 @@ impl Version {
         Self { major, minor, patch, prerelease: None }
     }
 
-    /// Parse `X.Y.Z` or `X.Y.Z-suffix`.
+    /// Parse `X.Y.Z`, `X.Y.Z-suffix`, and an optional `+build` metadata tail.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        let without_build = value.split_once('+').map_or(value, |(before, _)| before);
+        let (without_build, build) = match value.split_once('+') {
+            Some((core, build)) => (core, Some(build)),
+            None => (value, None),
+        };
+        if let Some(build) = build
+            && (!valid_identifiers(build) || build.contains('+'))
+        {
+            return None;
+        }
         let (core, prerelease) = match without_build.split_once('-') {
             Some((core, suffix)) if valid_prerelease(suffix) => (core, Some(suffix.to_owned())),
             Some(_) => return None,
@@ -98,17 +106,25 @@ impl Version {
 }
 
 fn parse_number(segment: &str) -> Option<u64> {
-    if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
+    if segment.is_empty()
+        || !segment.bytes().all(|byte| byte.is_ascii_digit())
+        || (segment.len() > 1 && segment.starts_with('0'))
+    {
         return None;
     }
     segment.parse().ok()
 }
 
-fn valid_prerelease(suffix: &str) -> bool {
-    !suffix.is_empty()
-        && suffix
+fn valid_identifiers(text: &str) -> bool {
+    !text.is_empty()
+        && text
             .split('.')
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+}
+
+fn valid_prerelease(suffix: &str) -> bool {
+    valid_identifiers(suffix)
+        && suffix.split('.').all(|part| !part.bytes().all(|byte| byte.is_ascii_digit()) || parse_number(part).is_some())
 }
 
 fn compare_prerelease(left: Option<&str>, right: Option<&str>) -> std::cmp::Ordering {
@@ -219,18 +235,22 @@ pub enum UpdateStatus {
 }
 
 impl UpdateStatus {
-    /// The row value copy for this state.
+    /// The row value copy for this state, clipped to the About value room.
     #[must_use]
     pub fn copy(&self) -> String {
-        match self {
+        let text = match self {
             Self::Idle => "Check for updates".to_owned(),
             Self::Checking { .. } => "Checking…".to_owned(),
             Self::Current { version } => format!("Up to date · v{version}"),
             Self::Available { latest } => format!("Update to v{latest}"),
             Self::Unknown => "Couldn't check".to_owned(),
             Self::Installing { latest, .. } => format!("Installing v{latest}…"),
-        }
+        };
+        crate::text::truncate_chars(&text, Self::VALUE_ROOM)
     }
+
+    /// The 24-cell About value room, kept as one shared limit.
+    pub const VALUE_ROOM: usize = 24;
 
     /// Whether activating the row does something.
     #[must_use]
@@ -281,6 +301,13 @@ mod tests {
         assert_eq!(Version::parse("2.1"), None);
         assert_eq!(Version::parse("2.1.x"), None);
         assert_eq!(Version::parse("2.1.0-"), None);
+        assert_eq!(Version::parse("2.1.0+"), None, "empty build metadata is rejected");
+        assert_eq!(Version::parse("2.1.0+build.1"), Some(Version::parse("2.1.0").expect("final")));
+        assert_eq!(Version::parse("2.1.0+a+b"), None, "a second plus is not build metadata");
+        assert_eq!(Version::parse("2.1.0+bad-char"), Some(Version::parse("2.1.0").expect("final")));
+        assert_eq!(Version::parse("2.1.0+bad!"), None);
+        assert_eq!(Version::parse("02.1.0"), None, "leading zeros are not canonical segments");
+        assert_eq!(Version::parse("2.1.0-01"), None, "numeric prerelease identifiers reject leading zeros");
     }
 
     #[test]
@@ -308,6 +335,10 @@ mod tests {
             assert!(crate::text::char_width(&copy) <= 24, "{copy:?} fits the 24-cell room");
             assert_ne!(copy, "");
         }
+        let long = Version::parse("123456789.123456789.123456789-rc.12345").expect("long version");
+        let long_copy = UpdateStatus::Installing { generation: 2, latest: long }.copy();
+        assert!(crate::text::char_width(&long_copy) <= 24, "{long_copy:?} fits the 24-cell room");
+        assert!(long_copy.ends_with('…'), "{long_copy:?} marks the cut");
         assert_eq!(UpdateStatus::Idle.copy(), "Check for updates");
         assert_eq!(UpdateStatus::Checking { generation: 1 }.copy(), "Checking…");
         assert_eq!(UpdateStatus::Current { version: Version::new(2, 0, 0) }.copy(), "Up to date · v2.0.0");

@@ -164,7 +164,11 @@ impl PrivilegeError {
     #[must_use]
     pub fn from_sudo_stderr(operation: impl Into<String>, stderr: &str) -> Option<Self> {
         let text = stderr.to_ascii_lowercase();
-        let errno = if text.contains("permission denied") {
+        let errno = if text.contains("permission denied")
+            || text.contains("a password is required")
+            || text.contains("authentication is required")
+            || text.contains("a terminal is required")
+        {
             Errno::ACCESS
         } else if text.contains("operation not permitted") {
             Errno::PERM
@@ -302,5 +306,16 @@ mod tests {
             Some(Errno::PERM)
         );
         assert!(PrivilegeError::from_sudo_stderr("copy", "cp: No such file").is_none());
+    }
+
+    #[test]
+    fn an_expired_cached_timestamp_is_a_privilege_fact() {
+        let expired = PrivilegeError::from_sudo_stderr("copy", "sudo: a password is required\n");
+        assert_eq!(expired.map(|error| error.errno()), Some(Errno::ACCESS));
+        let no_tty = PrivilegeError::from_sudo_stderr(
+            "open",
+            "sudo: a terminal is required to read the password; either use the -S option",
+        );
+        assert_eq!(no_tty.map(|error| error.errno()), Some(Errno::ACCESS));
     }
 }

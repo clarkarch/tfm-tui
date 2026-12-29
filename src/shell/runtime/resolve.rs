@@ -67,7 +67,10 @@ pub(crate) type ResolveProcessor = Arc<dyn Fn(ResolveJob) + Send + Sync>;
 fn default_processor() -> ResolveProcessor {
     Arc::new(|job| {
         let result = resolve_target(&job.text, &job.current, job.home.as_deref()).map_err(|error| error.to_string());
-        let _ = job.proxy.send(RuntimeEvent::PathResolved { generation: job.generation, result });
+        super::listing::send_must_deliver(
+            &job.proxy,
+            RuntimeEvent::PathResolved { generation: job.generation, result },
+        );
     })
 }
 
@@ -126,6 +129,14 @@ impl ResolveState {
 
     /// Queue one resolve and return its generation.
     pub(crate) fn submit(&mut self, text: String, current: Location, home: Option<PathBuf>, proxy: AppProxy) -> u64 {
+        // From an idle phase only stale queued work can remain; clear it before
+        // starting the new resolve. While already resolving, older jobs stay
+        // for their generation checks so a held worker is not disturbed.
+        if matches!(self.phase, ResolvePhase::Idle)
+            && let Some(pool) = &self.pool
+        {
+            pool.clear();
+        }
         self.phase = ResolvePhase::Idle;
         self.bump();
         let generation = self.next_generation;
@@ -137,10 +148,13 @@ impl ResolveState {
                 Err(error) => {
                     // Stay `Resolving`: the error below is this generation's
                     // settle, so `settle` applies it as the newest failure.
-                    let _ = proxy.send(RuntimeEvent::PathResolved {
-                        generation,
-                        result: Err(format!("couldn't start the path worker: {error}")),
-                    });
+                    super::listing::send_must_deliver_ui(
+                        &proxy,
+                        RuntimeEvent::PathResolved {
+                            generation,
+                            result: Err(format!("couldn't start the path worker: {error}")),
+                        },
+                    );
                     return generation;
                 }
             }
@@ -152,10 +166,10 @@ impl ResolveState {
     }
 
     /// Drop the current resolve so a late result cannot navigate.
+    ///
+    /// Always bumps the generation and clears queued jobs, even from `Idle`:
+    /// a settled phase can still have an older queued job behind the worker.
     pub(crate) fn invalidate(&mut self) {
-        if matches!(self.phase, ResolvePhase::Idle) {
-            return;
-        }
         if let Some(pool) = &self.pool {
             pool.clear();
         }
@@ -179,15 +193,19 @@ impl ResolveState {
         Some(result)
     }
 
-    /// Stop the worker and join an in-flight canonicalize.
+    /// Stop the worker and detach an in-flight canonicalize.
+    ///
+    /// The syscall is not cancellable, so quit never joins it. Bumping the
+    /// generation drops a late settle even if it reaches the event loop.
     pub(crate) fn shutdown(&mut self) {
+        self.bump();
+        self.phase = ResolvePhase::Idle;
         let Some(mut pool) = self.pool.take() else {
             return;
         };
         if let Some(pool) = Arc::get_mut(&mut pool) {
-            pool.shutdown();
+            pool.detach();
         }
-        self.phase = ResolvePhase::Idle;
     }
 
     fn bump(&mut self) {
@@ -247,7 +265,7 @@ mod tests {
         }
     }
 
-    fn wait_for(condition: impl Fn() -> bool) -> bool {
+    fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
         for _ in 0..1000 {
             if condition() {
                 return true;
@@ -387,5 +405,26 @@ mod tests {
         held.release();
         let job = held.next();
         assert_eq!(job.text, "child");
+    }
+
+    #[test]
+    fn invalidating_an_idle_resolve_still_clears_its_queued_pool() {
+        let (processor, held) = held_processor();
+        let mut state = state_with(processor);
+        let proxy = opentui::testing::TestApp::new(20, 5).proxy();
+        let first = state.submit("one".to_owned(), current(), None, proxy.clone());
+        assert!(wait_for(|| held.started() == 1), "the first job is held on the worker");
+        let second = state.submit("two".to_owned(), current(), None, proxy);
+        assert_eq!(state.pool.as_ref().map(|pool| pool.queued()), Some(1), "the second job waits queued");
+        // Settle the newest generation out of band so the phase is Idle while
+        // the queued job and first worker still exist.
+        assert!(state.settle(second, Ok(Location::Recent)).is_some());
+        assert!(!state.is_resolving());
+        state.invalidate();
+        assert_eq!(state.pool.as_ref().map(|pool| pool.queued()), Some(0), "Idle invalidation clears the queue");
+        held.release();
+        let job = held.next();
+        assert_eq!(job.generation, first);
+        held.release();
     }
 }

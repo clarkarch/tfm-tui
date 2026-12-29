@@ -214,6 +214,7 @@ pub(crate) struct SidebarView {
     display: Vec<Display>,
     signature: Vec<String>,
     width: u16,
+    height: u16,
     last_cursor: Option<usize>,
     wheel_stride: Rc<std::cell::Cell<u16>>,
     /// The one item entrance over display-row identities.
@@ -249,6 +250,7 @@ impl SidebarView {
             display: Vec::new(),
             signature: Vec::new(),
             width: 0,
+            height: 0,
             last_cursor: None,
             wheel_stride,
             animation: Rc::new(RefCell::new(SurfaceEntrance::new(AnimationSurface::Sidebar))),
@@ -274,12 +276,18 @@ impl SidebarView {
 
     /// Fix the viewport height so scroll limits stay stable across layouts.
     pub(crate) fn set_viewport_height(&mut self, height: u16) {
+        if height == self.height {
+            return;
+        }
+        self.height = height;
         self.scroll.height(height);
+        // A height change can bring the cursor row back into view, but it is
+        // still the same cursor: keeping `last_cursor` avoids scrolling again
+        // on every later sync.
         if let Some(index) = self.last_cursor {
             let top = self.place_offset(index);
             surfaces::scroll_range_into_view(&self.scroll, f64::from(top), 1.0, height);
         }
-        self.last_cursor = None;
     }
 
     /// The presentation of one place row's icon, for tests.
@@ -867,6 +875,25 @@ mod tests {
         }
         settle(&sidebar);
         assert!(!sidebar.animation.borrow().is_running(), "the transition settles");
+    }
+
+    #[test]
+    fn a_same_height_sync_does_not_rescroll_the_sidebar() {
+        let app = TestApp::new(80, 24);
+        let mut sidebar = sidebar(&app);
+        sidebar.set_viewport_height(24);
+        let labels: Vec<String> = (0..30).map(|index| format!("Place {index}")).collect();
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut document = places(&label_refs);
+        let _ = document.transition(Event::Click(25));
+        sync(&mut sidebar, &app, &document, 24);
+        let _ = app.render();
+        sidebar.widget().scroll_to(0.0, 0.0);
+        let _ = app.render();
+        sidebar.set_viewport_height(24);
+        sync(&mut sidebar, &app, &document, 24);
+        let _ = app.render();
+        assert_eq!(sidebar.widget().scroll_position().1, 0.0, "an unchanged cursor stays where the user scrolled");
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //! file's own crumb, then appends the archive file crumb and one crumb per inner
 //! directory. The archive file crumb carries the archive icon marker.
 
-use super::location::Location;
+use super::location::{Location, normalize_inner, normalize_lexical};
 use super::path_display;
 use std::path::{Component, Path, PathBuf};
 
@@ -83,12 +83,14 @@ pub fn build_crumbs(location: &Location, home: Option<&Path>, root_label: Option
 /// The real parent chain, then the archive file, then one crumb per inner
 /// component. The last crumb is always the current location.
 fn archive_crumbs(file: &Path, inner: &Path, home: Option<&Path>, root_label: Option<&str>) -> Vec<Crumb> {
-    let mut crumbs = directory_crumbs(file, home, root_label);
+    let file = normalize_lexical(file);
+    let inner = normalize_inner(inner);
+    let mut crumbs = directory_crumbs(&file, home, root_label);
     if let Some(last) = crumbs.last_mut() {
         if last.kind == CrumbKind::Current {
             last.kind = CrumbKind::Segment;
         }
-        last.target = Location::archive(file.to_path_buf(), PathBuf::new());
+        last.target = Location::archive(file.clone(), PathBuf::new());
         last.icon = Some(CrumbIcon::Archive);
     }
     let segments: Vec<_> = inner
@@ -111,7 +113,7 @@ fn archive_crumbs(file: &Path, inner: &Path, home: Option<&Path>, root_label: Op
         let kind = if index == last { CrumbKind::Current } else { CrumbKind::Segment };
         crumbs.push(Crumb {
             label: path_display::encode(segment),
-            target: Location::archive(file.to_path_buf(), cumulative.clone()),
+            target: Location::archive(file.clone(), cumulative.clone()),
             kind,
             icon: None,
         });
@@ -124,6 +126,9 @@ fn virtual_crumb(label: &str, target: Location) -> Crumb {
 }
 
 fn directory_crumbs(path: &Path, home: Option<&Path>, root_label: Option<&str>) -> Vec<Crumb> {
+    let path = normalize_lexical(path);
+    let normalized_home = home.map(normalize_lexical);
+    let home = normalized_home.as_deref();
     // The home directory itself is one named crumb.
     if let Some(home) = home
         && path == home
@@ -139,10 +144,10 @@ fn directory_crumbs(path: &Path, home: Option<&Path>, root_label: Option<&str>) 
     let root_label = root_label.filter(|label| !label.is_empty()).unwrap_or("Root");
     let (base_label, base_path, base_icon, segments) = match home {
         Some(home) if path.starts_with(home) => {
-            let relative = path.strip_prefix(home).unwrap_or(path);
+            let relative = path.strip_prefix(home).unwrap_or(&path);
             ("Home", home.to_path_buf(), CrumbIcon::Home, normal_components(relative))
         }
-        _ => (root_label, PathBuf::from("/"), CrumbIcon::Machine, normal_components(path)),
+        _ => (root_label, PathBuf::from("/"), CrumbIcon::Machine, normal_components(&path)),
     };
 
     let mut crumbs = Vec::new();
@@ -311,6 +316,46 @@ mod tests {
         assert_eq!(labels(&crumbs), vec!["Root"]);
         assert_eq!(crumbs[0].target, Location::archive(PathBuf::from("/"), PathBuf::new()));
         assert_eq!(crumbs[0].kind, CrumbKind::Current);
+    }
+
+    #[test]
+    fn parent_components_resolve_before_the_chain_builds() {
+        let home = Path::new("/home/test");
+        let crumbs = build_crumbs(&Location::Directory(PathBuf::from("/home/test/work/../project")), Some(home), None);
+        assert_eq!(labels(&crumbs), vec!["Home", "project"]);
+        assert_eq!(crumbs[0].target, Location::Directory(PathBuf::from("/home/test")));
+        assert_eq!(crumbs[1].target, Location::Directory(PathBuf::from("/home/test/project")));
+
+        let at_home = build_crumbs(&Location::Directory(PathBuf::from("/home/test/work/..")), Some(home), None);
+        assert_eq!(labels(&at_home), vec!["Home"]);
+        assert_eq!(at_home[0].kind, CrumbKind::Current);
+        assert_eq!(at_home[0].target, Location::Directory(PathBuf::from("/home/test")));
+    }
+
+    #[test]
+    fn non_canonical_sidebar_paths_keep_canonical_targets() {
+        let home = Path::new("/home/test/./");
+        let crumbs = build_crumbs(&Location::Directory(PathBuf::from("/home/test//work/./project")), Some(home), None);
+        assert_eq!(labels(&crumbs), vec!["Home", "work", "project"]);
+        assert_eq!(crumbs[0].target, Location::Directory(PathBuf::from("/home/test")));
+        assert_eq!(crumbs[1].target, Location::Directory(PathBuf::from("/home/test/work")));
+        assert_eq!(crumbs[2].target, Location::Directory(PathBuf::from("/home/test/work/project")));
+    }
+
+    #[test]
+    fn archive_location_resolves_file_dots_too() {
+        let location = Location::archive(PathBuf::from("/tmp/a/../a.zip"), PathBuf::from("dir/sub/../inner"));
+        assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("dir/inner"))));
+    }
+
+    #[test]
+    fn an_archive_file_and_inner_dots_resolve_to_exact_targets() {
+        let location =
+            Location::Archive { file: PathBuf::from("/tmp/a/../a.zip"), inner: PathBuf::from("dir/sub/../inner") };
+        let crumbs = build_crumbs(&location, None, None);
+        assert_eq!(labels(&crumbs), vec!["Root", "tmp", "a.zip", "dir", "inner"]);
+        assert_eq!(crumbs[2].target, Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("")));
+        assert_eq!(crumbs[4].target, Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("dir/inner")));
     }
 
     #[test]

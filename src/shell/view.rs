@@ -135,6 +135,8 @@ pub(crate) struct ShellView {
     terminal_view: TerminalView,
     /// Whether the drawer is mounted inside the file-area column.
     terminal_inside: bool,
+    /// The workspace content opacity last published by the scrim.
+    content_opacity: f32,
     /// The pane whose file column carries the drawer.
     terminal_side: PaneSide,
     theme: Theme,
@@ -147,6 +149,8 @@ pub(crate) struct ShellView {
     focus_adapter: ShellFocusAdapter,
     ghost: super::drag_ghost::DragGhost,
     resize: resize::ResizeHandles,
+    /// The live layout inputs, so style changes move the resize handles too.
+    last_layout: Cell<Option<(ShellLayout, crate::shell::layout::ShellViewport, bool)>>,
 }
 
 impl ShellView {
@@ -296,6 +300,7 @@ impl ShellView {
             terminal_close_icon,
             terminal_view,
             terminal_inside,
+            content_opacity: 1.0,
             terminal_side: PaneSide::First,
             theme,
             resolved,
@@ -307,6 +312,7 @@ impl ShellView {
             focus_adapter: ShellFocusAdapter::new(),
             ghost,
             resize,
+            last_layout: Cell::new(None),
         };
         view.apply_ui_style(ui_style);
         let file_surface = if transparent_bg == TransparentBg::Force {
@@ -349,6 +355,9 @@ impl ShellView {
     pub(crate) fn apply_ui_style(&mut self, ui_style: UiStyle) {
         self.ui_style = ui_style;
         self.apply_surface_style();
+        if let Some((layout, viewport, split)) = self.last_layout.get() {
+            self.apply_resize_layout(layout, viewport, split);
+        }
     }
 
     /// Apply the live background mode to every workspace surface.
@@ -368,6 +377,7 @@ impl ShellView {
     /// faded directly only when it is mounted at the root, so it never dims
     /// twice. The drag ghost stays exempt as a transient interaction overlay.
     pub(crate) fn set_content_opacity(&mut self, opacity: f32) {
+        self.content_opacity = opacity;
         self.workspace.opacity(opacity);
         self.notice.opacity(opacity);
         self.terminal.opacity(if self.terminal_inside { 1.0 } else { opacity });
@@ -478,6 +488,12 @@ impl ShellView {
         self.resize.handle(edge).rect()
     }
 
+    /// The terminal drawer's effective opacity, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn terminal_opacity_tested(&self) -> f32 {
+        if self.terminal_inside { 1.0 } else { self.content_opacity }
+    }
+
     /// The terminal close button's painted rectangle, for a mounted test.
     #[cfg(test)]
     pub(crate) fn terminal_close_rect(&self) -> opentui::prelude::Rect {
@@ -498,6 +514,7 @@ impl ShellView {
             return;
         }
         self.terminal_inside = inside_file_view;
+        self.terminal.opacity(if inside_file_view { 1.0 } else { self.content_opacity });
         self.apply_status_order(self.status.position());
         if !inside_file_view {
             // After the post layer, notice, and workspace; before the drag ghost.
@@ -736,7 +753,7 @@ impl ShellView {
     }
 
     /// Show or clear the shell notice.
-    pub(crate) fn set_notice(&self, notice: Option<&ShellNotice>) {
+    pub(crate) fn set_notice(&mut self, notice: Option<&ShellNotice>) {
         match notice {
             Some(notice) => {
                 self.notice_text.set_text(notice.message.clone());
@@ -746,6 +763,7 @@ impl ShellView {
                 self.notice.visible(false);
             }
         }
+        self.preview.set_notice_rows(self.notice_rows());
     }
 
     /// The rows the notice takes right now: one while it shows, none otherwise.
@@ -871,6 +889,34 @@ mod tests {
         let _ = app.render();
         assert_eq!(handle_cell(&view, ResizeEdge::Sidebar), (0, 0), "a hidden sidebar keeps a grip at column zero");
         assert_eq!(handle_cell(&view, ResizeEdge::Preview), (119, 0), "a hidden preview grips the right edge");
+    }
+
+    #[test]
+    fn a_style_change_moves_the_terminal_grip_inside_the_border() {
+        use crate::shell::resize::ResizeEdge;
+
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        view.set_terminal_visible(true);
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, 12);
+        view.apply_layout(layout, viewport, false);
+        let _ = app.render();
+        let solid = view.resize_handle_rect(ResizeEdge::Terminal);
+
+        view.apply_ui_style(UiStyle::Outline);
+        let _ = app.render();
+        let outline = view.resize_handle_rect(ResizeEdge::Terminal);
+        assert_eq!(
+            crate::shell::layout::screen_cell(outline.screen_x),
+            crate::shell::layout::screen_cell(solid.screen_x) + 1,
+            "the Outline border moves the grip one cell right: {solid:?} vs {outline:?}"
+        );
+        assert!(
+            crate::shell::layout::screen_cell(f64::from(outline.width)) + 2
+                == crate::shell::layout::screen_cell(f64::from(solid.width)),
+            "the grip gives back both Outline border cells: {solid:?} vs {outline:?}"
+        );
     }
 
     #[test]
@@ -1188,6 +1234,34 @@ mod tests {
     }
 
     #[test]
+    fn showing_a_notice_relayouts_the_preview() {
+        use crate::shell::state::{ShellNotice, ShellNoticeKind};
+
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, true, 24, true, 40, 12);
+        view.apply_layout(layout, viewport, false);
+        view.preview_mut().apply_layout(
+            layout,
+            viewport,
+            crate::shell::layout::TerminalSpace::Closed,
+            UiStyle::Solid,
+            2,
+            0,
+        );
+        let _ = app.render();
+        let before = view.preview.root().rect().height;
+        let notice = ShellNotice { message: "warning".to_owned(), kind: ShellNoticeKind::Operation };
+        view.set_notice(Some(&notice));
+        let _ = app.render();
+        assert_eq!(view.preview.root().rect().height, before - 1.0, "the notice takes one preview row");
+        view.set_notice(None);
+        let _ = app.render();
+        assert_eq!(view.preview.root().rect().height, before, "clearing it gives the row back");
+    }
+
+    #[test]
     fn the_drawer_rows_match_the_calculated_height_at_every_viewport() {
         for height in [3u16, 24, 40] {
             let app = TestApp::new(80, height);
@@ -1271,6 +1345,24 @@ mod tests {
             workspace.screen_y + f64::from(workspace.height),
             "the drawer sits below the workspace"
         );
+    }
+
+    #[test]
+    fn moving_the_drawer_keeps_the_scrim_opacity_consistent() {
+        let app = TestApp::new(80, 24);
+        let mut view = build(&app);
+        view.set_content_opacity(0.5);
+        view.set_terminal_placement(false);
+        assert!((view.content_opacity - 0.5).abs() < f32::EPSILON, "the workspace opacity stays published");
+        assert!((terminal_opacity(&view) - 0.5).abs() < f32::EPSILON, "outside the workspace it dims");
+        view.set_terminal_placement(true);
+        assert!((terminal_opacity(&view) - 1.0).abs() < f32::EPSILON, "inside it inherits the workspace");
+        view.set_terminal_placement(false);
+        assert!((terminal_opacity(&view) - 0.5).abs() < f32::EPSILON, "moving out dims it again");
+    }
+
+    fn terminal_opacity(view: &ShellView) -> f32 {
+        view.terminal_opacity_tested()
     }
 
     #[test]

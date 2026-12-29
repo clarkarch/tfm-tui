@@ -28,6 +28,7 @@
 //!   frame belongs to the one pending request.
 //! - A directory listing stops at the entry budget while it is split, so a far
 //!   machine cannot make the walk materialize an unbounded name vector.
+//! - One request holds at most [`CHUNKS_MAX`] chunks; one more aborts it.
 //! - Exactly one of `Eof`, `Timeout`, `Report`, or `Abort` settles a request.
 //!   A settle that does not match the pending keys does nothing.
 //! - Every request is capped from the bytes assembled so far; the assembled
@@ -51,6 +52,10 @@ pub const CAP: usize = 512 * 1024 * 1024;
 /// The staged entry ceiling for one fetch, so a far machine listing cannot
 /// grow the walk without bound.
 pub const ENTRY_CAP: usize = 100_000;
+
+/// The chunk ceiling for one request, so a flood of empty chunks cannot grow
+/// the assembly vector without bound.
+pub const CHUNKS_MAX: usize = 65_536;
 
 /// The keys one response carries, once the frame is split.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -370,6 +375,9 @@ impl Fetch {
         }
         if self.staged.saturating_add(pending.bytes).saturating_add(payload.len()) > CAP {
             return self.abort(format!("the remote drop is over {} MiB", CAP / (1024 * 1024)));
+        }
+        if pending.chunks.len() >= CHUNKS_MAX {
+            return self.abort(format!("a remote entry is over {CHUNKS_MAX} chunks"));
         }
         pending.served.get_or_insert(served);
         pending.bytes = pending.bytes.saturating_add(payload.len());
@@ -1037,6 +1045,19 @@ mod tests {
         assert_eq!(
             fetch.transition(Event::Start { uri_list: uris }),
             vec![Effect::Abort(format!("the remote drop is over {} entries", super::ENTRY_CAP))]
+        );
+        assert!(fetch.is_idle());
+    }
+    #[test]
+    fn a_chunk_flood_over_the_chunk_cap_aborts_the_request() {
+        let mut fetch = Fetch::new(1);
+        let _ = start(&mut fetch, &["file:///a/x"]);
+        for _ in 0..super::CHUNKS_MAX {
+            assert_eq!(chunk(&mut fetch, uri_keys(1, 1), Served::File, b"", true), Vec::new());
+        }
+        assert_eq!(
+            chunk(&mut fetch, uri_keys(1, 1), Served::File, b"", true),
+            vec![Effect::Abort(format!("a remote entry is over {} chunks", super::CHUNKS_MAX))]
         );
         assert!(fetch.is_idle());
     }

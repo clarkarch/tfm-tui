@@ -6,21 +6,27 @@
 //!
 //! ## Invariants
 //!
-//! - A run never waits longer than its deadline.
+//! - A run never waits longer than its deadline, including its wait for a
+//!   child permit.
 //! - The child's stdout is nonblocking and polled against the remaining
-//!   deadline, so no reader thread exists per frame.
+//!   deadline, so no reader thread exists per frame; a frame at the cap drains
+//!   the rest of stdout before the exit wait.
 //! - One request makes one attempt: a failed decode is not retried on the same
 //!   slot, because a retry doubles the worker's blockage for no new evidence.
 //! - At most [`VIDEO_CHILDREN_MAX`] `ffmpeg` children run at once, so a screen
 //!   of videos cannot saturate every thumbnail worker.
+//! - The child runs in its own process group, and every failure or timeout
+//!   kills the group and reaps the child.
 //! - A successful run returns the first frame's PNG bytes, capped at 16 MiB.
 //! - Only keyframes decode, so the returned frame is a full frame and can be
 //!   earlier than the seek point.
 
 use super::ThumbnailBox;
 use crate::sys::proc;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,7 +37,7 @@ pub const VIDEO_DEADLINE: Duration = Duration::from_secs(10);
 pub const VIDEO_CHILDREN_MAX: usize = 2;
 
 /// The frame output cap.
-const FRAME_MAX: usize = 16 * 1024 * 1024;
+pub(crate) const FRAME_MAX: usize = 16 * 1024 * 1024;
 
 /// Why one video extraction failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +108,13 @@ pub fn video_argv(path: &Path, target: ThumbnailBox, seconds: u8) -> Vec<OsStrin
 ///
 /// Return [`VideoError`] when `ffmpeg` is missing, times out, or fails.
 pub fn extract(ffmpeg: &Path, path: &Path, target: ThumbnailBox, deadline: Duration) -> Result<Vec<u8>, VideoError> {
-    let _permit = Children::shared().acquire();
-    run(ffmpeg, path, target, 1, deadline)
+    let started = Instant::now();
+    let _permit = Children::shared().acquire_until(deadline).ok_or(VideoError::Timeout)?;
+    let remaining = deadline.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(VideoError::Timeout);
+    }
+    run(ffmpeg, path, target, 1, remaining)
 }
 
 /// A counting bound on concurrent `ffmpeg` children.
@@ -126,6 +137,7 @@ impl Children {
     }
 
     /// Take one child slot, waiting while none is free.
+    #[cfg(test)]
     fn acquire(self: &Arc<Self>) -> ChildrenPermit {
         let mut free = self.free.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         while *free == 0 {
@@ -133,6 +145,28 @@ impl Children {
         }
         *free = free.saturating_sub(1);
         ChildrenPermit { children: Arc::clone(self) }
+    }
+
+    /// Take one child slot, waiting no longer than `deadline`.
+    fn acquire_until(self: &Arc<Self>, deadline: Duration) -> Option<ChildrenPermit> {
+        let started = Instant::now();
+        let mut free = self.free.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if *free > 0 {
+                *free = free.saturating_sub(1);
+                return Some(ChildrenPermit { children: Arc::clone(self) });
+            }
+            let remaining = deadline.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, timeout) =
+                self.released.wait_timeout(free, remaining).unwrap_or_else(std::sync::PoisonError::into_inner);
+            free = next;
+            if timeout.timed_out() && *free == 0 {
+                return None;
+            }
+        }
     }
 }
 
@@ -159,14 +193,16 @@ fn run(
     deadline: Duration,
 ) -> Result<Vec<u8>, VideoError> {
     let argv = video_argv(path, target, seconds);
-    let arg_refs: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
-    let mut child = proc::spawn_piped(ffmpeg, &arg_refs).map_err(|_| VideoError::Unavailable)?;
+    let mut command = Command::new(ffmpeg);
+    command.args(&argv).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    let mut child = command.spawn().map_err(|_| VideoError::Unavailable)?;
     let Some(stdout) = child.stdout.take() else {
-        let _ = proc::kill_and_wait(&mut child);
+        stop_child(&mut child);
         return Err(VideoError::Failed);
     };
     if proc::set_nonblock(&stdout).is_err() {
-        let _ = proc::kill_and_wait(&mut child);
+        drop(stdout);
+        stop_child(&mut child);
         return Err(VideoError::Failed);
     }
 
@@ -175,28 +211,92 @@ fn run(
     match proc::read_until_deadline(&stdout, &mut bytes, FRAME_MAX, deadline) {
         Ok(proc::LimitedRead::Complete) => {}
         Ok(proc::LimitedRead::Expired) => {
-            let _ = proc::kill_and_wait(&mut child);
+            drop(stdout);
+            stop_child(&mut child);
             return Err(VideoError::Timeout);
         }
         Err(_) => {
-            let _ = proc::kill_and_wait(&mut child);
+            drop(stdout);
+            stop_child(&mut child);
             return Err(VideoError::Failed);
         }
     }
+    // Once the cap is full the frame is complete enough: drain the rest of
+    // the pipe so a large frame cannot fill it and stall the child past the
+    // deadline.
+    if bytes.len() >= FRAME_MAX {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if !drain_stdout(&stdout, remaining) {
+            drop(stdout);
+            stop_child(&mut child);
+            return Err(VideoError::Timeout);
+        }
+    }
+    drop(stdout);
     let remaining = deadline.saturating_sub(started.elapsed());
-    match proc::wait_deadline(&mut child, remaining) {
+    match wait_child_deadline(&mut child, remaining) {
         Ok(Some(status)) if status.success() && !bytes.is_empty() => Ok(bytes),
         Ok(None) => Err(VideoError::Timeout),
         _ => Err(VideoError::Failed),
     }
 }
 
+/// Discard the remaining pipe bytes until EOF or `deadline`.
+fn drain_stdout<F: rustix::fd::AsFd>(stdout: &F, deadline: Duration) -> bool {
+    let started = Instant::now();
+    let mut scratch = Vec::new();
+    loop {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        match proc::poll_deadline(stdout, remaining) {
+            Ok(proc::PollOutcome::Ready) => {
+                scratch.clear();
+                match proc::read_fd_capped(stdout, &mut scratch, 64 * 1024) {
+                    Ok(proc::ReadState::Eof) => return true,
+                    Ok(proc::ReadState::Full | proc::ReadState::WouldBlock) => {}
+                    Err(_) => return false,
+                }
+            }
+            Ok(proc::PollOutcome::TimedOut) | Err(_) => return false,
+        }
+    }
+}
+
+/// Kills the child's process group and reaps the child.
+fn stop_child(child: &mut Child) {
+    let _ = proc::kill_group(child.id());
+    let _ = proc::kill_and_wait(child);
+}
+
+/// Waits until the child exits or `deadline` elapses, then kills its group.
+fn wait_child_deadline(child: &mut Child, deadline: Duration) -> Result<Option<ExitStatus>, ()> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(_) => {
+                stop_child(child);
+                return Ok(None);
+            }
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= deadline {
+            stop_child(child);
+            return Ok(None);
+        }
+        let _ = crate::sys::time::sleep(Duration::from_millis(2).min(deadline.saturating_sub(elapsed)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{VideoError, extract, find_ffmpeg_from, video_argv};
+    use super::{Children, FRAME_MAX, VideoError, extract, find_ffmpeg_from, video_argv};
     use crate::thumbs::ThumbnailBox;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_argv_carries_the_seek_bounds_and_scale() {
@@ -280,7 +380,7 @@ mod tests {
 
     #[test]
     fn the_child_bound_blocks_a_permit_past_the_cap() {
-        let children = super::Children::new(2);
+        let children = Children::new(2);
         let first = children.acquire();
         let second = children.acquire();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -294,5 +394,26 @@ mod tests {
         assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "a released slot unblocks it");
         drop(second);
         let _ = worker.join();
+    }
+
+    #[test]
+    fn waiting_for_a_permit_respects_the_deadline() {
+        let children = Children::new(1);
+        let _held = children.acquire();
+        let started = Instant::now();
+        assert!(children.acquire_until(Duration::from_millis(50)).is_none(), "the permit wait times out");
+        assert!(started.elapsed() < Duration::from_secs(1), "the blocked permit wait is bounded by the deadline");
+    }
+
+    #[test]
+    fn a_large_frame_is_drained_before_waiting_for_the_child() {
+        let script = std::env::temp_dir().join(format!("tfm-large-frame-ffmpeg-{}.sh", std::process::id()));
+        std::fs::write(&script, format!("#!/bin/sh\nhead -c {} /dev/zero\n", FRAME_MAX + 4096))
+            .expect("the script writes");
+        let _ = std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+        let outcome = extract(&script, Path::new("clip.mp4"), ThumbnailBox::clamped(4, 4), Duration::from_secs(2));
+        let _ = std::fs::remove_file(&script);
+        let frame = outcome.expect("a frame over the cap drains instead of timing out");
+        assert_eq!(frame.len(), FRAME_MAX);
     }
 }

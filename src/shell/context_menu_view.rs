@@ -415,14 +415,20 @@ impl ContextMenuView {
                 let _ = click_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
             }
         });
-        // A right click on a row runs it, like the old menu. It also keeps
-        // the menu open over a divider or a disabled row.
+        // A right click on a row runs it, like the old menu, except a main
+        // submenu row always opens its flyout rather than running its primary
+        // action. It also keeps the menu open over a divider or a disabled row.
+        let right_opens_submenu = area == MenuArea::Main && matches!(row, MenuRow::Submenu { enabled: true, .. });
         let right_proxy = proxy.clone();
         root.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
                 cx.stop_propagation();
                 if actionable {
-                    let _ = right_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
+                    if right_opens_submenu {
+                        let _ = right_proxy.send(RuntimeEvent::State(ShellEvent::OpenContextSubmenu(index)));
+                    } else {
+                        let _ = right_proxy.send(RuntimeEvent::ContextMenuActivate { area, index: Some(index) });
+                    }
                 }
             }
         });
@@ -469,9 +475,13 @@ impl ContextMenuView {
         row: u16,
     ) {
         let Some(submenu) = menu.submenu() else {
-            self.submenu_root.visible(false);
-            self.submenu_rows.clear();
-            self.submenu_icons.clear();
+            if self.submenu_root.is_visible() {
+                self.submenu_root.visible(false);
+                self.submenu_root.clear();
+                self.submenu_rows.clear();
+                self.submenu_icons.clear();
+                self.submenu_signature.clear();
+            }
             return;
         };
         // A flyout taller than the viewport is clamped and windowed like the
@@ -611,16 +621,9 @@ fn settings_signature(settings: &ContextMenuSettings) -> Vec<String> {
 }
 
 fn row_signature(rows: &[MenuRow]) -> impl Iterator<Item = String> + '_ {
-    rows.iter().map(|row| match row {
-        MenuRow::Command { label, enabled, shortcut, reason, .. } => {
-            format!("c:{label}:{enabled}:{}:{}", shortcut.as_deref().unwrap_or(""), reason.as_deref().unwrap_or(""))
-        }
-        MenuRow::Submenu { label, enabled, reason, .. } => {
-            format!("s:{label}:{enabled}:{}", reason.as_deref().unwrap_or(""))
-        }
-        MenuRow::Divider => "d".to_owned(),
-        MenuRow::Blank => "b".to_owned(),
-    })
+    // Debug covers every painted field (label, icon, shortcut, danger,
+    // enabled, reason, command id) without delimiter collisions.
+    rows.iter().map(|row| format!("{row:?}"))
 }
 
 /// A framework-boundary gate so input knows an anchored menu is open.
@@ -676,6 +679,7 @@ mod tests {
     use crate::icons::runtime::IconRuntime;
     use crate::keys::config::KeyConfig;
     use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::state::ShellEvent;
     use opentui::prelude::Theme;
     use opentui::testing::TestApp;
     use opentui::widget::Widget;
@@ -1008,5 +1012,140 @@ mod tests {
         app.click(left.saturating_add(width).saturating_sub(2), top.saturating_add(1));
         app.advance(std::time::Duration::from_millis(40));
         assert_eq!(count.get(), 1, "one close event per click");
+    }
+    #[test]
+    fn closing_a_submenu_clears_its_mounted_rows_for_the_next_open() {
+        let app = TestApp::new(100, 30);
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        let mut submenu = Submenu::new("tools".to_owned(), "Tools".to_owned());
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Copy)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.insert(0, MenuEntry::Submenu(id));
+        let viewport = (100, 30);
+        let mut menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport,
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        menu.open_submenu(id);
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        assert_eq!(view.submenu_rows.len(), 2, "a label gap plus the command row");
+        menu.close_submenu();
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        assert!(view.submenu_rows.is_empty());
+        menu.open_submenu(id);
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        assert_eq!(view.submenu_rows.len(), 2, "reopening mounts fresh row widgets");
+    }
+
+    #[test]
+    fn the_row_signature_distinguishes_icon_and_danger_changes() {
+        let mut document = ContextMenuSettings::default();
+        let command =
+            crate::config::context_menu::CustomCommand::new("one".to_owned(), "One".to_owned(), "true".to_owned());
+        let id = command.session;
+        document.upsert_command(command.clone());
+        let first = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport: (100, 30),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        let mut rows = vec![super::MenuRow::Command {
+            command: crate::config::MenuCommand::Custom(id),
+            label: "One".to_owned(),
+            icon: "executable-file".to_owned(),
+            shortcut: None,
+            danger: false,
+            enabled: true,
+            reason: None,
+        }];
+        let first_signature: Vec<String> = super::row_signature(&rows).collect();
+        let old = rows.remove(0);
+        rows.push(match old {
+            super::MenuRow::Command { command, label, shortcut, enabled, reason, .. } => super::MenuRow::Command {
+                command,
+                label,
+                icon: "image-file".to_owned(),
+                shortcut,
+                danger: true,
+                enabled,
+                reason,
+            },
+            other => other,
+        });
+        let second_signature: Vec<String> = super::row_signature(&rows).collect();
+        assert_ne!(first_signature, second_signature);
+        let _ = first.rows();
+    }
+
+    #[test]
+    fn right_clicking_a_submenu_with_a_primary_action_opens_the_flyout() {
+        let app = TestApp::new(100, 30);
+        let proxy = app.proxy();
+        let mut document = ContextMenuSettings::default();
+        document.set_enabled(true);
+        let mut submenu = Submenu::new("open".to_owned(), "Open".to_owned());
+        submenu.set_action(Some(BuiltinCommand::Open));
+        submenu.entries = vec![MenuEntry::builtin(BuiltinCommand::Copy)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        document.layout_mut().files.insert(0, MenuEntry::Submenu(id));
+        let viewport = (100, 30);
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (4, 4),
+            viewport,
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        let mut view = ContextMenuView::new(app.app(), &Theme::dark());
+        sync_menu(&app, &mut view, &menu, &document, viewport);
+        let seen = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&seen);
+        app.app().on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::State(ShellEvent::OpenContextSubmenu(index)) = event {
+                sink.set(Some(*index));
+            }
+        });
+        let frame = app.render();
+        let text = frame.text();
+        let line = text.lines().position(|line| line.contains("Open")).expect("the submenu row");
+        let source = text.lines().nth(line).expect("row");
+        let column = source[..source.find("Open").expect("Open")].chars().count();
+        app.mouse(
+            opentui::prelude::MouseEventKind::Down(opentui::prelude::MouseButton::Right),
+            u16::try_from(column).expect("column"),
+            u16::try_from(line).expect("row"),
+        );
+        let _ = proxy;
+        assert_eq!(seen.get(), Some(0), "the right click asks to open the submenu, not run Open");
     }
 }

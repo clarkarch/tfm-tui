@@ -34,25 +34,44 @@ use crate::panes::session::{self, PaneRecord, Session, TabRecord};
 use crate::panes::tabs::{TabEffect, TabEvent, TabSeed};
 use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// How long navigation must settle before a save runs.
 const SESSION_DEBOUNCE: Duration = Duration::from_millis(400);
 
-/// One rendered document waiting for the worker.
+/// One rendered document waiting for the worker. `bytes` is `None` when no
+/// location is restorable and the stale session file must be removed.
 pub(super) struct SessionJob {
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
     generation: u64,
+}
+
+/// Remove one session file, accepting an absent file or parent.
+fn clear_session_file(path: &Path) -> Result<(), String> {
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let directory = match crate::sys::dir::open_dir(parent) {
+        Ok(directory) => directory,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let name = path.file_name().ok_or_else(|| "the session path has no file name".to_owned())?;
+    match crate::sys::dir::remove_file_at(&directory, Path::new(name)) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The worker body: write one document and report the outcome.
 pub(super) fn processor(proxy: AppProxy) -> impl Fn(SessionJob) + Send + Sync {
     move |job| {
-        let result = session::write_to(&job.path, &job.bytes).map_err(|error| error.to_string());
-        let _ = proxy.send(RuntimeEvent::SessionSaved { generation: job.generation, result });
+        let result = match &job.bytes {
+            Some(bytes) => session::write_to(&job.path, bytes).map_err(|error| error.to_string()),
+            None => clear_session_file(&job.path),
+        };
+        super::listing::send_must_deliver(&proxy, RuntimeEvent::SessionSaved { generation: job.generation, result });
     }
 }
 
@@ -123,7 +142,7 @@ impl ShellRuntime {
         let generation = self.session_generation;
         let proxy = self.proxy.clone();
         self.session_timer = Some(app.set_timeout(SESSION_DEBOUNCE, move |_| {
-            let _ = proxy.send(RuntimeEvent::SessionSaveDue { generation });
+            super::listing::send_must_deliver_ui(&proxy, RuntimeEvent::SessionSaveDue { generation });
         }));
     }
 
@@ -133,25 +152,31 @@ impl ShellRuntime {
             return;
         }
         self.session_timer = None;
-        let Some(document) = restorable_session(self.session_document()) else {
+        if !self.state.restore_session() {
             return;
-        };
+        }
         let Some(environment) = self.places_environment.as_ref() else {
             return;
         };
         let path = session::session_path(environment);
-        let bytes = session::encode(&document).into_bytes();
+        let bytes = restorable_session(self.session_document()).map(|document| session::encode(&document).into_bytes());
         if self.session_pool.is_none() {
             self.session_pool = WorkPool::try_new(1, Arc::new(processor(self.proxy.clone()))).ok().map(Arc::new);
         }
         let Some(pool) = self.session_pool.clone() else {
-            let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
-                crate::notify::Level::Error,
-                "Session not saved",
-                "Couldn't start the worker.",
-            )));
+            super::listing::send_must_deliver_ui(
+                &self.proxy,
+                RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
+                    crate::notify::Level::Error,
+                    "Session not saved",
+                    "Couldn't start the worker.",
+                )),
+            );
             return;
         };
+        // Only the newest document needs writing; earlier queued ones are
+        // dropped when a newer debounce fires.
+        pool.clear();
         pool.enqueue(SessionJob { path, bytes, generation }, Priority::Backlog, Duration::ZERO);
     }
 
@@ -165,11 +190,12 @@ impl ShellRuntime {
         }
     }
 
-    /// Cancel the armed debounce.
+    /// Cancel the armed debounce and retire any already queued due event.
     pub(super) fn cancel_session_timer(&mut self, app: &App) {
         if let Some(timer) = self.session_timer.take() {
             app.cancel_timer(timer);
         }
+        self.session_generation = self.session_generation.saturating_add(1);
     }
 
     /// Replace the launch tab with the restored session, when one reads.
@@ -233,9 +259,11 @@ impl ShellRuntime {
         if !restored.iter().any(|restored| *restored) {
             return false;
         }
-        if restored[1] {
+        if restored[1] || document.split {
             // The saved second pane is the remembered one, never reseeded,
-            // even when the saved document was single.
+            // even when the saved document was single. A split document whose
+            // second pane was unreadable still remembers the split so the
+            // launch tab stays in the right slot instead of being reseeded.
             self.layout.transition(LayoutEvent::Remember);
         }
         self.set_dual_pane(app, document.split);
@@ -255,9 +283,12 @@ impl ShellRuntime {
             self.layout.transition(LayoutEvent::Restore { split: self.layout.is_split(), active: target });
         }
         self.pane_stops_gate.sync(self.layout.stops());
-        self.sync_file_area(app);
-        self.sync_preview(app);
-        self.sync_menu();
+        // One presentation pass keeps focus, native focus, preview, status,
+        // and the menu on the restored active side.
+        self.present_active(app);
+        if self.layout.split_visible() {
+            self.resume_active_tab(app);
+        }
         true
     }
 
@@ -272,18 +303,21 @@ impl ShellRuntime {
         }
     }
 
-    /// Write the newest document synchronously, for quit.
+    /// Write the newest document synchronously, for quit. With nothing
+    /// restorable, remove the stale file so the next launch starts fresh.
     pub(super) fn save_session_now(&mut self) {
         if !self.state.restore_session() {
             return;
         }
-        let Some(document) = restorable_session(self.session_document()) else {
-            return;
-        };
         let Some(environment) = self.places_environment.as_ref() else {
             return;
         };
-        let _ = session::write(environment, &document);
+        if let Some(document) = restorable_session(self.session_document()) {
+            let _ = session::write(environment, &document);
+        } else {
+            let path = session::session_path(environment);
+            let _ = clear_session_file(&path);
+        }
     }
 }
 
@@ -327,6 +361,11 @@ mod tests {
             runtime.borrow().pane(PaneSide::Second).tabs.browser().preferences().view,
             ViewMode::List,
             "the right pane restores with its own preferences, not the left pane's"
+        );
+        assert_eq!(
+            runtime.borrow().view.focused_file_side(),
+            Some(PaneSide::Second),
+            "present_active publishes the restored active pane to the view"
         );
     }
 
@@ -502,5 +541,61 @@ mod tests {
                 .any(|entry| matches!(&entry.location, Location::Directory(path) if path == &child)),
             "the real history before the virtual visit is kept"
         );
+    }
+
+    #[test]
+    fn a_split_document_remembers_the_split_even_when_the_second_pane_is_unreadable() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let first = tree.root.display();
+        let missing = tree.root.join("missing");
+        let missing = missing.display();
+        let directory = tree.places().state_home().join("tfm");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        let document = format!(
+            r#"{{"version":3,"activePane":0,"split":true,"panes":[{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{first}","selected":null}}]}}]}},{{"activeTab":0,"tabs":[{{"cursor":0,"history":[{{"path":"{missing}","selected":null}}]}}]}}]}}"#
+        );
+        std::fs::write(directory.join("session.json"), document).expect("the session writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            assert!(runtime.restore_session(&app), "the readable pane restores");
+            assert!(runtime.layout.is_split(), "the saved split is remembered");
+            assert_eq!(runtime.layout.stored_active(), PaneSide::First);
+        }
+    }
+
+    #[test]
+    fn saving_when_every_tab_is_virtual_clears_the_stale_session() {
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let zip = tree.root.join("a.zip");
+        write_zip(&zip, &[("member.txt", b"x")]);
+        let path = crate::panes::session::session_path(&tree.places());
+        std::fs::create_dir_all(path.parent().expect("state dir")).expect("state dir creates");
+        std::fs::write(&path, b"stale").expect("stale session writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.state.apply_config_change(ConfigChange::RestoreSession(true));
+            runtime.open_tab_at(&app, Location::archive(zip.clone(), std::path::PathBuf::new()), None);
+            runtime.in_pane(&app, PaneSide::Second, false, |this| {
+                this.open_tab_at(&app, Location::archive(zip, std::path::PathBuf::new()), None);
+            });
+        }
+        for side in [PaneSide::First, PaneSide::Second] {
+            app.proxy()
+                .send(crate::shell::runtime::RuntimeEvent::Tab {
+                    side,
+                    input: crate::shell::tab_strip_view::TabInput::Close { index: 0 },
+                })
+                .expect("close sends");
+            app.advance(std::time::Duration::ZERO);
+        }
+        runtime.borrow_mut().save_session_now();
+        assert!(!path.exists(), "the stale file is cleared when nothing is restorable");
     }
 }

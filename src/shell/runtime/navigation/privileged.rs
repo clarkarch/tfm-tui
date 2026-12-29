@@ -48,6 +48,7 @@ impl ShellRuntime {
                 return;
             }
             let cancel = Arc::new(AtomicBool::new(false));
+            let pane_generation = this.active_pane().pane_generation;
             this.active_pane_mut().listing_cancel = Some(Arc::clone(&cancel));
             this.ensure_spinner(app);
             let context = Arc::new(super::super::listing::ListingContext {
@@ -69,6 +70,7 @@ impl ShellRuntime {
                     location: path,
                     generation,
                     side,
+                    pane_generation,
                     epoch,
                     cancel,
                     streamed: this.state.streamed_loading(),

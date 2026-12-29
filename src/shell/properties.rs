@@ -182,10 +182,22 @@ pub enum PropsOutcome {
     Size(Option<DirStats>),
     /// A mode re-read settled.
     Mode(u32),
-    /// A bookmark write settled; `false` reverted it.
-    Bookmark(bool),
-    /// A star write settled; `false` reverted it.
-    Star(bool),
+    /// A chmod write settled with its fresh mode.
+    Applied(u32),
+    /// A bookmark write settled to `on`, or reverted on failure.
+    Bookmark {
+        /// The state the write tried to set.
+        on: bool,
+        /// Whether the write succeeded.
+        ok: bool,
+    },
+    /// A star write settled to `on`, or reverted on failure.
+    Star {
+        /// The state the write tried to set.
+        on: bool,
+        /// Whether the write succeeded.
+        ok: bool,
+    },
     /// A chmod failed with a typed cause.
     ChmodFailed(OpFailure),
 }
@@ -343,7 +355,7 @@ impl Properties {
             actions.push(PropAction::Class(PermClass::You));
             actions.push(PropAction::Class(PermClass::Group));
             actions.push(PropAction::Class(PermClass::Others));
-            if !facts.is_dir && (facts.executable || facts.runnable) {
+            if !facts.is_dir {
                 actions.push(PropAction::Execute);
             }
             let _ = mode;
@@ -440,25 +452,32 @@ impl Properties {
                 self.phase = PropsPhase::Ready;
                 self.mode = Some(mode);
                 self.facts = Some(facts);
+                self.popup = None;
             }
             PropsOutcome::Gone(reason) => {
                 self.phase = PropsPhase::Gone(reason);
                 self.mode = None;
                 self.facts = None;
+                self.popup = None;
             }
             PropsOutcome::Size(stats) => {
                 self.capped = stats.is_none();
                 self.size = stats;
             }
-            PropsOutcome::Mode(mode) => self.mode = Some(mode),
-            PropsOutcome::Bookmark(ok) => {
-                if ok {
-                    self.bookmarked = !self.bookmarked;
+            PropsOutcome::Mode(mode) | PropsOutcome::Applied(mode) => {
+                self.mode = Some(mode);
+                if let Some(facts) = &mut self.facts {
+                    facts.executable = mode & 0o111 != 0;
                 }
             }
-            PropsOutcome::Star(ok) => {
+            PropsOutcome::Bookmark { on, ok } => {
                 if ok {
-                    self.starred = !self.starred;
+                    self.bookmarked = on;
+                }
+            }
+            PropsOutcome::Star { on, ok } => {
+                if ok {
+                    self.starred = on;
                 }
             }
             PropsOutcome::ChmodFailed(_) => {}
@@ -581,9 +600,42 @@ mod tests {
         let mut properties = ready(true, 0o755);
         assert!(!properties.bookmarked());
         assert!(!properties.starred());
-        properties.settle(1, PropsOutcome::Bookmark(false));
+        properties.settle(1, PropsOutcome::Bookmark { on: true, ok: false });
         assert!(!properties.bookmarked(), "a failed bookmark write never turns the icon on");
-        properties.settle(1, PropsOutcome::Star(false));
+        properties.settle(1, PropsOutcome::Star { on: true, ok: false });
         assert!(!properties.starred(), "a failed star write never turns the icon on");
+    }
+    #[test]
+    fn bookmark_and_star_settles_set_the_exact_target_state() {
+        let mut properties = ready(true, 0o644);
+        assert!(properties.settle(1, PropsOutcome::Bookmark { on: true, ok: true }));
+        assert!(properties.bookmarked());
+        assert!(properties.settle(1, PropsOutcome::Bookmark { on: true, ok: true }));
+        assert!(properties.bookmarked(), "a repeated settle does not toggle off");
+        assert!(properties.settle(1, PropsOutcome::Star { on: true, ok: true }));
+        assert!(properties.starred());
+        assert!(properties.settle(1, PropsOutcome::Star { on: true, ok: true }));
+        assert!(properties.starred(), "a repeated star settle does not toggle off");
+        assert!(properties.settle(1, PropsOutcome::Star { on: false, ok: true }));
+        assert!(!properties.starred());
+    }
+
+    #[test]
+    fn a_gone_settle_clears_an_open_permission_popup() {
+        let mut properties = ready(true, 0o755);
+        properties.open_popup(PropAction::Class(PermClass::Group));
+        assert!(properties.popup().is_some());
+        properties.settle(1, PropsOutcome::Gone("gone".to_owned()));
+        assert!(properties.popup().is_none());
+    }
+
+    #[test]
+    fn a_plain_file_offers_the_execute_toggle() {
+        let properties = ready(false, 0o644);
+        assert!(properties.actions().contains(&PropAction::Execute));
+        assert_eq!(properties.facts().map(|facts| facts.executable), Some(false));
+        let mut properties = properties;
+        properties.settle(1, PropsOutcome::Applied(0o755));
+        assert_eq!(properties.facts().map(|facts| facts.executable), Some(true));
     }
 }

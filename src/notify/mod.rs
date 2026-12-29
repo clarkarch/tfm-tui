@@ -23,6 +23,8 @@
 //! - A new duration applies only to new toasts.
 //! - The model revision changes on every visible change so the view only
 //!   rebuilds what moved.
+//! - Expansion freezes the live remainder computed from the tracked deadline,
+//!   never the original duration.
 
 pub mod desktop;
 pub mod model;
@@ -39,6 +41,7 @@ pub use progress::{ProgressSnapshot, ProgressStart, SimpleControl};
 use crate::config::NotificationSettings;
 use crate::config::notification::NotificationVerbosity;
 use desktop::DesktopPolicyState;
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// The notification façade used by the shell.
@@ -49,6 +52,7 @@ pub struct NotificationApi {
     settings: NotificationSettings,
     focused: bool,
     started: Instant,
+    deadlines: HashMap<ToastId, u64>,
 }
 
 impl Default for NotificationApi {
@@ -63,7 +67,14 @@ impl NotificationApi {
     pub fn new(settings: NotificationSettings) -> Self {
         let mut model = ToastModel::default();
         apply_settings(&mut model, settings);
-        Self { model, desktop: DesktopPolicyState::default(), settings, focused: true, started: Instant::now() }
+        Self {
+            model,
+            desktop: DesktopPolicyState::default(),
+            settings,
+            focused: true,
+            started: Instant::now(),
+            deadlines: HashMap::new(),
+        }
     }
 
     /// The model projection.
@@ -98,6 +109,27 @@ impl NotificationApi {
 
     fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Track the live expiry deadline for each returned model effect.
+    fn recorded(&mut self, effects: Vec<Effect>) -> Vec<Effect> {
+        let now = self.now_ms();
+        for effect in &effects {
+            match effect {
+                Effect::ArmExpiry { id, after_ms, .. } => {
+                    self.deadlines.insert(*id, now.saturating_add(*after_ms));
+                }
+                Effect::CancelExpiry(id) | Effect::Fade { id, .. } | Effect::Removed(id) => {
+                    self.deadlines.remove(id);
+                }
+                Effect::Sync
+                | Effect::CancelCollapse(_)
+                | Effect::ArmCollapse { .. }
+                | Effect::OverflowChanged
+                | Effect::DesktopNotice { .. } => {}
+            }
+        }
+        effects
     }
 
     fn desktop_effect(&mut self, outcome: Option<DesktopOutcome>, title: &str, message: &str) -> Option<Effect> {
@@ -135,7 +167,7 @@ impl NotificationApi {
             };
             effects.push(effect);
         }
-        effects
+        self.recorded(effects)
     }
 
     /// Push one desktop-only notice.
@@ -145,73 +177,92 @@ impl NotificationApi {
 
     /// Add a hold reason.
     pub fn hold(&mut self, id: ToastId, reason: HoldReason, remaining_ms: u64) -> Vec<Effect> {
-        self.model.hold(id, reason, remaining_ms)
+        let effects = self.model.hold(id, reason, remaining_ms);
+        self.recorded(effects)
     }
 
     /// Remove a hold reason.
     pub fn release(&mut self, id: ToastId, reason: HoldReason) -> Vec<Effect> {
-        self.model.release(id, reason)
+        let effects = self.model.release(id, reason);
+        self.recorded(effects)
     }
 
-    /// Expand or collapse one toast.
+    /// Expand or collapse one toast, freezing the live timer remainder.
     pub fn toggle_expand(&mut self, id: ToastId) -> Vec<Effect> {
-        self.model.toggle_expand(id)
+        let now = self.now_ms();
+        let remaining = self
+            .deadlines
+            .get(&id)
+            .map_or_else(|| self.model.remaining_ms(id).unwrap_or(0), |deadline| deadline.saturating_sub(now));
+        let effects = self.model.toggle_expand_at(id, remaining);
+        self.recorded(effects)
     }
 
     /// Collapse one expanded toast.
     pub fn collapse(&mut self, id: ToastId, generation: u64) -> Vec<Effect> {
-        self.model.collapse(id, Some(generation))
+        let effects = self.model.collapse(id, Some(generation));
+        self.recorded(effects)
     }
 
     /// Expire one timed toast.
     pub fn expire(&mut self, id: ToastId, generation: u64) -> Vec<Effect> {
-        self.model.expire(id, generation)
+        let effects = self.model.expire(id, generation);
+        self.recorded(effects)
     }
 
     /// Dismiss one toast.
     pub fn dismiss(&mut self, id: ToastId) -> Vec<Effect> {
-        self.model.dismiss(id)
+        let effects = self.model.dismiss(id);
+        self.recorded(effects)
     }
 
     /// Dismiss every toast.
     pub fn dismiss_all(&mut self) -> Vec<Effect> {
-        self.model.dismiss_all()
+        let effects = self.model.dismiss_all();
+        self.recorded(effects)
     }
 
     /// Remove every toast immediately.
     pub fn clear(&mut self) -> Vec<Effect> {
-        self.model.clear()
+        let effects = self.model.clear();
+        self.recorded(effects)
     }
 
     /// Finish one fade.
     pub fn fade_finished(&mut self, id: ToastId, token: u64) -> Vec<Effect> {
-        self.model.fade_finished(id, token)
+        let effects = self.model.fade_finished(id, token);
+        self.recorded(effects)
     }
 
     /// Re-wrap for a new viewport.
     pub fn relayout(&mut self, width: u16, height: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        self.model.relayout(width, height, measure)
+        let effects = self.model.relayout(width, height, measure);
+        self.recorded(effects)
     }
 
     /// Set the card border chrome and re-wrap the stack.
     pub fn set_border(&mut self, border: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        self.model.set_border(border, measure)
+        let effects = self.model.set_border(border, measure);
+        self.recorded(effects)
     }
 
     /// Apply a terminal focus change.
     pub fn focus_changed(&mut self, focused: bool, remaining: &dyn Fn(ToastId) -> u64) -> Vec<Effect> {
         self.focused = focused;
-        self.model.focus_changed(focused, remaining)
+        let effects = self.model.focus_changed(focused, remaining);
+        self.recorded(effects)
     }
 
     /// Start one progress toast.
     pub fn progress_started(&mut self, start: ProgressStart<'_>) -> (ToastId, Vec<Effect>) {
-        self.model.progress_started(start)
+        let (id, effects) = self.model.progress_started(start);
+        (id, self.recorded(effects))
     }
 
     /// Apply one progress event.
     pub fn progress(&mut self, id: ToastId, event: ProgressEvent, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        self.model.progress(id, event, measure)
+        let effects = self.model.progress(id, event, measure);
+        self.recorded(effects)
     }
 }
 
@@ -303,6 +354,26 @@ mod tests {
         assert_ne!(effects, Vec::new());
         assert!(api.model().toasts().iter().any(|toast| matches!(toast.kind(), ToastKind::Progress { .. })));
     }
+    #[test]
+    fn expanding_a_toast_freezes_the_elapsed_remainder() {
+        let mut api = NotificationApi::new(always_settings(NotificationVerbosity::All));
+        let _ = api.push(ToastDraft::sentence(Level::Info, "word ".repeat(80)), 80, 24, &width);
+        let id = api.model().toasts()[0].id();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let expanded = api.toggle_expand(id);
+        assert!(expanded.iter().any(|effect| matches!(effect, Effect::ArmCollapse { .. })));
+        let collapsed = api.toggle_expand(id);
+        let remaining = collapsed
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::ArmExpiry { after_ms, .. } => Some(*after_ms),
+                _ => None,
+            })
+            .expect("collapse resumes the frozen remainder");
+        assert!(remaining <= 2940, "the elapsed 60 ms is not restored: {remaining}");
+        assert!(remaining > 0);
+    }
+
     #[test]
     fn set_settings_carries_the_animation_toggle_to_the_model() {
         let mut api = NotificationApi::new(NotificationSettings::new(3000, DesktopNoticePolicy::Auto, true));

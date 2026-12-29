@@ -16,6 +16,8 @@ use crate::sys::file::File;
 use crate::sys::{file, proc};
 use crate::work::{PhaseView, Priority, WorkPool};
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -132,27 +134,35 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
     // grows without bound.
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    if let Some(pipe) = stdout.as_ref() {
-        proc::set_nonblock(pipe).map_err(|error| Fault::message(error.to_string()))?;
+    if let Some(pipe) = stdout.as_ref()
+        && let Err(error) = proc::set_nonblock(pipe)
+    {
+        stop_child(&mut child);
+        return Err(Fault::message(error.to_string()));
     }
-    if let Some(pipe) = stderr.as_ref() {
-        proc::set_nonblock(pipe).map_err(|error| Fault::message(error.to_string()))?;
+    if let Some(pipe) = stderr.as_ref()
+        && let Err(error) = proc::set_nonblock(pipe)
+    {
+        stop_child(&mut child);
+        return Err(Fault::message(error.to_string()));
     }
     let mut out = Vec::new();
     let mut err = Vec::new();
 
     let started = std::time::Instant::now();
     let status: Option<ExitStatus> = loop {
-        drain(stdout.as_ref(), &mut out, STDOUT_MAX)?;
-        drain(stderr.as_ref(), &mut err, STDERR_MAX)?;
+        if let Err(error) =
+            drain(stdout.as_ref(), &mut out, STDOUT_MAX).and_then(|()| drain(stderr.as_ref(), &mut err, STDERR_MAX))
+        {
+            stop_child(&mut child);
+            return Err(error);
+        }
         if controls.cancelled() {
-            let _ = proc::kill_group(child.id());
-            let _ = proc::wait_child(&mut child);
+            stop_child(&mut child);
             return Err(Fault::Cancelled);
         }
         if started.elapsed() >= spec.timeout {
-            let _ = proc::kill_group(child.id());
-            let _ = proc::wait_child(&mut child);
+            stop_child(&mut child);
             return Err(Fault::TimedOut);
         }
         match child.try_wait() {
@@ -163,15 +173,18 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
             Err(error) => {
                 // A failed poll must not orphan the child: kill the group and
                 // reap it, exactly like the cancel and timeout arms.
-                let _ = proc::kill_group(child.id());
-                let _ = proc::wait_child(&mut child);
+                stop_child(&mut child);
                 return Err(Fault::message(error.to_string()));
             }
         }
     };
     // Whatever the child wrote before it exited is still in the pipes.
-    drain(stdout.as_ref(), &mut out, STDOUT_MAX)?;
-    drain(stderr.as_ref(), &mut err, STDERR_MAX)?;
+    if let Err(error) =
+        drain(stdout.as_ref(), &mut out, STDOUT_MAX).and_then(|()| drain(stderr.as_ref(), &mut err, STDERR_MAX))
+    {
+        stop_child(&mut child);
+        return Err(error);
+    }
     let stdout = String::from_utf8_lossy(&out).into_owned();
     let stderr = String::from_utf8_lossy(&err).into_owned();
     if spec.mode == CommandMode::Capture {
@@ -186,6 +199,12 @@ pub(super) fn run(sink: &super::EventSink, controls: &OpControls, id: OpId, spec
         }
         None => Err(Fault::message("The command did not finish.")),
     }
+}
+
+/// Kills the child's process group and reaps the child.
+fn stop_child(child: &mut Child) {
+    let _ = proc::kill_group(child.id());
+    let _ = proc::wait_child(child);
 }
 
 /// Drain one child pipe into `out`, keeping at most `cap` bytes.
@@ -285,11 +304,59 @@ pub fn run_once_with_timeout(argv: &[OsString], directory: &Path, timeout: Durat
 }
 
 /// Quotes one argument as a POSIX shell word.
+///
+/// Valid UTF-8 bytes, including control characters, stay in single quotes.
+/// Non-UTF-8 bytes are emitted through `$(printf '\ooo')`, so the returned
+/// UTF-8 text still hands the shell the exact original path bytes.
 #[must_use]
 pub fn shell_quote(value: &OsStr) -> String {
-    let text = value.to_string_lossy();
-    let mut out = String::from("'");
-    for character in text.chars() {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return "''".to_owned();
+    }
+    let mut out = String::new();
+    let mut literal = String::new();
+    let mut special = Vec::new();
+    let mut at = 0_usize;
+    while let Some(rest) = bytes.get(at..)
+        && !rest.is_empty()
+    {
+        let (text, valid) = match std::str::from_utf8(rest) {
+            Ok(text) => (text, text.len()),
+            Err(error) => {
+                let length = error.valid_up_to();
+                let text = rest.get(..length).and_then(|slice| std::str::from_utf8(slice).ok()).unwrap_or_default();
+                (text, length)
+            }
+        };
+        for character in text.chars() {
+            flush_special(&mut out, &mut special);
+            literal.push(character);
+        }
+        at = at.saturating_add(valid);
+        if let Some(tail) = bytes.get(at..)
+            && !tail.is_empty()
+        {
+            let invalid = std::str::from_utf8(tail).err().and_then(|error| error.error_len()).unwrap_or(tail.len());
+            let bad = tail.get(..invalid).unwrap_or(tail);
+            flush_literal(&mut out, &mut literal);
+            special.extend_from_slice(bad);
+            flush_special(&mut out, &mut special);
+            at = at.saturating_add(bad.len());
+        }
+    }
+    flush_literal(&mut out, &mut literal);
+    flush_special(&mut out, &mut special);
+    out
+}
+
+/// Flushes one run of printable text as a single-quoted shell segment.
+fn flush_literal(out: &mut String, literal: &mut String) {
+    if literal.is_empty() {
+        return;
+    }
+    out.push('\'');
+    for character in literal.chars() {
         if character == '\'' {
             out.push_str("'\\''");
         } else {
@@ -297,7 +364,19 @@ pub fn shell_quote(value: &OsStr) -> String {
         }
     }
     out.push('\'');
-    out
+    literal.clear();
+}
+
+/// Flushes one run of raw bytes as a quoted printf command substitution.
+fn flush_special(out: &mut String, special: &mut Vec<u8>) {
+    if special.is_empty() {
+        return;
+    }
+    out.push_str("\"$(printf '");
+    for byte in special.drain(..) {
+        let _ = write!(out, "\\{byte:03o}");
+    }
+    out.push_str("')\"");
 }
 
 #[cfg(test)]
@@ -309,6 +388,16 @@ mod tests {
     #[test]
     fn shell_quoting_survives_a_quote() {
         assert_eq!(shell_quote(OsStr::new("a'b")), "'a'\\''b'");
+    }
+
+    #[test]
+    fn shell_quoting_preserves_non_utf8_and_control_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"/t/a\xff\nb\x01");
+        let quoted = shell_quote(raw);
+        let line = format!("printf '%s' {quoted}");
+        let output = std::process::Command::new("sh").arg("-c").arg(line).output().expect("the shell runs");
+        assert_eq!(output.stdout, b"/t/a\xff\nb\x01");
     }
 
     #[test]
@@ -532,6 +621,29 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("the detached marker never appeared");
+    }
+
+    #[test]
+    fn a_huge_captured_stderr_is_truncated_at_the_cap() {
+        use super::{CommandMode, CommandSpec, STDERR_MAX, run};
+        use std::sync::{Arc, Mutex};
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = Arc::clone(&events);
+        let sink: crate::ops::EventSink = Arc::new(move |event| {
+            if let crate::ops::OpEvent::CommandOutput { stderr, .. } = event {
+                sink_events.lock().expect("lock").push(stderr.len());
+            }
+        });
+        let controls = crate::ops::OpControls::default();
+        let argv = vec![OsString::from("sh"), OsString::from("-c"), OsString::from("head -c 600000 /dev/zero >&2")];
+        let spec = CommandSpec::new(
+            argv,
+            std::path::PathBuf::from("/"),
+            CommandMode::Capture,
+            std::time::Duration::from_secs(10),
+        );
+        assert!(run(&sink, &controls, crate::ops::OpId::new(11), &spec).is_ok());
+        assert_eq!(events.lock().expect("lock").first(), Some(&STDERR_MAX));
     }
 
     #[test]

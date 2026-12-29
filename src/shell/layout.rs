@@ -206,6 +206,23 @@ impl ShellLayout {
         ui_style: UiStyle,
         title: crate::config::SidebarTitle,
     ) -> (u16, u16) {
+        self.sidebar_content_size_with_notice(viewport, terminal, ui_style, title, GLOBAL_CHROME_ROWS)
+    }
+
+    /// The sidebar body size with the live notice row count.
+    ///
+    /// A hidden notice gives its row back to the sidebar; the default
+    /// [`Self::sidebar_content_size`] keeps one reserved row for callers that
+    /// predate the notice count.
+    #[must_use]
+    pub(crate) fn sidebar_content_size_with_notice(
+        self,
+        viewport: ShellViewport,
+        terminal: TerminalSpace,
+        ui_style: UiStyle,
+        title: crate::config::SidebarTitle,
+        notice_rows: u16,
+    ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (0, 0),
             UiStyle::Outline => (2, 2),
@@ -216,7 +233,7 @@ impl ShellLayout {
         let terminal_rows = if terminal.takes_workspace_rows() { self.terminal_height } else { 0 };
         let height = viewport
             .height
-            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(notice_rows)
             .saturating_sub(terminal_rows)
             .saturating_sub(title.height())
             .saturating_sub(vertical_chrome);
@@ -271,6 +288,36 @@ impl ShellLayout {
         status_rows: u16,
         tab_rows: u16,
     ) -> (u16, u16) {
+        self.pane_content_size_with_notice(
+            viewport,
+            split,
+            side,
+            terminal_open,
+            ui_style,
+            status_rows,
+            tab_rows,
+            GLOBAL_CHROME_ROWS,
+        )
+    }
+
+    /// The file body size with the live notice row count.
+    ///
+    /// The row arithmetic subtracts the actual notice rows, the directory bar,
+    /// the status and tab rows, the drawer, and the style border.
+    #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "one geometry formula, each input a distinct layout fact")]
+    #[allow(clippy::fn_params_excessive_bools, reason = "terminal_open and split are independent layout facts")]
+    pub(crate) fn pane_content_size_with_notice(
+        self,
+        viewport: ShellViewport,
+        split: bool,
+        side: PaneSide,
+        terminal_open: bool,
+        ui_style: UiStyle,
+        status_rows: u16,
+        tab_rows: u16,
+        notice_rows: u16,
+    ) -> (u16, u16) {
         let (horizontal_chrome, vertical_chrome) = match ui_style {
             UiStyle::Solid => (2, 0),
             UiStyle::Outline => (4, 2),
@@ -278,7 +325,7 @@ impl ShellLayout {
         let width = self.file_columns(viewport, split).width(side).saturating_sub(horizontal_chrome);
         let height = viewport
             .height
-            .saturating_sub(GLOBAL_CHROME_ROWS)
+            .saturating_sub(notice_rows)
             .saturating_sub(if terminal_open { self.terminal_height } else { 0 })
             .saturating_sub(1)
             .saturating_sub(status_rows)
@@ -1140,6 +1187,32 @@ mod tests {
 
         let (_, bare) = layout.preview_content_size(viewport, TerminalSpace::Closed, UiStyle::Solid, 0, 1);
         assert_eq!(bare, height + 2, "a hidden header gives its rows to the body");
+    }
+
+    #[test]
+    fn a_hidden_notice_gives_its_row_back_to_the_sidebar_and_file_body() {
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, true, 24, false, 40, 12);
+        let (_, sidebar_hidden) = layout.sidebar_content_size_with_notice(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Tfm,
+            0,
+        );
+        let (_, sidebar_shown) = layout.sidebar_content_size_with_notice(
+            viewport,
+            TerminalSpace::Closed,
+            UiStyle::Solid,
+            crate::config::SidebarTitle::Tfm,
+            1,
+        );
+        assert_eq!(sidebar_hidden, sidebar_shown + 1, "only a visible notice costs a sidebar row");
+        let (_, files_hidden) =
+            layout.pane_content_size_with_notice(viewport, false, PaneSide::First, false, UiStyle::Solid, 0, 0, 0);
+        let (_, files_shown) =
+            layout.pane_content_size_with_notice(viewport, false, PaneSide::First, false, UiStyle::Solid, 0, 0, 1);
+        assert_eq!(files_hidden, files_shown + 1, "only a visible notice costs a file row");
     }
 
     #[test]

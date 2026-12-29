@@ -1,16 +1,28 @@
-//! The one external archive lister, for exotic tar filters.
+//! The external archive filter, for exotic tar formats.
 //!
 //! lz4, lzo, lz, brotli, and compress have no in-process codec here, so one
 //! filter program decompresses the archive. The decoded stream then goes
 //! through the same in-process tar reader every other tar format uses, so
-//! listing, sanitizing, and the member caps are identical. Only reading member
-//! data stays unsupported, because it would need a second helper process.
+//! listing, member reads, sanitizing, and the member caps are identical. A
+//! data pass spawns its own filter process; listing spawns one per archive.
+//!
+//! ## Invariants
+//!
+//! - An external lister runs once per archive, never once per member.
+//! - A filter stream observes the caller's cancel flag, a read deadline, and a
+//!   guaranteed reap on drop.
 
-use super::member::{MemberChunk, MemberData, ReadReport, Selection};
-use super::reader::{ArchiveError, MemberSource, RawMember};
+use super::member::{MemberChunk, MemberData, ReadReport, Selection, read_tar_selected};
+use super::reader::{self, ArchiveError, MemberSource, RawMember};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// The longest one filter stream read may wait for the child to produce data.
+pub const FILTER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One external lister job for an exotic tar filter no chosen codec reads.
 pub(super) struct ExternalTarSource {
@@ -24,11 +36,8 @@ impl MemberSource for ExternalTarSource {
         sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
     ) -> Result<(), ArchiveError> {
         let filter = ExternalFilter::from_path(&self.file).ok_or(ArchiveError::Unsupported)?;
-        // The decompressor gets its own flag: the tar walk checks the caller's
-        // `cancel` between members, the same granularity the old line reader
-        // had. A blocked pipe read was never interruptible either way.
-        let stream = decompress(&self.file, filter, std::sync::Arc::new(AtomicBool::new(false)))?;
-        list_tar(Box::new(stream), cancel, sink)
+        let mut stream = decompress_borrowed(&self.file, filter, cancel)?;
+        list_tar(&mut stream, cancel, sink)
     }
 }
 
@@ -37,24 +46,23 @@ impl MemberSource for ExternalTarSource {
 /// The in-process tar reader keeps every name as raw bytes, so a newline, a
 /// backslash, or a non-UTF-8 name lists exactly as the archive stores it.
 fn list_tar(
-    reader: Box<dyn std::io::Read>,
+    reader: &mut dyn std::io::Read,
     cancel: &AtomicBool,
     sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
 ) -> Result<(), ArchiveError> {
-    let mut tar = super::reader::TarSource { reader };
-    tar.for_each_member(cancel, sink)
+    reader::list_tar(reader, cancel, sink)
 }
 
 impl MemberData for ExternalTarSource {
     fn read_selected(
         &mut self,
-        _selection: &Selection,
-        _cancel: &AtomicBool,
-        _sink: &mut dyn FnMut(MemberChunk<'_>) -> Result<(), ArchiveError>,
+        selection: &Selection,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(MemberChunk<'_>) -> Result<(), ArchiveError>,
     ) -> Result<ReadReport, ArchiveError> {
-        // An external lister can only list; reading its member data would need a
-        // second helper process and its own exit-code semantics.
-        Err(ArchiveError::Unsupported)
+        let filter = ExternalFilter::from_path(&self.file).ok_or(ArchiveError::Unsupported)?;
+        let mut stream = decompress_borrowed(&self.file, filter, cancel)?;
+        read_tar_selected(&mut stream, selection, cancel, sink)
     }
 }
 
@@ -208,25 +216,43 @@ pub fn tar_available() -> bool {
 /// One external decompressor's stdout, with cancel checks and a guaranteed reap.
 ///
 /// Dropping the stream kills and waits for the child, so a cancelled or
-/// abandoned read never leaves a process behind.
-pub struct FilterStream {
+/// abandoned read never leaves a process behind. A read polls the pipe in
+/// small slices, so a caller's cancel handle and the read deadline both stop a
+/// wedged decompressor.
+pub struct FilterStream<'a> {
     child: Option<Child>,
     stdout: std::process::ChildStdout,
-    cancel: std::sync::Arc<AtomicBool>,
+    cancel: CancelRef<'a>,
 }
 
-impl std::fmt::Debug for FilterStream {
+/// The cancel flag one filter stream observes: shared for an owned token or
+/// borrowed for a synchronous listing pass.
+enum CancelRef<'a> {
+    Owned(Arc<AtomicBool>),
+    Borrowed(&'a AtomicBool),
+}
+
+impl CancelRef<'_> {
+    fn load(&self) -> bool {
+        match self {
+            Self::Owned(flag) => flag.load(Ordering::Relaxed),
+            Self::Borrowed(flag) => flag.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl std::fmt::Debug for FilterStream<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("FilterStream")
             .field("child", &self.child)
             .field("stdout", &self.stdout)
-            .field("cancel", &self.cancel)
+            .field("cancelled", &self.cancel.load())
             .finish()
     }
 }
 
-impl FilterStream {
+impl FilterStream<'_> {
     /// Wait for the decompressor and surface a non-zero exit.
     ///
     /// A filter that failed after printing a partial stream is a corrupt
@@ -242,20 +268,35 @@ impl FilterStream {
     }
 }
 
-impl std::io::Read for FilterStream {
+impl std::io::Read for FilterStream<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(std::io::Error::other("archive decompression cancelled"));
+        let deadline = Instant::now() + FILTER_READ_TIMEOUT;
+        loop {
+            if self.cancel.load() {
+                return Err(std::io::Error::other("archive decompression cancelled"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "archive decompression timed out"));
+            }
+            let wait = remaining.min(Duration::from_millis(50));
+            let timeout = Timespec::try_from(wait).map_err(std::io::Error::other)?;
+            let mut descriptors = [PollFd::new(&self.stdout, PollFlags::IN)];
+            match poll(&mut descriptors, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(error) => return Err(std::io::Error::from(error)),
+            }
+            let read = std::io::Read::read(&mut self.stdout, buffer)?;
+            if read == 0 {
+                self.reap()?;
+            }
+            return Ok(read);
         }
-        let read = std::io::Read::read(&mut self.stdout, buffer)?;
-        if read == 0 {
-            self.reap()?;
-        }
-        Ok(read)
     }
 }
 
-impl Drop for FilterStream {
+impl Drop for FilterStream<'_> {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -274,11 +315,11 @@ impl Drop for FilterStream {
 ///
 /// [`ArchiveError::ToolMissing`] when the program is not installed, or
 /// [`ArchiveError::Tool`] when it cannot be spawned or has no stdout.
-pub fn decompress(
+fn spawn_filter<'a>(
     archive: &Path,
     filter: ExternalFilter,
-    cancel: std::sync::Arc<AtomicBool>,
-) -> Result<FilterStream, ArchiveError> {
+    cancel: CancelRef<'a>,
+) -> Result<FilterStream<'a>, ArchiveError> {
     use std::process::{Command, Stdio};
     let archive = std::path::absolute(archive).unwrap_or_else(|_| archive.to_path_buf());
     let mut child = Command::new(filter.program())
@@ -299,6 +340,33 @@ pub fn decompress(
     Ok(FilterStream { child: Some(child), stdout, cancel })
 }
 
+/// Spawn one filter program observing a borrowed cancel flag.
+///
+/// # Errors
+///
+/// As [`decompress`].
+pub fn decompress_borrowed<'a>(
+    archive: &Path,
+    filter: ExternalFilter,
+    cancel: &'a AtomicBool,
+) -> Result<FilterStream<'a>, ArchiveError> {
+    spawn_filter(archive, filter, CancelRef::Borrowed(cancel))
+}
+
+/// Spawn one filter program observing a shared cancel token.
+///
+/// # Errors
+///
+/// [`ArchiveError::ToolMissing`] when the program is not installed, or
+/// [`ArchiveError::Tool`] when it cannot be spawned or has no stdout.
+pub fn decompress(
+    archive: &Path,
+    filter: ExternalFilter,
+    cancel: Arc<AtomicBool>,
+) -> Result<FilterStream<'static>, ArchiveError> {
+    spawn_filter(archive, filter, CancelRef::Owned(cancel))
+}
+
 /// Open one exotic-filter tar as an ordinary in-process member source.
 ///
 /// Only the decompression is external; the tar walk, sanitizer, link policy,
@@ -308,13 +376,10 @@ pub fn decompress(
 ///
 /// [`ArchiveError::Unsupported`] for an unknown suffix, or the error of
 /// [`decompress`].
-pub fn open_exotic_tar(
-    archive: &Path,
-    cancel: std::sync::Arc<AtomicBool>,
-) -> Result<Box<dyn MemberSource>, ArchiveError> {
+pub fn open_exotic_tar(archive: &Path, cancel: Arc<AtomicBool>) -> Result<Box<dyn MemberSource>, ArchiveError> {
     let filter = ExternalFilter::from_path(archive).ok_or(ArchiveError::Unsupported)?;
     let stream = decompress(archive, filter, cancel)?;
-    Ok(Box::new(super::reader::TarSource { reader: Box::new(stream) }))
+    Ok(Box::new(reader::TarSource { reader: Box::new(stream) }))
 }
 
 /// Create one exotic-filter tar with one external process.
@@ -366,7 +431,7 @@ pub fn create_tar(
     let mut outcome = Ok(());
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             outcome = Err(ArchiveError::Cancelled);
             break;
         }
@@ -409,8 +474,9 @@ fn settle_child(child: &mut Child, outcome: Result<(), ArchiveError>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::{EXTERNAL_FILTERS, ExternalFilter, FilterStream};
+    use crate::fs::archive::member::{MemberChunk, Selection};
     use std::io::Read;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -420,7 +486,7 @@ mod tests {
             assert_ne!(filter.suffix(), "");
             assert_ne!(filter.program(), "");
             assert!(!filter.tar_flags().is_empty(), "every filter selects a tar flag");
-            let path = std::path::PathBuf::from(format!("a.{}", filter.suffix().to_ascii_uppercase()));
+            let path = PathBuf::from(format!("a.{}", filter.suffix().to_ascii_uppercase()));
             assert_eq!(ExternalFilter::from_path(&path), Some(filter), "the suffix maps case-insensitively");
         }
         assert_eq!(ExternalFilter::from_path(Path::new("a.tar.gz")), None);
@@ -436,7 +502,11 @@ mod tests {
             .spawn()
             .expect("the fixture child");
         let stdout = child.stdout.take().expect("the piped stdout");
-        let mut stream = FilterStream { child: Some(child), stdout, cancel: Arc::new(AtomicBool::new(false)) };
+        let mut stream = FilterStream {
+            child: Some(child),
+            stdout,
+            cancel: super::CancelRef::Owned(Arc::new(AtomicBool::new(false))),
+        };
         let mut buffer = [0_u8; 1];
 
         let error = stream.read(&mut buffer).expect_err("a non-zero exit is not a clean end");
@@ -464,7 +534,8 @@ mod tests {
             builder.finish().expect("the tar finishes");
         }
         let mut names = Vec::new();
-        super::list_tar(Box::new(std::io::Cursor::new(bytes)), &AtomicBool::new(false), &mut |raw| {
+        let mut reader = std::io::Cursor::new(bytes);
+        super::list_tar(&mut reader, &AtomicBool::new(false), &mut |raw| {
             names.push(raw.name);
             Ok(())
         })
@@ -474,5 +545,86 @@ mod tests {
             names,
             vec![OsString::from("line\nbreak.txt"), OsString::from_vec(vec![b'r', 0xff, b'.', b'b', b'i', b'n'])]
         );
+    }
+
+    #[test]
+    fn a_cancelled_filter_stream_reports_cancellation() {
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("printf x; sleep 5")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the fixture child");
+        let stdout = child.stdout.take().expect("the piped stdout");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut stream = FilterStream { child: Some(child), stdout, cancel: super::CancelRef::Owned(cancel) };
+        let mut buffer = [0_u8; 4];
+        assert!(stream.read(&mut buffer).is_err(), "the caller's flag stops the read");
+    }
+
+    #[test]
+    fn an_exotic_tar_reads_selected_members_and_previews_like_an_in_process_one() {
+        let filter = ExternalFilter::Lzma;
+        if !filter.available() || !super::tar_available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("tfm-archive-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("tree")).expect("the tree");
+        std::fs::write(root.join("tree/a.txt"), b"alpha").expect("the file");
+        std::fs::write(root.join("tree/b.txt"), b"beta").expect("the file");
+        let raw = root.join("raw.tar");
+        let raw_file = std::fs::File::create(&raw).expect("the raw tar");
+        let mut builder = tar::Builder::new(raw_file);
+        builder.append_dir_all("tree", root.join("tree")).expect("the tree");
+        builder.finish().expect("the raw tar finishes");
+        let archive = root.join("a.tar.lzma");
+        let output = std::fs::File::create(&archive).expect("the archive");
+        let status = std::process::Command::new("lzma")
+            .arg("-c")
+            .arg(&raw)
+            .stdout(std::process::Stdio::from(output))
+            .status()
+            .expect("lzma runs");
+        assert!(status.success());
+
+        let mut source = crate::fs::archive::reader::open_archive(&archive).expect("the archive opens");
+        let mut names = Vec::new();
+        let mut sink = |raw: crate::fs::archive::reader::RawMember| {
+            names.push(raw.name);
+            Ok(())
+        };
+        crate::fs::archive::reader::MemberSource::for_each_member(&mut *source, &AtomicBool::new(false), &mut sink)
+            .expect("the exotic tar lists");
+        assert!(names.iter().any(|name| name == "tree/a.txt"));
+
+        let mut source = crate::fs::archive::reader::open_archive(&archive).expect("the archive opens");
+        let mut data = Vec::new();
+        source
+            .read_selected(
+                &Selection::Only([PathBuf::from("tree/a.txt")].into_iter().collect()),
+                &AtomicBool::new(false),
+                &mut |chunk| {
+                    if let MemberChunk::Data(bytes) = chunk {
+                        data.extend_from_slice(bytes);
+                    }
+                    Ok(())
+                },
+            )
+            .expect("the selected member reads");
+        assert_eq!(data, b"alpha", "read_selected uses the same decoded tar");
+
+        let cache = crate::fs::archive::ArchiveIndexCache::default();
+        let address = PathBuf::from(crate::fs::archive::scheme::format(&archive, Path::new("tree/b.txt")));
+        let (_, content) =
+            crate::preview::read_file(&address, 64, &crate::preview::SudoRead, Some(&cache), &AtomicBool::new(false));
+        assert!(
+            matches!(content, crate::preview::PreviewContent::Text { ref head } if head.text == "beta"),
+            "{content:?}"
+        );
+        let (_, root_content) =
+            crate::preview::read_file(&archive, 64, &crate::preview::SudoRead, Some(&cache), &AtomicBool::new(false));
+        assert!(matches!(root_content, crate::preview::PreviewContent::Folder(_)), "the root projects too");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -35,8 +35,12 @@ pub(super) fn build_icon_runtime(app: &App, ui: UiSettings, cache_mode: crate::c
 /// Reading the live session lets the caller pick up the real capability after
 /// the terminal reports itself.
 pub(super) fn graphics_support_from_app(app: &App) -> GraphicsSupport {
-    let term = std::env::var("TERM").ok();
     let capabilities = app.session().capabilities().ok();
+    // A reported session capability is authoritative over the process TERM,
+    // which may describe the runner rather than the session (a headless test
+    // session can report no terminal name while the process TERM is dumb).
+    // Consult the process only when the session cannot report capabilities.
+    let term = if capabilities.is_some() { None } else { std::env::var("TERM").ok() };
     graphics_support_from_parts(term.as_deref(), capabilities.as_ref(), tmux_image_protocol())
 }
 
@@ -252,8 +256,50 @@ impl ShellRuntime {
 #[cfg(test)]
 mod tests {
     use super::{graphics_support_from_parts, tmux_protocol_from};
+    use crate::icons::runtime::GraphicsSupport;
     use opentui::native::{Capabilities, ImageProtocol};
     use std::ffi::OsString;
+
+    #[test]
+    fn a_session_terminal_name_outranks_the_process_term() {
+        let headless = Capabilities { terminal_name: "xterm-256color".to_owned(), ..Default::default() };
+        let iterm = Capabilities { terminal_name: "iTerm.app".to_owned(), ..Default::default() };
+        let without_name = Capabilities::default();
+
+        assert!(matches!(
+            graphics_support_from_parts(Some("dumb"), Some(&headless), None),
+            GraphicsSupport::RasterCapable { .. }
+        ));
+        assert!(matches!(
+            graphics_support_from_parts(Some("dumb"), Some(&iterm), None),
+            GraphicsSupport::RasterCapable { .. }
+        ));
+        assert_eq!(
+            graphics_support_from_parts(Some("dumb"), Some(&without_name), None),
+            GraphicsSupport::TextOnly,
+            "an unnamed capability falls back to TERM"
+        );
+        assert_eq!(
+            graphics_support_from_parts(Some("dumb"), None, None),
+            GraphicsSupport::TextOnly,
+            "TERM is consulted when the session reports no capabilities"
+        );
+        assert_eq!(
+            graphics_support_from_parts(
+                Some("xterm-256color"),
+                Some(&Capabilities { terminal_name: "linux".to_owned(), ..Default::default() }),
+                None
+            ),
+            GraphicsSupport::TextOnly,
+            "a reported text-only terminal wins over TERM"
+        );
+
+        // The headless session reports capabilities even when its terminal name
+        // is empty, so the process TERM must not turn it text-only.
+        let app = opentui::testing::TestApp::new(80, 24);
+        assert!(app.session().capabilities().is_ok());
+        assert!(matches!(super::graphics_support_from_app(&app), GraphicsSupport::RasterCapable { .. }));
+    }
 
     #[test]
     fn tmux_passthrough_needs_kitty_identity_and_the_tmux_option() {

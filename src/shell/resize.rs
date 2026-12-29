@@ -329,9 +329,12 @@ impl ResizeGesture {
     fn released(&mut self, cell: u16, limits: ResizeLimits) -> Option<ResizeEffect> {
         match *self {
             Self::Idle => None,
-            Self::Pressed { .. } => {
+            Self::Pressed { edge, grab, start } => {
+                // A release can carry the final pointer cell without a Move in
+                // between; derive the size from the release cell as well.
+                let size = resolve(edge, start, grab, cell, limits, start);
                 *self = Self::Idle;
-                None
+                (size != start).then_some(ResizeEffect::Commit { edge, size, from: start })
             }
             Self::Dragging { edge, grab, start, applied } => {
                 let size = resolve(edge, start, grab, cell, limits, applied);
@@ -613,5 +616,27 @@ mod tests {
         assert_eq!(limits.max(), 12);
         assert_eq!(limits.clamp(0), 12);
         assert_eq!(limits.clamp(99), 12);
+    }
+    #[test]
+    fn a_press_released_at_a_new_cell_without_a_move_commits_the_release_coordinate() {
+        let mut gesture = ResizeGesture::default();
+        press(&mut gesture, ResizeEdge::Sidebar, 10, RegionSize::Shown(24));
+        assert_eq!(
+            gesture.transition(ResizeEvent::Release { cell: 16, limits: limits(ResizeEdge::Sidebar) }),
+            Some(ResizeEffect::Commit {
+                edge: ResizeEdge::Sidebar,
+                size: RegionSize::Shown(30),
+                from: RegionSize::Shown(24),
+            })
+        );
+        assert!(!gesture.is_live());
+    }
+
+    #[test]
+    fn a_press_released_at_the_press_cell_still_commits_nothing() {
+        let mut gesture = ResizeGesture::default();
+        press(&mut gesture, ResizeEdge::Preview, 40, RegionSize::Shown(30));
+        assert_eq!(gesture.transition(ResizeEvent::Release { cell: 40, limits: limits(ResizeEdge::Preview) }), None);
+        assert!(!gesture.is_live());
     }
 }

@@ -3,11 +3,11 @@
 use super::super::{RuntimeEvent, ShellRuntime};
 use super::batch::{
     Batch, BatchControl, BatchKind, BatchTag, ClipboardSettle, ConflictPolicy, EntryMode, PendingConflict,
-    PreparedEntry, PreparedJob, RenamePrep, RetryState, TransferPrep,
+    PreparedEntry, PreparedJob, QueuedBatch, RenamePrep, RetryState, TransferPrep,
 };
-use super::landing::{clean_stages, unique_path, unique_path_claimed};
+use super::landing::{clean_stages, remove_staging, unique_path, unique_path_claimed};
 use crate::notify::ProgressUnit;
-use crate::ops::{Conflict, CopyJob, Job, Landing, MoveJob, UndoStep};
+use crate::ops::{Conflict, CopyJob, Guard, Job, Landing, MoveJob, UndoStep};
 use crate::shell::state::ShellEvent;
 use crate::sys;
 use crate::work::Priority;
@@ -73,13 +73,21 @@ impl ShellRuntime {
         moving: bool,
         destination: PathBuf,
         entries: Vec<(PathBuf, PathBuf)>,
-        mut tag: BatchTag,
+        tag: BatchTag,
     ) {
-        // One conflict owns the pending slot. A second submission would
-        // overwrite it and orphan the first prep's stages and entries.
-        if self.pending_entries.is_some() {
-            let _ = clean_stages(std::mem::take(&mut tag.stages), false);
-            self.push_info(app, "Finish the open conflict first.");
+        // One conflict owns the pending slot. A later submission waits in the
+        // conflict's queue with its stages intact instead of being discarded.
+        if let Some(pending) = &mut self.pending_entries {
+            pending.queued_mut().push(QueuedBatch {
+                verb: verb.to_owned(),
+                label: label.to_owned(),
+                unit,
+                moving,
+                destination,
+                entries,
+                tag,
+                undo_rename: false,
+            });
             return;
         }
         let mut claimed: HashSet<PathBuf> =
@@ -89,16 +97,20 @@ impl ShellRuntime {
             claimed.extend(prep.entries.iter().map(|entry| entry.to.clone()));
         }
         let mut prepared = Vec::with_capacity(entries.len());
+        let mut seen_targets = HashSet::new();
         for (from, to) in entries {
             let (to, mode) = if !moving && from == to {
                 let fresh = unique_path_claimed(&from, &claimed);
                 claimed.insert(fresh.clone());
                 (fresh, EntryMode::Unique)
-            } else if sys::stat::lstat(&to).is_ok() {
+            } else if seen_targets.contains(&to) || sys::stat::lstat(&to).is_ok() {
+                claimed.insert(to.clone());
                 (to, EntryMode::Pending)
             } else {
+                claimed.insert(to.clone());
                 (to, EntryMode::Exact)
             };
+            seen_targets.insert(to.clone());
             prepared.push(PreparedEntry { from, to, mode });
         }
         if prepared.iter().any(|entry| entry.mode == EntryMode::Pending) {
@@ -113,11 +125,59 @@ impl ShellRuntime {
                 policy: None,
                 claimed,
                 tag,
+                queued: Vec::new(),
+                undo_rename: false,
             }));
             self.open_next_conflict(app);
             return;
         }
         self.submit_prepared(app, verb, label, unit, moving, destination, prepared, tag);
+        self.drain_queued(app, Vec::new());
+    }
+
+    /// Starts every submission waiting behind a conflict, in order.
+    fn drain_queued(&mut self, app: &App, queued: Vec<QueuedBatch>) {
+        for batch in queued {
+            let next_id = self.next_batch;
+            self.start_batch(
+                app,
+                &batch.verb,
+                &batch.label,
+                batch.unit,
+                batch.moving,
+                batch.destination,
+                batch.entries,
+                batch.tag,
+            );
+            if batch.undo_rename {
+                if let Some(created) = self.batches.get_mut(&next_id) {
+                    created.undo_rename = true;
+                } else if let Some(PendingConflict::Transfer(prep)) = &mut self.pending_entries {
+                    prep.undo_rename = true;
+                }
+            }
+        }
+    }
+
+    /// Queues one rename behind the open conflict, when there is one.
+    pub(in crate::shell::runtime) fn queue_conflict_rename(
+        &mut self,
+        from: PathBuf,
+        to: PathBuf,
+        destination: PathBuf,
+    ) {
+        if let Some(pending) = &mut self.pending_entries {
+            pending.queued_mut().push(QueuedBatch {
+                verb: "Moving".to_owned(),
+                label: "Rename".to_owned(),
+                unit: ProgressUnit::Members,
+                moving: true,
+                destination,
+                entries: vec![(from, to)],
+                tag: BatchTag::default(),
+                undo_rename: true,
+            });
+        }
     }
 
     /// Opens the next collision, or submits when none remain.
@@ -137,16 +197,14 @@ impl ShellRuntime {
                 let Some(PendingConflict::Transfer(prep)) = self.pending_entries.take() else {
                     return;
                 };
-                self.submit_prepared(
-                    app,
-                    &prep.verb,
-                    &prep.label,
-                    prep.unit,
-                    prep.moving,
-                    prep.destination,
-                    prep.entries,
-                    prep.tag,
-                );
+                let TransferPrep { verb, label, unit, moving, destination, entries, tag, queued, undo_rename, .. } =
+                    prep;
+                let batch_id = self.next_batch;
+                self.submit_prepared(app, &verb, &label, unit, moving, destination, entries, tag);
+                if undo_rename && let Some(created) = self.batches.get_mut(&batch_id) {
+                    created.undo_rename = true;
+                }
+                self.drain_queued(app, queued);
             }
             Some(index) => {
                 let (name, more) = match self.pending_entries.as_mut() {
@@ -184,17 +242,21 @@ impl ShellRuntime {
         };
         self.close_dialog(cx);
         match pending {
-            PendingConflict::Rename(prep) => match choice {
-                ConflictChoice::Skip | ConflictChoice::SkipAll => {
-                    self.apply_browser_event(app, crate::browser::Event::Refresh);
+            PendingConflict::Rename(mut prep) => {
+                let queued = std::mem::take(&mut prep.queued);
+                match choice {
+                    ConflictChoice::Skip | ConflictChoice::SkipAll => {
+                        self.apply_browser_event(app, crate::browser::Event::Refresh);
+                    }
+                    ConflictChoice::Replace | ConflictChoice::ReplaceAll => {
+                        self.submit_batch_with_rename(app, prep, EntryMode::Replace);
+                    }
+                    ConflictChoice::KeepBoth | ConflictChoice::KeepBothAll => {
+                        self.submit_batch_with_rename(app, prep, EntryMode::Unique);
+                    }
                 }
-                ConflictChoice::Replace | ConflictChoice::ReplaceAll => {
-                    self.submit_batch_with_rename(app, prep, EntryMode::Replace);
-                }
-                ConflictChoice::KeepBoth | ConflictChoice::KeepBothAll => {
-                    self.submit_batch_with_rename(app, prep, EntryMode::Unique);
-                }
-            },
+                self.drain_queued(app, queued);
+            }
             PendingConflict::Transfer(mut prep) => {
                 let policy = match choice {
                     ConflictChoice::ReplaceAll => Some(ConflictPolicy::ReplaceAll),
@@ -359,6 +421,9 @@ impl ShellRuntime {
             // Nothing would be submitted, so the batch would arm a toast that
             // can never settle. Clean the stages instead of leaking them.
             let _ = clean_stages(std::mem::take(&mut tag.stages), false);
+            if let Some(staging) = staging {
+                remove_staging(&staging);
+            }
             return Err(SubmitError::Empty);
         }
         let notes = std::mem::take(&mut tag.notes);
@@ -412,6 +477,7 @@ impl ShellRuntime {
             extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
+            skipped: HashSet::new(),
             stashes: Vec::new(),
             retry: RetryState::Native,
             templates: HashMap::new(),
@@ -430,17 +496,28 @@ impl ShellRuntime {
                 EntryMode::Replace => (Landing::Exact, Conflict::Replace),
                 EntryMode::Exact | EntryMode::Pending | EntryMode::Skip => (Landing::Exact, Conflict::Fail),
             };
+            let guard = sys::stat::lstat(&from)
+                .ok()
+                .map_or(Guard::None, |stat| Guard::Same(crate::fs::identity::FileId::from_stat(&stat)));
             let mut job = if moving {
                 Job::Move(MoveJob::new(from.clone(), to.clone(), false, landing, conflict))
             } else {
                 Job::Copy(CopyJob::new(from.clone(), to.clone(), false, landing, conflict))
             };
-            if mode == EntryMode::Replace {
-                match &mut job {
-                    Job::Move(job) => job.trash_root.clone_from(&trash_root),
-                    Job::Copy(job) => job.trash_root.clone_from(&trash_root),
-                    _ => {}
+            match &mut job {
+                Job::Move(job) => {
+                    job.guard = guard;
+                    if mode == EntryMode::Replace {
+                        job.trash_root.clone_from(&trash_root);
+                    }
                 }
+                Job::Copy(job) => {
+                    job.guard = guard;
+                    if mode == EntryMode::Replace {
+                        job.trash_root.clone_from(&trash_root);
+                    }
+                }
+                _ => {}
             }
             let template = job.clone();
             let handle = self.ops.submit(job, Priority::Visible(0));
@@ -526,6 +603,7 @@ impl ShellRuntime {
             extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
+            skipped: HashSet::new(),
             stashes: Vec::new(),
             retry: RetryState::Native,
             templates: HashMap::new(),
@@ -568,6 +646,7 @@ mod tests {
             from: first.clone(),
             to: first.clone(),
             destination: tree.root.clone(),
+            queued: Vec::new(),
         }));
 
         runtime.start_batch(
@@ -609,5 +688,71 @@ mod tests {
 
         assert_eq!(result, Err(SubmitError::Empty), "an empty entry list is refused");
         assert!(runtime.batches.is_empty(), "no batch was armed");
+    }
+
+    #[test]
+    fn duplicate_destinations_raise_the_conflict_instead_of_two_exact_jobs() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let a = tree.root.join("a");
+        let b = tree.root.join("b");
+        let dest = tree.root.join("dest");
+        std::fs::write(&a, b"a").expect("the first source");
+        std::fs::write(&b, b"b").expect("the second source");
+        let mut runtime = runtime.borrow_mut();
+
+        runtime.start_batch(
+            &app,
+            "Copying",
+            "Copy",
+            ProgressUnit::Bytes,
+            false,
+            tree.root.clone(),
+            vec![(a, dest.clone()), (b, dest.clone())],
+            BatchTag::default(),
+        );
+
+        let Some(PendingConflict::Transfer(prep)) = &runtime.pending_entries else {
+            panic!("the duplicate destination opens a conflict");
+        };
+        assert_eq!(prep.entries.len(), 2);
+        assert_eq!(prep.entries[0].mode, super::EntryMode::Exact);
+        assert_eq!(prep.entries[1].mode, super::EntryMode::Pending, "the second is the conflict");
+        assert!(runtime.batches.is_empty());
+    }
+
+    #[test]
+    fn a_queued_submission_keeps_its_extraction_stage() {
+        let app = TestApp::new(120, 24);
+        let tree = crate::shell::runtime::tests::TempTree::new();
+        let runtime = crate::shell::runtime::tests::thumbnail_runtime(&app, &tree);
+        let stage = tree.root.join("a.tar.tfm-extract-1-abcdef12");
+        std::fs::create_dir_all(&stage).expect("the stage");
+        std::fs::write(stage.join("member"), b"x").expect("the member");
+        let mut runtime = runtime.borrow_mut();
+        runtime.pending_entries = Some(PendingConflict::Rename(RenamePrep {
+            from: tree.root.join("from"),
+            to: tree.root.join("to"),
+            destination: tree.root.clone(),
+            queued: Vec::new(),
+        }));
+
+        runtime.start_batch(
+            &app,
+            "Extracting",
+            "Extract",
+            ProgressUnit::Members,
+            true,
+            tree.root.clone(),
+            vec![(stage.join("member"), tree.root.join("member"))],
+            BatchTag::extracted(vec![super::super::batch::StageSource::Stage(stage.clone())]),
+        );
+
+        assert!(stage.is_dir(), "the queued submission keeps its stage alive");
+        let Some(PendingConflict::Rename(prep)) = &runtime.pending_entries else {
+            panic!("the first conflict stays open");
+        };
+        assert_eq!(prep.queued.len(), 1, "the extraction waits behind the conflict");
     }
 }

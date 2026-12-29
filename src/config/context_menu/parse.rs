@@ -6,7 +6,7 @@
 use super::{
     BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, ContextWarning, CustomCommand,
     MAX_SUBMENU_ENTRIES, MAX_SURFACE_ENTRIES, MenuCommand, MenuEntry, MenuSurface, REORDER_MS_DEFAULT, Submenu,
-    SubmenuId, TIMEOUT_MS_MAX, TIMEOUT_MS_MIN, display, valid_id,
+    SubmenuId, TIMEOUT_MS_MAX, TIMEOUT_MS_MIN, display, path_part, quoted, valid_id,
 };
 use toml::Value;
 
@@ -49,8 +49,13 @@ impl ContextMenuSettings {
 
     #[allow(clippy::too_many_lines, reason = "one row pass keeps each field's warning next to its fallback")]
     fn parse_commands(&mut self, table: &toml::Table) {
-        let Some(commands) = table.get("command").and_then(Value::as_array) else {
-            return;
+        let commands = match table.get("command") {
+            None => return,
+            Some(Value::Array(commands)) => commands,
+            Some(value) => {
+                self.warn("context-menu.command", display(value), "an array of tables", "no commands");
+                return;
+            }
         };
         for value in commands {
             let Some(command) = value.as_table() else {
@@ -63,10 +68,10 @@ impl ContextMenuSettings {
             };
             if !valid_id(id) || self.commands.iter().any(|command| command.id == id) {
                 let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.command.{id}"), id, expected, "no command");
+                self.warn(format!("context-menu.command.{}", path_part(id)), quoted(id), expected, "no command");
                 continue;
             }
-            let prefix = format!("context-menu.command.{id}");
+            let prefix = format!("context-menu.command.{}", path_part(id));
             warn_unknown_keys(command, &COMMAND_KEYS, &prefix, &mut self.warnings);
             let label = string_at(command, "label", &prefix, &mut self.warnings).unwrap_or_else(|| id.to_owned());
             let run = string_at(command, "run", &prefix, &mut self.warnings).unwrap_or_default();
@@ -144,8 +149,13 @@ impl ContextMenuSettings {
 
     #[allow(clippy::too_many_lines, reason = "one row pass keeps each field's warning next to its fallback")]
     fn parse_submenus(&mut self, table: &toml::Table) {
-        let Some(submenus) = table.get("submenu").and_then(Value::as_array) else {
-            return;
+        let submenus = match table.get("submenu") {
+            None => return,
+            Some(Value::Array(submenus)) => submenus,
+            Some(value) => {
+                self.warn("context-menu.submenu", display(value), "an array of tables", "the default submenus");
+                return;
+            }
         };
         let mut seen: Vec<String> = Vec::new();
         // Entries are held until every submenu id is known, so a `menu:` token
@@ -162,14 +172,14 @@ impl ContextMenuSettings {
             };
             if !valid_id(id) || seen.iter().any(|seen_id| seen_id == id) {
                 let expected = "1 to 48 lowercase letters, digits, or dashes, once";
-                self.warn(format!("context-menu.submenu.{id}"), id, expected, "no submenu");
+                self.warn(format!("context-menu.submenu.{}", path_part(id)), quoted(id), expected, "no submenu");
                 continue;
             }
             seen.push(id.to_owned());
             // A built-in id replaces its row in place, so the session id and
             // every `menu:` reference keep working.
             let replace_at = self.submenus.iter().position(|submenu| submenu.id == id);
-            let prefix = format!("context-menu.submenu.{id}");
+            let prefix = format!("context-menu.submenu.{}", path_part(id));
             warn_unknown_keys(submenu, &SUBMENU_KEYS, &prefix, &mut self.warnings);
             let label = string_at(submenu, "label", &prefix, &mut self.warnings).unwrap_or_else(|| id.to_owned());
             let mut parsed = Submenu::new(id.to_owned(), label);
@@ -240,7 +250,7 @@ impl ContextMenuSettings {
         for (key, value) in layout {
             if MenuSurface::parse(key).is_none() {
                 self.warn(
-                    format!("context-menu.layout.{key}"),
+                    format!("context-menu.layout.{}", path_part(key)),
                     display(value),
                     "one of files, background, trash, sidebar",
                     "ignored",
@@ -293,7 +303,7 @@ impl ContextMenuSettings {
             };
             let Some(entry) = entry else {
                 let setting = format!("context-menu.{where_}");
-                self.warn(setting, format!("'{token}'"), "a known command token", "nothing");
+                self.warn(setting, quoted(token), "a known command token", "nothing");
                 continue;
             };
             if let Some(command) = entry.command()
@@ -360,7 +370,7 @@ fn parse_surfaces(
         let Some(surface) = MenuSurface::parse(token) else {
             warnings.push(ContextWarning {
                 setting: setting.to_owned(),
-                value: format!("'{token}'"),
+                value: quoted(token),
                 expected: "one of files, background, trash, sidebar".to_owned(),
                 fallback: "nothing".to_owned(),
             });
@@ -404,7 +414,7 @@ fn warn_unknown_keys(table: &toml::Table, known: &[&str], prefix: &str, warnings
     for (key, value) in table {
         if !known.contains(&key.as_str()) {
             warnings.push(ContextWarning {
-                setting: format!("{prefix}.{key}"),
+                setting: format!("{prefix}.{}", path_part(key)),
                 value: display(value),
                 expected: "a known key".to_owned(),
                 fallback: "ignored".to_owned(),

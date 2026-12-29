@@ -300,7 +300,9 @@ impl IconRuntime {
     /// Cancel every pending request before quit.
     pub(crate) fn shutdown(&mut self) {
         self.cancel_pending();
-        self.disk.take();
+        if let Some(mut disk) = self.disk.take() {
+            disk.detach();
+        }
     }
 
     /// Store one settled raster and report whether it still matches a slot.
@@ -1957,6 +1959,41 @@ mod tests {
         assert!(matches!(presentation, IconPresentation::Raster { .. }), "off still mounts an icon");
         assert!(view.has_image());
         assert!(results.try_recv().is_err(), "off queues no worker raster to lose");
+    }
+
+    #[test]
+    fn a_synchronous_fallback_failure_records_the_failure_not_rendering() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = IconRuntime::new();
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let _results = wire(&mut runtime, Arc::new(Gate::new(1)));
+        runtime.set_cache_mode(CacheMode::Off);
+        let RuntimeBackend::Ready { engine, .. } = &mut runtime.backend else {
+            panic!("the bundled backend is ready");
+        };
+        engine.rasterizer().fail_next_for_test(2);
+        let mut view = IconView::new(&app, 2, 2);
+        let file_recipe = recipe();
+
+        let result = runtime.present(&mut view, worker_request(&file_recipe));
+
+        assert_eq!(result, Err(super::IconRuntimeError::RasterUnavailable));
+        let fallback =
+            IconRecipe::ProceduralFile { extension: String::new(), category: crate::icons::FileCategory::Generic };
+        let pixel_box = runtime.physical_pixel_box(IconSlotSize::new(2, 2)).expect("the box is valid");
+        let RuntimeBackend::Ready { engine, .. } = &runtime.backend else {
+            panic!("the bundled backend is ready");
+        };
+        assert!(
+            engine.last_failed(
+                &fallback,
+                pixel_box,
+                Color::from_rgb(200, 200, 200),
+                Color::from_rgb(0, 0, 0),
+                crate::icons::RasterTransparency::Flatten,
+            ),
+            "the fallback record is Failed instead of stuck Rendering"
+        );
     }
 
     #[test]

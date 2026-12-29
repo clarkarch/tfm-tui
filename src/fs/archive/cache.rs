@@ -174,6 +174,8 @@ mod tests {
             size: None,
             modified: None,
             mode: None,
+            link: None,
+            link_target: None,
         }];
         Arc::new(
             ArchiveIndex::from_source(identity.file.clone(), identity, &mut One(members), &AtomicBool::new(false))

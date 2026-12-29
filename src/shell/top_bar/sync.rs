@@ -118,10 +118,10 @@ impl TopBarView {
         bar_width: u16,
         editing: bool,
         paint: &mut TopBarPaint<'_>,
-    ) {
+    ) -> bool {
         self.crumb_container.visible(!editing);
         if editing {
-            return;
+            return false;
         }
         let theme = self.theme;
         let drop_crumb = self.drop_crumb;
@@ -210,6 +210,7 @@ impl TopBarView {
             }
             self.ellipsis.fg(theme.muted);
         }
+        layout_changed
     }
 
     pub(super) fn sync_popup(
@@ -221,8 +222,13 @@ impl TopBarView {
     ) {
         self.popup.visible(sort_open);
         if !sort_open {
+            for row in &mut self.popup_rows {
+                row.hovered = false;
+            }
             return;
         }
+        // A visibility flip can drop native focus; the open popup owns it.
+        self.popup.focus();
         let theme = self.theme;
         let border = u16::from(matches!(model.ui_style, UiStyle::Outline));
         let popup_width = POPUP_CONTENT_WIDTH.saturating_add(border.saturating_mul(2));
@@ -244,11 +250,18 @@ impl TopBarView {
         let bar = self.root.rect();
         let sort = self.sort_control.rect();
         let (left, top) = if bar.width > 0.0 && sort.width > 0.0 {
-            // Clamp inside this pane, not the whole viewport: the popup belongs
-            // to the pane that owns the sort control.
+            // Clamp inside this pane when the popup fits, otherwise inside the
+            // viewport; the popup belongs to the pane that owns the sort control
+            // but must never paint past the screen edge.
             let bar_left = layout::screen_cell(bar.screen_x);
             let bar_right = bar_left.saturating_add(layout::screen_cell(f64::from(bar.width)));
-            let left = layout::screen_cell(sort.screen_x).min(bar_right.saturating_sub(popup_width)).max(bar_left);
+            let desired = layout::screen_cell(sort.screen_x);
+            let viewport_max = model.viewport.width.saturating_sub(popup_width);
+            let left = if popup_width <= bar_right.saturating_sub(bar_left) {
+                desired.min(bar_right.saturating_sub(popup_width)).max(bar_left)
+            } else {
+                desired.min(viewport_max)
+            };
             let bar_top = layout::screen_cell(bar.screen_y);
             let below = bar_top.saturating_add(1);
             let top = if below.saturating_add(popup_height) <= model.viewport.height {

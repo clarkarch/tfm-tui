@@ -92,6 +92,15 @@ pub fn copy(source: &Path, destination: &Path) -> Vec<OsString> {
     copy_argv(source, destination)
 }
 
+/// `sudo -n cp -a -L -- SOURCE DEST`: copy while following source symlinks.
+#[must_use]
+pub fn copy_follow_argv(source: &Path, destination: &Path) -> Vec<OsString> {
+    let mut argv = words(&["sudo", "-n", "cp", "-a", "-L", "--"]);
+    push_path(&mut argv, source);
+    push_path(&mut argv, destination);
+    argv
+}
+
 /// `sudo -n mv -nT -- SOURCE DEST`.
 #[must_use]
 pub fn move_noreplace_argv(source: &Path, destination: &Path) -> Vec<OsString> {

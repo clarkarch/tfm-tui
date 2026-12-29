@@ -122,13 +122,15 @@ impl PaneRuntime {
         // The top bar owns the pane-side cell; the timers share it so one
         // rebind after a swap moves every stamp together.
         let side = top_bar.side_cell();
+        let pane_generation = next_pane_generation();
+        let watch = watch::FolderWatch::off(Rc::clone(&side), pane_generation);
         Self {
             side,
-            pane_generation: next_pane_generation(),
+            pane_generation,
             tabs,
             grid,
             list,
-            watch: watch::FolderWatch::off(),
+            watch,
             search_timer: None,
             search_cancel: None,
             search_pool: None,

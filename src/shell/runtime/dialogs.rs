@@ -55,6 +55,8 @@ pub(super) enum DialogFollowup {
     ResetAllMenus,
     /// Install one confirmed update release.
     Update(crate::update::Version),
+    /// Add execute bits to a file and run it.
+    MakeExecutableAndRun(PathBuf),
 }
 
 impl ShellRuntime {
@@ -158,13 +160,17 @@ impl ShellRuntime {
                                 .from
                                 .parent()
                                 .map_or_else(|| PathBuf::from(&pair.to), |parent| parent.join(Path::new(&pair.to)));
-                            let job = crate::ops::MoveJob::new(
+                            let mut job = crate::ops::MoveJob::new(
                                 pair.from.clone(),
                                 to.clone(),
                                 false,
                                 crate::ops::Landing::Exact,
                                 crate::ops::Conflict::Fail,
                             );
+                            job.guard =
+                                crate::sys::stat::lstat(&pair.from).ok().map_or(crate::ops::Guard::None, |stat| {
+                                    crate::ops::Guard::Same(crate::fs::identity::FileId::from_stat(&stat))
+                                });
                             jobs.push((crate::ops::Job::Move(job), pair.from, to));
                         }
                         let batch_id = self.next_batch;
@@ -225,12 +231,14 @@ impl ShellRuntime {
                 if requested != usize::MAX {
                     picker.select(index);
                 }
-                let format = picker.selected_choice();
+                let Some(format) = picker.selected_choice() else {
+                    // No visible match: keep the picker open so the cursor or
+                    // filter can be fixed instead of dropping the choice.
+                    return;
+                };
                 let sources = picker.sources().to_vec();
                 self.close_dialog(cx);
-                if let Some(format) = format {
-                    self.start_compression(cx.app(), sources, format);
-                }
+                self.start_compression(cx.app(), sources, format);
             }
         }
     }
@@ -271,7 +279,7 @@ impl ShellRuntime {
                 let existing: Vec<&str> =
                     self.state.context_settings().commands().iter().map(|command| command.id.as_str()).collect();
                 editor.assign_unique_slug(&existing);
-                match editor.validate() {
+                match editor.validate_against(&existing) {
                     Ok(command) => {
                         let label = command.label.clone();
                         let session = command.session;
@@ -348,6 +356,7 @@ impl ShellRuntime {
 
     pub(super) fn close_dialog(&mut self, cx: &mut Cx<'_>) {
         self.discard_dialog_followups();
+        self.state.clear_pending_insert();
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }
@@ -359,8 +368,42 @@ impl ShellRuntime {
     /// leaving the dialog `Closing` would drop it.
     pub(super) fn close_dialog_now(&mut self, cx: &mut Cx<'_>) {
         self.discard_dialog_followups();
+        self.state.clear_pending_insert();
         for effect in self.state.close_overlay_now() {
             self.apply_effect(cx.app(), effect);
+        }
+    }
+
+    /// Route a raw `CloseDialog` (scrim click or header X) through the dialog
+    /// cleanup that Escape and the action buttons use.
+    pub(super) fn close_dialog_raw(&mut self, cx: &mut Cx<'_>) {
+        if self.state.dialog_phase().is_some_and(crate::shell::state::OverlayPhase::is_closing) {
+            self.close_dialog(cx);
+            return;
+        }
+        let Some(kind) = self.state.dialog().map(|dialog| dialog.kind().clone()) else {
+            return;
+        };
+        match kind {
+            DialogKind::Password(_) => self.credential_cancel(cx),
+            DialogKind::Conflict { .. } => {
+                if self.pending_entries.is_some() {
+                    self.answer_conflict(cx, ConflictChoice::Skip);
+                } else {
+                    self.state.clear_pending_insert();
+                    self.close_dialog(cx);
+                }
+            }
+            DialogKind::Confirm { .. }
+            | DialogKind::BulkRename { .. }
+            | DialogKind::Command(_)
+            | DialogKind::Picker(_)
+            | DialogKind::Properties(_)
+            | DialogKind::ArchiveFormat(_)
+            | DialogKind::Palette(_) => {
+                self.state.clear_pending_insert();
+                self.close_dialog(cx);
+            }
         }
     }
 
@@ -371,9 +414,11 @@ impl ShellRuntime {
         // A chmod follow-up belongs to the dialog that asked for it; a closed
         // dialog must never run it against a later one.
         self.props_followup = None;
+        self.props_pending_chmod = None;
         // The same rule for a confirm's followup: a canceled confirm must not
         // leave a destructive action armed for the next one.
         self.pending_dialog = None;
+        self.pending_commands = None;
     }
 
     fn conflict_answer(&mut self, cx: &mut Cx<'_>, answer: Option<ConflictChoice>) {
@@ -406,6 +451,7 @@ impl ShellRuntime {
                 self.push_info(cx.app(), "Deleted the command; every menu was updated.");
             }
             DialogFollowup::Update(latest) => self.start_update_install(cx.app(), latest),
+            DialogFollowup::MakeExecutableAndRun(path) => self.make_executable_and_run(cx, &path),
             DialogFollowup::ResetAllMenus => {
                 let count = self.state.context_settings().commands().len();
                 let _ = self
@@ -762,5 +808,132 @@ mod tests {
         let runtime = runtime.borrow();
         assert!(runtime.state.dialog().is_some(), "the palette opens");
         assert!(runtime.state.menu_view().is_none(), "the menu exit finished first");
+    }
+    #[test]
+    fn a_raw_close_on_a_confirm_drops_its_followup() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let victim = tree.root.join("victim");
+        std::fs::write(&victim, "x").expect("the victim file");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.pending_dialog = Some(DialogFollowup::DeleteForever(vec![victim.clone()]));
+            let _ = runtime.state.transition(ShellEvent::OpenDialog(Dialog::confirm(
+                "Delete forever?",
+                "It can't be recovered.",
+                "Delete",
+            )));
+        }
+
+        send(&app, RuntimeEvent::State(ShellEvent::CloseDialog));
+
+        assert!(runtime.borrow().state.dialog().is_none());
+        assert!(runtime.borrow().pending_dialog.is_none(), "a raw close discards the followup");
+        assert!(victim.exists());
+    }
+
+    #[test]
+    fn a_raw_close_on_a_conflict_answers_skip() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let from = tree.root.join("a");
+            runtime.pending_entries = Some(crate::shell::runtime::notify_ops::PendingConflict::Rename(
+                crate::shell::runtime::notify_ops::RenamePrep {
+                    from: from.clone(),
+                    to: from,
+                    destination: tree.root.clone(),
+                    queued: Vec::new(),
+                },
+            ));
+            let _ = runtime.state.transition(ShellEvent::OpenDialog(Dialog::conflict("a", false)));
+        }
+
+        send(&app, RuntimeEvent::State(ShellEvent::CloseDialog));
+
+        assert!(runtime.borrow().state.dialog().is_none());
+        assert!(runtime.borrow().pending_entries.is_none(), "the raw close answers the conflict and drops it");
+    }
+
+    #[test]
+    fn a_raw_close_on_the_password_prompt_cancels_the_gate() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let waiter = crate::shell::credential::Waiter::OpenDefault { path: tree.root.join("a") };
+            let _ = runtime.credential.need(waiter);
+            let effects = runtime.credential.cached(false);
+            runtime.apply_credential_effects(&app, effects);
+            assert!(runtime.state.dialog().is_some_and(Dialog::is_password));
+        }
+
+        send(&app, RuntimeEvent::State(ShellEvent::CloseDialog));
+
+        let runtime = runtime.borrow();
+        assert!(runtime.state.dialog().is_none());
+        assert_eq!(runtime.credential.state(), &crate::shell::credential::CredentialState::Idle);
+    }
+
+    #[test]
+    fn a_raw_close_on_the_command_editor_drops_a_pending_insert() {
+        use crate::config::schema::SettingsCategory;
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let settings = crate::theme::ThemeSettings::default();
+            let _ = runtime
+                .state
+                .transition(ShellEvent::OpenMenu { source: crate::shell::state::MenuOpenSource::Escape, settings });
+            let _ = runtime.state.transition(ShellEvent::ActivateRoot(crate::shell::state::RootMenuItem::Settings));
+            let _ = runtime.state.transition(ShellEvent::SelectCategory(SettingsCategory::ContextMenu));
+            let _ = runtime.state.transition(ShellEvent::InsertContext {
+                slot: 0,
+                choice: crate::shell::context_settings::InsertChoice::CustomCommand,
+            });
+            runtime.open_command_editor(&app, None);
+            assert_eq!(
+                runtime.state.context_page().and_then(crate::shell::context_settings::ContextPage::pending_insert),
+                Some(0)
+            );
+        }
+
+        send(&app, RuntimeEvent::State(ShellEvent::CloseDialog));
+
+        assert!(runtime.borrow().state.dialog().is_none());
+        assert_eq!(
+            runtime.borrow().state.context_page().and_then(crate::shell::context_settings::ContextPage::pending_insert),
+            None,
+            "closing the editor drops the pending insert slot"
+        );
+    }
+    #[test]
+    fn enter_on_an_archive_picker_with_no_match_keeps_the_dialog() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let dialog = Dialog::archive_format(
+                vec![tree.root.join("a.txt")],
+                crate::fs::archive::write::CompressChoice::default_choice(),
+            );
+            let effects = runtime.state.transition(ShellEvent::OpenDialog(dialog));
+            for effect in effects {
+                runtime.apply_effect(&app, effect);
+            }
+        }
+        send(&app, RuntimeEvent::ChoiceQuery("no-such-format".to_owned()));
+        send(&app, RuntimeEvent::DialogActivate(usize::MAX));
+        let runtime = runtime.borrow();
+        let dialog = runtime.state.dialog().expect("the picker stays open");
+        assert!(matches!(dialog.kind(), crate::shell::dialog::DialogKind::ArchiveFormat(_)));
+        assert!(runtime.batches.is_empty(), "no compression started");
     }
 }

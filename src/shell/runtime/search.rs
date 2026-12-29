@@ -39,7 +39,7 @@ use crate::work::{Priority, WorkPool};
 use opentui::prelude::{App, AppProxy, Cx};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// The quiet period after the last keystroke before a walk starts.
@@ -59,6 +59,7 @@ fn search_workers() -> usize {
 const SEARCH_QUEUE_CAP: usize = 256;
 
 /// Whether the pool may take one more directory job.
+#[cfg(test)]
 fn search_queue_admits<J: Send + 'static>(pool: &WorkPool<J>) -> bool {
     pool.queued() < SEARCH_QUEUE_CAP
 }
@@ -102,7 +103,9 @@ struct SearchCompletion {
     pane_generation: u64,
     epoch: u64,
     generation: u64,
-    pool: Arc<WorkPool<SearchJob>>,
+    /// Weak so queued jobs inside the pool do not keep the pool alive in a
+    /// cycle. The runtime owns the strong pool handle.
+    pool: Weak<WorkPool<SearchJob>>,
 }
 
 impl SearchCompletion {
@@ -121,12 +124,20 @@ impl SearchCompletion {
         }
     }
 
-    fn enqueue(self: &Arc<Self>, dir: SearchDir, session: &Arc<SearchSession>) {
-        self.pool.enqueue(
+    fn queued(&self) -> Option<usize> {
+        Some(self.pool.upgrade()?.queued())
+    }
+
+    fn enqueue(self: &Arc<Self>, dir: SearchDir, session: &Arc<SearchSession>) -> Option<SearchDir> {
+        let Some(pool) = self.pool.upgrade() else {
+            return Some(dir);
+        };
+        pool.enqueue(
             SearchJob::Dir(SearchDirJob { session: Arc::clone(session), completion: Arc::clone(self), dir }),
             Priority::Backlog,
             Duration::ZERO,
         );
+        None
     }
 
     /// Finish the walk once with `outcome`, unless it already finished.
@@ -239,9 +250,9 @@ fn process_search_job(job: SearchDirJob) {
         }
         job.completion.add(children.len());
         for child in children {
-            if search_queue_admits(&job.completion.pool) {
-                job.completion.enqueue(child, &job.session);
-            } else {
+            let queued = job.completion.queued().is_some_and(|queued| queued < SEARCH_QUEUE_CAP);
+            let unsent = if queued { job.completion.enqueue(child, &job.session) } else { Some(child) };
+            if let Some(child) = unsent {
                 pending.push(child);
             }
         }
@@ -263,17 +274,13 @@ impl ShellRuntime {
         // sync that runs on `OpenSearch` is the last chance to seed the Input,
         // because a focused Input is authoritative over its text.
         self.apply_browser_event(cx.app(), BrowserEvent::OpenSearch { query, recursive });
-        for effect in self.state.transition(ShellEvent::OpenSearch) {
-            self.apply_effect(cx.app(), effect);
-        }
+        self.apply_state_event(cx, ShellEvent::OpenSearch);
     }
 
     /// Close the search box and restore focus over the listing.
     pub(super) fn close_search(&mut self, cx: &mut Cx<'_>) {
         self.apply_browser_event(cx.app(), BrowserEvent::CloseSearch);
-        for effect in self.state.transition(ShellEvent::CloseToolbar) {
-            self.apply_effect(cx.app(), effect);
-        }
+        self.apply_state_event(cx, ShellEvent::CloseToolbar);
     }
 
     /// Replace the open query, opening nothing when the box is closed.
@@ -298,9 +305,7 @@ impl ShellRuntime {
     pub(super) fn activate_search(&mut self, cx: &mut Cx<'_>) {
         self.cancel_search_work(cx.app());
         self.apply_browser_event(cx.app(), BrowserEvent::ActivateSearch);
-        for effect in self.state.transition(ShellEvent::CloseToolbar) {
-            self.apply_effect(cx.app(), effect);
-        }
+        self.apply_state_event(cx, ShellEvent::CloseToolbar);
     }
 
     /// Apply one browser search effect.
@@ -336,9 +341,13 @@ impl ShellRuntime {
         self.cancel_search_work(app);
         let proxy = self.proxy.clone();
         let side = Rc::clone(&self.active_pane().side);
+        let pane_generation = self.active_pane().pane_generation;
         let epoch = self.active_pane_mut().listing_epoch;
         self.active_pane_mut().search_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
-            let _ = proxy.send(RuntimeEvent::SearchDue { side: side.get(), epoch, generation });
+            super::listing::send_must_deliver_ui(
+                &proxy,
+                RuntimeEvent::SearchDue { side: side.get(), pane_generation, epoch, generation },
+            );
         }));
     }
 
@@ -352,28 +361,32 @@ impl ShellRuntime {
         let pane_generation = self.active_pane().pane_generation;
         let epoch = self.active_pane_mut().listing_epoch;
         let Some(pool) = self.ensure_search_pool() else {
-            let _ = self.proxy.send(RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
-                crate::notify::Level::Error,
-                "Search unavailable",
-                "Couldn't start the search worker.",
-            )));
-            let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                pane_generation,
-                epoch,
-                generation,
-                outcome: SearchOutcome::Canceled,
-            });
+            super::listing::send_must_deliver_ui(
+                &self.proxy,
+                RuntimeEvent::ToastPush(crate::notify::ToastDraft::new(
+                    crate::notify::Level::Error,
+                    "Search unavailable",
+                    "Couldn't start the search worker.",
+                )),
+            );
+            super::listing::send_must_deliver_ui(
+                &self.proxy,
+                RuntimeEvent::SearchSettled { pane_generation, epoch, generation, outcome: SearchOutcome::Canceled },
+            );
             return;
         };
         let dir = match open_root(root) {
             Ok(dir) => dir,
             Err(error) => {
-                let _ = self.proxy.send(RuntimeEvent::SearchSettled {
-                    pane_generation,
-                    epoch,
-                    generation,
-                    outcome: SearchOutcome::Failed(error),
-                });
+                super::listing::send_must_deliver_ui(
+                    &self.proxy,
+                    RuntimeEvent::SearchSettled {
+                        pane_generation,
+                        epoch,
+                        generation,
+                        outcome: SearchOutcome::Failed(error),
+                    },
+                );
                 return;
             }
         };
@@ -382,7 +395,10 @@ impl ShellRuntime {
         let streamed = self.state.streamed_loading();
         let proxy = self.proxy.clone();
         let emit: Box<dyn FnMut(Vec<SearchHit>, usize) + Send + Sync> = Box::new(move |hits, visited| {
-            let _ = proxy.send(RuntimeEvent::SearchBatch { pane_generation, epoch, generation, hits, visited });
+            super::listing::send_must_deliver(
+                &proxy,
+                RuntimeEvent::SearchBatch { pane_generation, epoch, generation, hits, visited },
+            );
         });
         let sink = Arc::new(if streamed { SearchSink::new(emit) } else { SearchSink::held(emit) });
         let session = Arc::new(SearchSession::with_sink(query, SearchOptions { show_hidden: hidden }, cancel, sink));
@@ -392,7 +408,7 @@ impl ShellRuntime {
             pane_generation,
             epoch,
             generation,
-            pool,
+            pool: Arc::downgrade(&pool),
         });
         completion.enqueue(dir, &session);
     }

@@ -48,7 +48,7 @@ use crate::fs::location::Location;
 use crate::fs::virtual_places::{read_recent, read_starred};
 use crate::panes::layout::PaneSide;
 use crate::places::PlacesEnvironment;
-use crate::work::{Priority, WorkPool};
+use crate::work::{Priority, WorkPool, spawn_detached};
 use opentui::prelude::AppProxy;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -199,6 +199,8 @@ pub(crate) enum ListingJob {
         generation: u64,
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The per-generation cancel flag.
@@ -220,6 +222,8 @@ pub(crate) enum ListingJob {
         generation: u64,
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The per-generation cancel flag.
@@ -237,6 +241,8 @@ pub(crate) enum ListingJob {
         generation: u64,
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The names in the window.
@@ -246,101 +252,210 @@ pub(crate) enum ListingJob {
     },
 }
 
+/// The generation and pane identity stamped on one job's result.
+#[derive(Clone, Copy)]
+struct JobStamp {
+    generation: u64,
+    side: PaneSide,
+    pane_generation: u64,
+    epoch: u64,
+}
+
 /// Run one job on a listing worker.
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 pub(super) fn process_job(job: ListingJob) {
     match job {
-        ListingJob::Scan { context, location, generation, side, epoch, cancel, places, full_stats, streamed } => {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let proxy = &context.proxy;
-            let mut collected: Vec<Entry> = Vec::new();
-            // The final page is held until the read's outcome is known: a page
-            // marked done would close the browser stream, and a failure after
-            // it must still keep the partial listing instead of clearing it.
-            let mut tail: Option<Vec<Entry>> = None;
-            let mut emit = |entries: Vec<Entry>, done: bool| {
-                if done {
-                    tail = Some(entries);
-                } else if streamed {
-                    let _ = proxy.send(RuntimeEvent::ListingBatch { side, epoch, generation, entries, done: false });
-                } else {
-                    collected.extend(entries);
-                }
-            };
-            let result = context.backend.scan_stream(&location, places.as_ref(), &cancel, full_stats, &mut emit);
-            match result {
-                Ok(()) => {
-                    let tail = tail.unwrap_or_default();
-                    if streamed {
-                        send_must_deliver(
-                            proxy,
-                            RuntimeEvent::ListingBatch { side, epoch, generation, entries: tail, done: true },
-                        );
-                    } else {
-                        collected.extend(tail);
-                        send_must_deliver(
-                            proxy,
-                            RuntimeEvent::ListingBatch { side, epoch, generation, entries: collected, done: true },
-                        );
-                    }
-                }
-                Err(error) => {
-                    if !streamed {
-                        // Held mode collected the pages instead of sending
-                        // them. Deliver what was read before the failure as a
-                        // non-final page, so the browser keeps the partial
-                        // listing exactly as it does in streamed mode.
-                        collected.extend(tail.take().unwrap_or_default());
-                        if !collected.is_empty() {
-                            send_must_deliver(
-                                proxy,
-                                RuntimeEvent::ListingBatch { side, epoch, generation, entries: collected, done: false },
-                            );
-                        }
-                    }
-                    send_must_deliver(proxy, RuntimeEvent::ListingFailed { side, epoch, generation, error });
-                }
-            }
-        }
-        ListingJob::PrivilegedScan { context, location, generation, side, epoch, cancel, streamed } => {
-            let entries = match crate::sudo::helper::list_elevated(&location, Some(&cancel)) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    send_must_deliver(&context.proxy, RuntimeEvent::ListingFailed { side, epoch, generation, error });
-                    return;
-                }
-            };
-            if !streamed {
-                send_must_deliver(
-                    &context.proxy,
-                    RuntimeEvent::ListingBatch { side, epoch, generation, entries, done: true },
-                );
-                return;
-            }
-            let mut entries = entries.into_iter().peekable();
-            if entries.peek().is_none() {
-                send_must_deliver(
-                    &context.proxy,
-                    RuntimeEvent::ListingBatch { side, epoch, generation, entries: Vec::new(), done: true },
-                );
-                return;
-            }
-            while entries.peek().is_some() {
-                let page: Vec<Entry> = entries.by_ref().take(256).collect();
-                let done = entries.peek().is_none();
-                send_must_deliver(
-                    &context.proxy,
-                    RuntimeEvent::ListingBatch { side, epoch, generation, entries: page, done },
-                );
-            }
-        }
-        ListingJob::Stats { context, dir, generation, side, epoch, names, full } => {
-            let updates = context.backend.stats(&dir, &names);
-            send_must_deliver(&context.proxy, RuntimeEvent::StatsSettled { side, epoch, generation, updates, full });
+        ListingJob::Scan {
+            context,
+            location,
+            generation,
+            side,
+            pane_generation,
+            epoch,
+            cancel,
+            places,
+            full_stats,
+            streamed,
+        } => run_scan(
+            &context,
+            &location,
+            JobStamp { generation, side, pane_generation, epoch },
+            &cancel,
+            places.as_ref(),
+            full_stats,
+            streamed,
+        ),
+        ListingJob::PrivilegedScan {
+            context,
+            location,
+            generation,
+            side,
+            pane_generation,
+            epoch,
+            cancel,
+            streamed,
+        } => run_privileged_scan(
+            &context,
+            &location,
+            JobStamp { generation, side, pane_generation, epoch },
+            &cancel,
+            streamed,
+        ),
+        ListingJob::Stats { context, dir, generation, side, pane_generation, epoch, names, full } => {
+            run_stats(&context, &dir, JobStamp { generation, side, pane_generation, epoch }, &names, full);
         }
     }
+}
+
+/// Run one names or archive scan job.
+#[allow(clippy::fn_params_excessive_bools, reason = "full_stats and streamed are independent scan options")]
+fn run_scan(
+    context: &ListingContext,
+    location: &Location,
+    stamp: JobStamp,
+    cancel: &AtomicBool,
+    places: Option<&PlacesEnvironment>,
+    full_stats: bool,
+    streamed: bool,
+) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let JobStamp { generation, side, pane_generation, epoch } = stamp;
+    let proxy = &context.proxy;
+    let mut collected: Vec<Entry> = Vec::new();
+    // The final page is held until the read's outcome is known: a page marked
+    // done would close the browser stream, and a failure after it must still
+    // keep the partial listing instead of clearing it.
+    let mut tail: Option<Vec<Entry>> = None;
+    let mut emit = |entries: Vec<Entry>, done: bool| {
+        if done {
+            tail = Some(entries);
+        } else if streamed {
+            send_must_deliver(
+                proxy,
+                RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries, done: false },
+            );
+        } else {
+            collected.extend(entries);
+        }
+    };
+    let result = context.backend.scan_stream(location, places, cancel, full_stats, &mut emit);
+    match result {
+        Ok(()) => {
+            let tail = tail.unwrap_or_default();
+            if streamed {
+                send_must_deliver(
+                    proxy,
+                    RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries: tail, done: true },
+                );
+            } else {
+                collected.extend(tail);
+                send_must_deliver(
+                    proxy,
+                    RuntimeEvent::ListingBatch {
+                        side,
+                        pane_generation,
+                        epoch,
+                        generation,
+                        entries: collected,
+                        done: true,
+                    },
+                );
+            }
+        }
+        Err(error) => {
+            // The scan may have handed its last partial page with `done`
+            // before failing. Deliver that held tail as one non-final page so
+            // the browser keeps every entry read before the failure, in both
+            // modes.
+            if streamed {
+                if let Some(tail) = tail.filter(|tail| !tail.is_empty()) {
+                    send_must_deliver(
+                        proxy,
+                        RuntimeEvent::ListingBatch {
+                            side,
+                            pane_generation,
+                            epoch,
+                            generation,
+                            entries: tail,
+                            done: false,
+                        },
+                    );
+                }
+            } else {
+                collected.extend(tail.take().unwrap_or_default());
+                if !collected.is_empty() {
+                    send_must_deliver(
+                        proxy,
+                        RuntimeEvent::ListingBatch {
+                            side,
+                            pane_generation,
+                            epoch,
+                            generation,
+                            entries: collected,
+                            done: false,
+                        },
+                    );
+                }
+            }
+            send_must_deliver(proxy, RuntimeEvent::ListingFailed { side, pane_generation, epoch, generation, error });
+        }
+    }
+}
+
+/// Run one privileged scan through the sudo listing helper.
+fn run_privileged_scan(
+    context: &ListingContext,
+    location: &Path,
+    stamp: JobStamp,
+    cancel: &AtomicBool,
+    streamed: bool,
+) {
+    let JobStamp { generation, side, pane_generation, epoch } = stamp;
+    let entries = match crate::sudo::helper::list_elevated(location, Some(cancel)) {
+        Ok(entries) => entries,
+        Err(error) => {
+            send_must_deliver(
+                &context.proxy,
+                RuntimeEvent::ListingFailed { side, pane_generation, epoch, generation, error },
+            );
+            return;
+        }
+    };
+    if !streamed {
+        send_must_deliver(
+            &context.proxy,
+            RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries, done: true },
+        );
+        return;
+    }
+    let mut entries = entries.into_iter().peekable();
+    if entries.peek().is_none() {
+        send_must_deliver(
+            &context.proxy,
+            RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries: Vec::new(), done: true },
+        );
+        return;
+    }
+    while entries.peek().is_some() {
+        let page: Vec<Entry> = entries.by_ref().take(256).collect();
+        let done = entries.peek().is_none();
+        send_must_deliver(
+            &context.proxy,
+            RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries: page, done },
+        );
+    }
+}
+
+/// Run one window stats job.
+fn run_stats(context: &ListingContext, dir: &Path, stamp: JobStamp, names: &[OsString], full: bool) {
+    let JobStamp { generation, side, pane_generation, epoch } = stamp;
+    let updates = context.backend.stats(dir, names);
+    send_must_deliver(
+        &context.proxy,
+        RuntimeEvent::StatsSettled { side, pane_generation, epoch, generation, updates, full },
+    );
 }
 
 /// Build one worker pool for listings, or `None` when no worker starts.
@@ -356,28 +471,51 @@ pub(super) const fn priority(visible: bool) -> Priority {
 
 /// How long one must-deliver send waits before retrying a full queue.
 const DELIVER_BACKOFF: Duration = Duration::from_millis(2);
-/// The retry bound: two seconds of a stuck UI thread, then one last attempt.
-const DELIVER_RETRIES: u32 = 1000;
 
 /// Deliver one event that must not be dropped.
 ///
 /// The proxy queue is bounded, so a settle, a final page, or a failure can be
 /// rejected with [`ProxyError::Full`](opentui::app::ProxyError::Full). Those
 /// events are the only thing that unwedges a subsystem, so retry with a short
-/// backoff instead of discarding the error. Progress traffic keeps using a
-/// plain send: a coalesced update is safe to drop, a settle is not.
+/// backoff until the event is delivered or the app closes. Progress traffic
+/// keeps using a plain send: a coalesced update is safe to drop, a settle is
+/// not.
 pub(super) fn send_must_deliver(proxy: &AppProxy, event: RuntimeEvent) {
-    for _ in 0..DELIVER_RETRIES {
-        match proxy.send(event.clone()) {
+    let mut pending = event;
+    loop {
+        let retry = pending.clone();
+        match proxy.send(pending) {
             Ok(()) | Err(opentui::app::ProxyError::Closed) => return,
             Err(opentui::app::ProxyError::Full) => {
                 let _ = crate::sys::time::sleep(DELIVER_BACKOFF);
+                pending = retry;
             }
         }
     }
-    // The UI thread has been stuck for two seconds; make one final attempt so
-    // the failure is at least recorded rather than silently dropped.
-    let _ = proxy.send(event);
+}
+
+/// Deliver one settle from the UI thread without ever sleeping it.
+///
+/// The event loop is what drains the bounded proxy queue, so a retry loop
+/// sleeping on this thread could wait out its own backoff. A full queue hands
+/// the retry to a one-shot delivery worker instead; the event still settles
+/// once. When the worker cannot start, try one direct send so the queue sees
+/// the event before the caller returns.
+pub(super) fn send_must_deliver_ui(proxy: &AppProxy, event: RuntimeEvent) {
+    match proxy.send(event.clone()) {
+        Ok(()) | Err(opentui::app::ProxyError::Closed) => {}
+        Err(opentui::app::ProxyError::Full) => {
+            let retry_proxy = proxy.clone();
+            let fallback = event.clone();
+            if let Err(error) = spawn_detached("tfm-deliver", move || send_must_deliver(&retry_proxy, event)) {
+                crate::log::error(
+                    "listing",
+                    &format!("couldn't start the delivery worker: {error}; trying a direct send"),
+                );
+                let _ = proxy.send(fallback);
+            }
+        }
+    }
 }
 
 /// Scans run immediately; the runtime owns every delay.
@@ -385,7 +523,9 @@ pub(super) const NO_DELAY: Duration = Duration::ZERO;
 
 #[cfg(test)]
 mod tests {
-    use super::{ListingBackend, ListingContext, ListingJob, new_pool, process_job, send_must_deliver};
+    use super::{
+        ListingBackend, ListingContext, ListingJob, new_pool, process_job, send_must_deliver, send_must_deliver_ui,
+    };
     use crate::fs::listing::{Entry, EntryAccess, EntryKind, ListingError, StatUpdate};
     use crate::fs::location::Location;
     use crate::panes::layout::PaneSide;
@@ -439,6 +579,7 @@ mod tests {
         pool.enqueue(
             ListingJob::Scan {
                 side: PaneSide::First,
+                pane_generation: 1,
                 epoch: 0,
                 context: Arc::new(ListingContext { proxy: app.proxy(), backend: backend.clone() }),
                 location: Location::Directory(Path::new("/tmp").to_path_buf()),
@@ -534,6 +675,7 @@ mod tests {
             location: Location::Directory(PathBuf::from("/tmp")),
             generation: 1,
             side: PaneSide::First,
+            pane_generation: 1,
             epoch: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             places: None,
@@ -552,5 +694,126 @@ mod tests {
     #[test]
     fn a_streamed_read_delivers_its_partial_page_before_the_failure() {
         assert_eq!(partial_failure_events(true), vec!["batch:false:1".to_owned(), "failed".to_owned()]);
+    }
+
+    /// Emits one non-final page, then a final page, and still fails.
+    struct FinalThenFail;
+
+    impl ListingBackend for FinalThenFail {
+        fn scan_stream(
+            &self,
+            _location: &Location,
+            _places: Option<&PlacesEnvironment>,
+            _cancel: &AtomicBool,
+            _stats: bool,
+            emit: &mut dyn FnMut(Vec<Entry>, bool),
+        ) -> Result<(), ListingError> {
+            let page = |name: &str| Entry {
+                path: PathBuf::from("/tmp").join(name),
+                name: name.into(),
+                kind: EntryKind::File,
+                access: EntryAccess::Unknown,
+                size: Some(1),
+                modified: None,
+                executable: false,
+            };
+            emit(vec![page("a")], false);
+            emit(vec![page("b")], true);
+            Err(ListingError::Read { path: PathBuf::from("/tmp"), source: rustix::io::Errno::IO })
+        }
+
+        fn stats(&self, _dir: &Path, _names: &[OsString]) -> Vec<StatUpdate> {
+            Vec::new()
+        }
+    }
+
+    fn final_then_failure_events(streamed: bool) -> Vec<String> {
+        let app = TestApp::new(20, 5);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let Ok(mut log) = sink.lock() {
+                match event {
+                    RuntimeEvent::ListingBatch { done, entries, .. } => {
+                        log.push(format!("batch:{done}:{}", entries.len()));
+                    }
+                    RuntimeEvent::ListingFailed { .. } => log.push("failed".to_owned()),
+                    _ => {}
+                }
+            }
+        });
+        process_job(ListingJob::Scan {
+            context: Arc::new(ListingContext { proxy: app.proxy(), backend: Arc::new(FinalThenFail) }),
+            location: Location::Directory(PathBuf::from("/tmp")),
+            generation: 1,
+            side: PaneSide::First,
+            pane_generation: 1,
+            epoch: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            places: None,
+            full_stats: false,
+            streamed,
+        });
+        app.advance(Duration::ZERO);
+        log.lock().expect("the log locks").clone()
+    }
+
+    #[test]
+    fn a_streamed_read_keeps_a_tail_page_delivered_before_the_failure() {
+        assert_eq!(
+            final_then_failure_events(true),
+            vec!["batch:false:1".to_owned(), "batch:false:1".to_owned(), "failed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_held_read_keeps_a_tail_page_delivered_before_the_failure() {
+        assert_eq!(final_then_failure_events(false), vec!["batch:false:2".to_owned(), "failed".to_owned()]);
+    }
+
+    #[test]
+    fn a_must_deliver_waits_past_the_old_two_second_retry_bound() {
+        let app = TestApp::new(20, 5);
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if matches!(event, RuntimeEvent::ConfigWatch) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        let proxy = app.proxy();
+        for _ in 0..PROXY_CAPACITY {
+            proxy.post(|_| {}).expect("the queue fills");
+        }
+        let sender = std::thread::spawn(move || send_must_deliver(&proxy, RuntimeEvent::ConfigWatch));
+        std::thread::sleep(Duration::from_millis(2100));
+        assert!(!sender.is_finished(), "the retry has no fixed attempt bound while the queue stays full");
+        app.advance(Duration::ZERO);
+        sender.join().expect("the sender finishes after delivery");
+        // The sender may land after the first advance drained the fillers, so
+        // drain the delivered event once more before asserting.
+        app.advance(Duration::ZERO);
+        assert!(seen.load(Ordering::SeqCst), "the settle is delivered once the queue drains");
+    }
+
+    #[test]
+    fn a_ui_thread_must_deliver_does_not_sleep_on_a_full_queue() {
+        let app = TestApp::new(20, 5);
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if matches!(event, RuntimeEvent::ConfigWatch) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        let proxy = app.proxy();
+        for _ in 0..PROXY_CAPACITY {
+            proxy.post(|_| {}).expect("the queue fills");
+        }
+        let started = std::time::Instant::now();
+        send_must_deliver_ui(&proxy, RuntimeEvent::ConfigWatch);
+        assert!(started.elapsed() < Duration::from_millis(100), "the UI thread never slept");
+        app.advance(Duration::ZERO);
+        assert!(app.wait_until(Duration::from_secs(2), || seen.load(Ordering::SeqCst)), "retry delivered");
     }
 }

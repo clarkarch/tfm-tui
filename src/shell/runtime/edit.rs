@@ -155,14 +155,18 @@ impl ShellRuntime {
                 target.parent().map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf);
             if crate::sys::stat::lstat(&target).is_ok() {
                 if self.pending_entries.is_some() {
-                    // One conflict owns the pending slot; overwriting it would
-                    // orphan the first prep and its dialog.
-                    self.push_info(app, "Finish the open conflict first.");
+                    // One conflict owns the pending slot; queue this rename
+                    // behind it instead of dropping the submitted rename.
+                    self.queue_conflict_rename(from.clone(), target, destination);
                     return;
                 }
                 let name = target.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                self.pending_entries =
-                    Some(PendingConflict::Rename(RenamePrep { from: from.clone(), to: target, destination }));
+                self.pending_entries = Some(PendingConflict::Rename(RenamePrep {
+                    from: from.clone(),
+                    to: target,
+                    destination,
+                    queued: Vec::new(),
+                }));
                 for effect in
                     self.state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::conflict(&name, false)))
                 {

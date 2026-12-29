@@ -18,34 +18,56 @@
 //! ## Invariants
 //!
 //! - A check always runs the command seam, with the 4-second curl timeout.
+//! - The production runner bounds each command by a host deadline and an
+//!   output cap and kills its process group on expiry.
 //! - A malformed redirect or tag settles as `Unknown`.
 //! - An installer script must start with `#!` before it runs.
 //! - The staged script is mode `0700` and is removed on every outcome.
 //! - The installer receives `--version vX.Y.Z --dir <running exe directory>`.
 
 use super::{CheckOutcome, INSTALL_SCRIPT_URL, RELEASES_LATEST_URL, Version, extract_tag};
-use crate::sys::{dir, file};
+use crate::sys::{dir, file, proc};
 use rustix::fs::Mode;
 use std::ffi::OsString;
 use std::fmt;
+use std::time::Duration;
 
 /// The curl timeout for the release redirect check.
 const CHECK_TIMEOUT_SECONDS: &str = "4";
 /// The mode of one staged installer script.
 const SCRIPT_MODE: Mode = Mode::from_raw_mode(0o700);
+/// Host-side deadline for the 4-second redirect check.
+const CHECK_DEADLINE: Duration = Duration::from_secs(5);
+/// Host-side deadline for one installer download or install run.
+const INSTALL_DEADLINE: Duration = Duration::from_secs(120);
+/// Maximum bytes kept from either stream of one command.
+const OUTPUT_CAP: usize = 1024 * 1024;
 
 /// One external command invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRequest {
     program: String,
     args: Vec<OsString>,
+    timeout: Duration,
+    output_cap: usize,
 }
 
 impl CommandRequest {
     /// Build one command request.
     #[must_use]
     pub fn new(program: impl Into<String>, args: Vec<OsString>) -> Self {
-        Self { program: program.into(), args }
+        Self { program: program.into(), args, timeout: INSTALL_DEADLINE, output_cap: OUTPUT_CAP }
+    }
+
+    fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_output_cap(mut self, output_cap: usize) -> Self {
+        self.output_cap = output_cap;
+        self
     }
 
     /// The program name.
@@ -133,16 +155,16 @@ impl UpdateRunner {
     #[must_use]
     pub fn system() -> Self {
         Self::with(|request| {
-            let output = std::process::Command::new(request.program())
-                .args(request.args())
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|error| error.to_string())?;
+            let output = run_system(request)?;
+            if output.timed_out {
+                return Err("The command timed out.".to_owned());
+            }
+            let code = output.status.and_then(|status| status.code());
             Ok(CommandOutput {
-                success: output.status.success(),
+                success: output.status.is_some_and(|status| status.success()),
                 stdout: output.stdout,
                 stderr: output.stderr,
-                code: output.status.code(),
+                code,
             })
         })
     }
@@ -170,6 +192,29 @@ impl UpdateRunner {
             return CheckOutcome::Unknown;
         };
         Version::parse_tag(tag).map_or(CheckOutcome::Unknown, CheckOutcome::Latest)
+    }
+
+    /// Confirm a specific published tag exists before installing it.
+    #[must_use]
+    pub fn tag_exists(&self, version: &Version) -> bool {
+        let url = format!("https://github.com/clarkarch/tfm-tui/releases/tag/v{version}");
+        let request = CommandRequest::new(
+            "curl",
+            vec![
+                OsString::from("-sS"),
+                OsString::from("-f"),
+                OsString::from("-L"),
+                OsString::from("--max-time"),
+                OsString::from(CHECK_TIMEOUT_SECONDS),
+                OsString::from("-o"),
+                OsString::from("/dev/null"),
+                OsString::from("-w"),
+                OsString::from("%{http_code}"),
+                OsString::from(url),
+            ],
+        )
+        .with_timeout(CHECK_DEADLINE);
+        (self.run)(&request).is_ok_and(|output| output.success && output.stdout().trim_ascii() == &b"200"[..])
     }
 
     /// Download, stage, and run the installer for one release.
@@ -225,6 +270,24 @@ fn check_request() -> CommandRequest {
             OsString::from(RELEASES_LATEST_URL),
         ],
     )
+    .with_timeout(CHECK_DEADLINE)
+}
+
+/// Run one external command in its own process group with bounded time and output.
+fn run_system(request: &CommandRequest) -> Result<proc::ChildOutput, String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut command = std::process::Command::new(request.program());
+    command.args(request.args()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    match proc::collect_output(&mut child, request.timeout, request.output_cap) {
+        Ok(output) => Ok(output),
+        Err(error) => {
+            let _ = proc::kill_group(child.id());
+            let _ = proc::kill_and_wait(&mut child);
+            Err(error.to_string())
+        }
+    }
 }
 
 fn check_command(
@@ -274,7 +337,7 @@ impl Drop for StagedScript {
 fn stage_script(generation: u64, script: &[u8]) -> Result<StagedScript, String> {
     let directory = std::env::temp_dir();
     let dirfd = dir::open_dir(&directory).map_err(|error| error.to_string())?;
-    let pid = crate::sys::proc::pid();
+    let pid = proc::pid();
     let mut claimed = None;
     for attempt in 0..100_u32 {
         let name = std::path::PathBuf::from(format!("tfm-update-{pid}-{generation}-{attempt}.sh"));
@@ -305,6 +368,7 @@ mod tests {
     use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     fn is_curl(request: &CommandRequest) -> bool {
         request.program() == "curl"
@@ -321,9 +385,39 @@ mod tests {
     }
 
     #[test]
+    fn the_system_runner_caps_output_and_times_out_in_its_process_group() {
+        let request = CommandRequest::new("sh", vec![OsString::from("-c"), OsString::from("printf %0200d 0")])
+            .with_timeout(Duration::from_secs(5))
+            .with_output_cap(16);
+        let output = super::run_system(&request).expect("the command should run");
+        assert_eq!(output.stdout.len(), 16, "the output cap bounds captured stdout");
+
+        let hanging = CommandRequest::new("sh", vec![OsString::from("-c"), OsString::from("sleep 30 & wait")])
+            .with_timeout(Duration::from_millis(60))
+            .with_output_cap(64);
+        let started = std::time::Instant::now();
+        let output = super::run_system(&hanging).expect("the command should run");
+        assert!(output.timed_out, "the host deadline fired");
+        assert!(started.elapsed() < Duration::from_secs(2), "the child group was killed promptly");
+    }
+
+    #[test]
     fn a_valid_redirect_parses_to_a_release_version() {
         let outcome = check_runner("https://github.com/clarkarch/tfm-tui/releases/tag/v2.1.0").check();
         assert_eq!(outcome, CheckOutcome::Latest(Version::new(2, 1, 0)));
+    }
+
+    #[test]
+    fn a_requested_tag_is_confirmed_by_the_release_page_status() {
+        let found = UpdateRunner::with(|request| {
+            assert!(request.args().iter().any(|arg| arg.to_string_lossy().contains("/releases/tag/v2.1.0")));
+            Ok(CommandOutput::success(b"200".to_vec()))
+        });
+        assert!(found.tag_exists(&Version::new(2, 1, 0)));
+        let missing = UpdateRunner::with(|_| Ok(CommandOutput::success(b"404".to_vec())));
+        assert!(!missing.tag_exists(&Version::new(9, 9, 9)));
+        let failed = UpdateRunner::with(|_| Ok(CommandOutput::failure(Some(22), "not found")));
+        assert!(!failed.tag_exists(&Version::new(9, 9, 9)));
     }
 
     #[test]

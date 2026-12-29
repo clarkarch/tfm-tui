@@ -48,7 +48,7 @@ pub(super) struct DeviceJob {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_device_probe(job: DeviceJob) {
     let outcome = probe_with(&job.sources);
-    let _ = job.proxy.send(RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
+    super::listing::send_must_deliver(&job.proxy, RuntimeEvent::DevicesProbed { generation: job.generation, outcome });
 }
 
 impl ShellRuntime {
@@ -63,6 +63,47 @@ impl ShellRuntime {
             self.state.sidebar().title(),
         );
         usize::from(height).max(1)
+    }
+
+    /// The flattened place under the sidebar cursor, when there is one.
+    fn selected_place(&self) -> Option<places::Place> {
+        match self.places.cursor() {
+            places::Cursor::At(index) => self.places.place_at(index),
+            places::Cursor::Absent => None,
+        }
+    }
+
+    /// Run one device action against the selected sidebar place.
+    ///
+    /// Mounting reuses the place activation path; eject and disconnect report
+    /// the live subsystem state for the selected row instead of the generic
+    /// unavailable-action fallback.
+    pub(super) fn dispatch_device_action(&mut self, cx: &mut Cx<'_>, action: crate::keys::action::Action) {
+        use crate::keys::action::Action;
+        let app = cx.app();
+        let Some(place) = self.selected_place() else {
+            self.push_info(app, "Select a place in the sidebar first.");
+            return;
+        };
+        match action {
+            Action::Mount => match place.target {
+                places::PlaceTarget::Unmounted { .. } => {
+                    let effects = self.places.transition(places::Event::Activate);
+                    self.apply_places_effects(app, effects);
+                }
+                places::PlaceTarget::Openable(_) => {
+                    self.push_info(app, &format!("{} is already mounted.", place.label));
+                }
+            },
+            Action::Eject => match place.icon {
+                places::PlaceIcon::HardDisk | places::PlaceIcon::Usb => {
+                    self.push_info(app, &format!("Can't eject {} yet.", place.label));
+                }
+                _ => self.push_info(app, &format!("{} isn't a drive.", place.label)),
+            },
+            Action::Disconnect => self.push_info(app, &format!("Can't disconnect {} yet.", place.label)),
+            _ => {}
+        }
     }
 
     pub(super) fn handle_place_click(&mut self, cx: &mut Cx<'_>, index: usize) {
@@ -103,9 +144,14 @@ impl ShellRuntime {
         let generation = self.device_generation;
         let sources = DeviceSources::from_process();
         let Some(pool) = self.ensure_device_pool() else {
-            let _ = proxy.send(RuntimeEvent::DevicesProbed { generation, outcome: DeviceProbe::Failed });
+            super::listing::send_must_deliver_ui(
+                proxy,
+                RuntimeEvent::DevicesProbed { generation, outcome: DeviceProbe::Failed },
+            );
             return;
         };
+        // Only the newest probe matters; drop any older queued probes.
+        pool.clear();
         pool.enqueue(DeviceJob { sources, proxy: proxy.clone(), generation }, Priority::Backlog, Duration::ZERO);
     }
 
@@ -134,12 +180,21 @@ impl ShellRuntime {
         }
     }
 
-    /// Replace both views' folder hints and repaint the file area when they change.
+    /// Replace both panes' folder hints and repaint the active file area when
+    /// they change.
     pub(super) fn refresh_folder_hints(&mut self, app: &App) {
         let hints = places::FolderHints::from_places(self.places.data());
-        let grid_changed = self.active_pane_mut().grid.set_folder_hints(hints.clone());
-        let list_changed = self.active_pane_mut().list.set_folder_hints(hints);
-        if grid_changed || list_changed {
+        let mut changed = false;
+        let active = self.active_side();
+        for side in [crate::panes::layout::PaneSide::First, crate::panes::layout::PaneSide::Second] {
+            let pane = self.pane_mut(side);
+            let grid_changed = pane.grid.set_folder_hints(hints.clone());
+            let list_changed = pane.list.set_folder_hints(hints.clone());
+            if side == active && (grid_changed || list_changed) {
+                changed = true;
+            }
+        }
+        if changed {
             self.sync_file_area(app);
         }
     }

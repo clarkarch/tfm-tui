@@ -17,11 +17,17 @@ const PROCEDURAL_OVERSAMPLE_FACTOR: u32 = 4;
 /// The pure icon rasterizer.
 pub struct Rasterizer {
     pub(super) font: BundledFont,
+    #[cfg(test)]
+    fail_next: std::sync::atomic::AtomicUsize,
 }
 
 impl fmt::Debug for Rasterizer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Rasterizer").field("font", &self.font).finish()
+        let mut debug = formatter.debug_struct("Rasterizer");
+        debug.field("font", &self.font);
+        #[cfg(test)]
+        debug.field("fail_next", &self.fail_next);
+        debug.finish()
     }
 }
 
@@ -29,7 +35,17 @@ impl Rasterizer {
     /// Create a rasterizer around one bundled font.
     #[must_use]
     pub const fn new(font: BundledFont) -> Self {
-        Self { font }
+        Self {
+            font,
+            #[cfg(test)]
+            fail_next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Fail the next `count` coverage calls, for a fallback failure test.
+    #[cfg(test)]
+    pub(crate) fn fail_next_for_test(&self, count: usize) {
+        self.fail_next.store(count, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Produce normalized coverage for one recipe.
@@ -38,6 +54,24 @@ impl Rasterizer {
     ///
     /// Return [`RasterError`] when the recipe cannot produce visible pixels.
     pub fn coverage(&self, recipe: &IconRecipe, pixel_box: PixelBox) -> Result<Coverage, RasterError> {
+        #[cfg(test)]
+        if self.fail_next.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            self.fail_next.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            return Err(RasterError::Paint("injected raster failure"));
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.coverage_inner(recipe, pixel_box))) {
+            Ok(result) => result,
+            Err(payload) => {
+                crate::log::error(
+                    "icons",
+                    &format!("raster coverage panicked: {}", crate::log::panic_message(&*payload)),
+                );
+                Err(RasterError::Paint("rasterizer panicked"))
+            }
+        }
+    }
+
+    fn coverage_inner(&self, recipe: &IconRecipe, pixel_box: PixelBox) -> Result<Coverage, RasterError> {
         match recipe {
             IconRecipe::Glyph { codepoint, .. } => self.glyph_coverage(*codepoint, pixel_box),
             IconRecipe::ProceduralFile { extension, category } => {
@@ -75,6 +109,26 @@ impl Rasterizer {
         background: Color,
         transparency: RasterTransparency,
     ) -> Result<RgbaPixels, RasterError> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Self::finalize_inner(coverage, tint, background, transparency)
+        })) {
+            Ok(pixels) => Ok(pixels),
+            Err(payload) => {
+                crate::log::error(
+                    "icons",
+                    &format!("raster finalize panicked: {}", crate::log::panic_message(&*payload)),
+                );
+                Err(RasterError::Paint("rasterizer panicked"))
+            }
+        }
+    }
+
+    fn finalize_inner(
+        coverage: Coverage,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+    ) -> RgbaPixels {
         let pixel_count = usize::try_from(coverage.width)
             .unwrap_or_default()
             .saturating_mul(usize::try_from(coverage.height).unwrap_or_default());
@@ -102,7 +156,7 @@ impl Rasterizer {
             }
         }
 
-        Ok(RgbaPixels { width: coverage.width, height: coverage.height, bytes })
+        RgbaPixels { width: coverage.width, height: coverage.height, bytes }
     }
 
     fn glyph_coverage(&self, codepoint: char, pixel_box: PixelBox) -> Result<Coverage, RasterError> {

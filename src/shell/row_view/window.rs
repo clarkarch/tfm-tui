@@ -165,16 +165,19 @@ impl Rows {
         self.sync_ticker();
         let previous = self.hovered;
         let effect = self.window.follow(top, self.viewport_rows, self.total_rows);
-        match &effect {
-            WindowEffect::Unchanged => return,
-            WindowEffect::Slide { entered_top, entered_bottom } => {
-                if self.covers(entered_top) && self.covers(entered_bottom) {
-                    self.apply(&effect);
-                } else {
-                    self.apply(&WindowEffect::Rebuild);
+        let changed = !matches!(effect, WindowEffect::Unchanged);
+        if changed {
+            match &effect {
+                WindowEffect::Unchanged => {}
+                WindowEffect::Slide { entered_top, entered_bottom } => {
+                    if self.covers(entered_top) && self.covers(entered_bottom) {
+                        self.apply(&effect);
+                    } else {
+                        self.apply(&WindowEffect::Rebuild);
+                    }
                 }
+                WindowEffect::Rebuild => self.apply(&effect),
             }
-            WindowEffect::Rebuild => self.apply(&effect),
         }
         // A hover only survives while its entry stays inside the viewport. The
         // window keeps overscan rows mounted, so the visible range is the test.
@@ -185,9 +188,11 @@ impl Rows {
                 let _ = self.proxy.send(RuntimeEvent::FileHover { side: self.side.get(), index: None });
             }
         }
-        probe::note_scroll_report();
-        let _ = self.proxy.send(RuntimeEvent::FileViewScrolled { side: self.side.get(), view });
-        self.write_probe();
+        if changed {
+            probe::note_scroll_report();
+            let _ = self.proxy.send(RuntimeEvent::FileViewScrolled { side: self.side.get(), view });
+            self.write_probe();
+        }
     }
 
     /// Apply one window effect to the pool.

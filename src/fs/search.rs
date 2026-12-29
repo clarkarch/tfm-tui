@@ -54,8 +54,9 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Condvar, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// The largest number of recursive hits kept.
@@ -111,10 +112,15 @@ pub struct SearchHit {
 /// The pending hits and emit state of one [`SearchSink`].
 struct SinkState {
     pending: Vec<SearchHit>,
-    last_emit: Instant,
-    /// A callback is running on another thread; nothing else may emit until it
-    /// returns, so a re-entrant push never deadlocks on the callback lock.
-    emitting: bool,
+    /// When the first hit of the current pending batch arrived, so an isolated
+    /// hit waits the full coalescing interval instead of the age of the sink.
+    batch_since: Option<Instant>,
+    /// A callback is running; nothing else may emit until it returns, so a
+    /// re-entrant push never deadlocks on the callback lock.
+    emitting: Option<ThreadId>,
+    /// A flush was requested; the delivery loop must drain every pending hit,
+    /// including one pushed while a callback was running.
+    flush_requested: bool,
 }
 
 /// When a [`SearchSink`] emits.
@@ -138,6 +144,7 @@ enum SinkPolicy {
 /// emit, and `emitting` keeps a re-entrant call from waiting on itself.
 pub struct SearchSink {
     state: Mutex<SinkState>,
+    changed: Condvar,
     emit: Mutex<EmitBatch>,
     visited: AtomicUsize,
     policy: SinkPolicy,
@@ -158,7 +165,13 @@ impl SearchSink {
     #[must_use]
     pub fn new(emit: EmitBatch) -> Self {
         Self {
-            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emitting: false }),
+            state: Mutex::new(SinkState {
+                pending: Vec::new(),
+                batch_since: None,
+                emitting: None,
+                flush_requested: false,
+            }),
+            changed: Condvar::new(),
             emit: Mutex::new(emit),
             visited: AtomicUsize::new(0),
             policy: SinkPolicy::Coalescing,
@@ -169,7 +182,13 @@ impl SearchSink {
     #[must_use]
     pub fn held(emit: EmitBatch) -> Self {
         Self {
-            state: Mutex::new(SinkState { pending: Vec::new(), last_emit: Instant::now(), emitting: false }),
+            state: Mutex::new(SinkState {
+                pending: Vec::new(),
+                batch_since: None,
+                emitting: None,
+                flush_requested: false,
+            }),
+            changed: Condvar::new(),
             emit: Mutex::new(emit),
             visited: AtomicUsize::new(0),
             policy: SinkPolicy::Held,
@@ -192,8 +211,11 @@ impl SearchSink {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        if state.pending.is_empty() {
+            state.batch_since = Some(Instant::now());
+        }
         state.pending.push(hit);
-        let due = state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL;
+        let due = batch_due(&state);
         let drained = if self.policy == SinkPolicy::Coalescing { claim(&mut state, due) } else { None };
         drop(state);
         if let Some(hits) = drained {
@@ -202,21 +224,45 @@ impl SearchSink {
     }
 
     /// Emit every pending hit now; a no-op when none is pending.
+    ///
+    /// A re-entrant call from the callback itself returns immediately: the
+    /// active delivery loop sees the request and drains what queued. A call
+    /// from another thread waits until the in-flight callback finishes and all
+    /// pending hits have been delivered.
     pub fn flush(&self) {
+        let current = std::thread::current().id();
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        let drained = claim(&mut state, true);
-        drop(state);
-        if let Some(hits) = drained {
-            self.deliver(hits);
+        state.flush_requested = true;
+        loop {
+            match state.emitting {
+                Some(thread) if thread == current => return,
+                Some(_) => {
+                    state = self.changed.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                None => {
+                    if state.pending.is_empty() {
+                        state.flush_requested = false;
+                        return;
+                    }
+                    let Some(hits) = claim(&mut state, true) else {
+                        state.flush_requested = false;
+                        return;
+                    };
+                    drop(state);
+                    self.deliver(hits);
+                    state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
         }
     }
 
     /// Run the callback for one batch, then drain anything that queued while it
-    /// ran. A poisoned callback lock drops the batch (the session's own hit list
-    /// is still the authoritative result) but always clears `emitting`: the
-    /// claim's drop guard releases it even when the callback unwinds.
+    /// ran, including a pending flush request. A poisoned callback lock drops
+    /// the batch (the session's own hit list is still the authoritative result)
+    /// but always clears `emitting`: the claim's drop guard releases it even
+    /// when the callback unwinds.
     fn deliver(&self, mut hits: Vec<SearchHit>) {
         loop {
             let visited = self.visited();
@@ -229,14 +275,23 @@ impl SearchSink {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            let due = self.policy == SinkPolicy::Coalescing
-                && (state.pending.len() >= BATCH_MIN || state.last_emit.elapsed() >= BATCH_INTERVAL);
+            if state.pending.is_empty() {
+                state.flush_requested = false;
+                return;
+            }
+            let due = state.flush_requested || (self.policy == SinkPolicy::Coalescing && batch_due(&state));
             let Some(next) = claim(&mut state, due) else {
                 return;
             };
             hits = next;
         }
     }
+}
+
+/// Whether a coalescing batch is due: 32 pending hits or 16 ms since the first
+/// hit entered the batch.
+fn batch_due(state: &SinkState) -> bool {
+    state.pending.len() >= BATCH_MIN || state.batch_since.is_some_and(|since| since.elapsed() >= BATCH_INTERVAL)
 }
 
 /// Releases the sink's emit claim when the callback returns or unwinds.
@@ -247,7 +302,8 @@ struct EmitClaim<'a> {
 impl Drop for EmitClaim<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.sink.state.lock() {
-            state.emitting = false;
+            state.emitting = None;
+            self.sink.changed.notify_all();
         }
     }
 }
@@ -255,11 +311,11 @@ impl Drop for EmitClaim<'_> {
 /// Take the pending hits when a callback is not already running and the batch
 /// is due, marking the sink as emitting.
 fn claim(state: &mut SinkState, due: bool) -> Option<Vec<SearchHit>> {
-    if !due || state.emitting || state.pending.is_empty() {
+    if !due || state.emitting.is_some() || state.pending.is_empty() {
         return None;
     }
-    state.emitting = true;
-    state.last_emit = Instant::now();
+    state.emitting = Some(std::thread::current().id());
+    state.batch_since = None;
     Some(std::mem::take(&mut state.pending))
 }
 
@@ -640,17 +696,21 @@ fn entry_is_dir(dir: &OwnedFd, name: &[u8], reported: FileType) -> bool {
 fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString) -> Option<Entry> {
     let name_path = Path::new(OsStr::from_bytes(name));
     let stat = sys::stat::stat_at(dir, name_path).ok()?;
-    let (kind, access) = match FileType::from_raw_mode(stat.st_mode) {
-        FileType::Directory => (EntryKind::Directory, EntryAccess::from_probe(sys::stat::writable_at(dir, name_path))),
-        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown),
-        // A link's own lstat mode is 0777, so the target access is the one
-        // that matters.
+    let (kind, access, executable) = match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => (
+            EntryKind::Directory,
+            EntryAccess::from_probe(sys::stat::writable_at(dir, name_path)),
+            stat.st_mode & 0o111 != 0,
+        ),
+        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown, stat.st_mode & 0o111 != 0),
+        // A link's own lstat mode is 0777, so both the target access and the
+        // execute bit must come from the target.
         FileType::Symlink => {
-            let (kind, access) = link_kind(dir, name);
-            (EntryKind::Symlink(kind), access)
+            let (kind, access, executable) = link_kind(dir, name);
+            (EntryKind::Symlink(kind), access, executable)
         }
         FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
-            (EntryKind::Other, EntryAccess::Unknown)
+            (EntryKind::Other, EntryAccess::Unknown, stat.st_mode & 0o111 != 0)
         }
     };
     Some(Entry {
@@ -660,19 +720,23 @@ fn stat_entry(dir: &OwnedFd, name: &[u8], absolute: PathBuf, relative: OsString)
         access,
         size: stat_size(&stat),
         modified: sys::stat::modified_time(&stat),
-        executable: stat.st_mode & 0o111 != 0,
+        executable,
     })
 }
 
 /// Classify a symlink by its target, as a directory listing does.
-fn link_kind(dir: &OwnedFd, name: &[u8]) -> (SymlinkKind, EntryAccess) {
+fn link_kind(dir: &OwnedFd, name: &[u8]) -> (SymlinkKind, EntryAccess, bool) {
     let name_path = Path::new(OsStr::from_bytes(name));
     match sys::stat::stat_at_following(dir, name_path) {
         Ok(target) => {
             let access = EntryAccess::from_probe(sys::stat::writable_at(dir, name_path));
-            (crate::fs::listing::symlink_kind_of(FileType::from_raw_mode(target.st_mode)), access)
+            (
+                crate::fs::listing::symlink_kind_of(FileType::from_raw_mode(target.st_mode)),
+                access,
+                target.st_mode & 0o111 != 0,
+            )
         }
-        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
+        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown, false),
     }
 }
 
@@ -909,12 +973,16 @@ mod tests {
 
         let slot: Arc<StdMutex<Option<Weak<SearchSink>>>> = Arc::new(StdMutex::new(None));
         let unlocked = Arc::new(AtomicBool::new(false));
+        let once = Arc::new(AtomicBool::new(false));
         let sink = Arc::new(SearchSink::new(Box::new({
             let slot = Arc::clone(&slot);
             let unlocked = Arc::clone(&unlocked);
+            let once = Arc::clone(&once);
             move |_hits, _visited| {
                 let reentered = slot.lock().ok().and_then(|slot| slot.as_ref().and_then(Weak::upgrade));
-                if let Some(sink) = reentered {
+                if let Some(sink) = reentered
+                    && !once.swap(true, Ordering::Relaxed)
+                {
                     unlocked.store(sink.state.try_lock().is_ok(), Ordering::Relaxed);
                     sink.push(hit("from-callback"));
                     sink.flush();
@@ -929,6 +997,124 @@ mod tests {
         sink.flush();
 
         assert!(unlocked.load(Ordering::Relaxed), "the callback runs without the pending-hits lock");
+    }
+
+    #[test]
+    fn a_coalescing_batch_waits_the_interval_from_its_first_hit() {
+        let batches = Arc::new(std::sync::Mutex::new(0_usize));
+        let sink = SearchSink::new(Box::new({
+            let batches = Arc::clone(&batches);
+            move |_hits, _visited| {
+                if let Ok(mut batches) = batches.lock() {
+                    *batches += 1;
+                }
+            }
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        sink.push(hit("only"));
+
+        assert_eq!(*batches.lock().expect("the batch count"), 0, "the sink's age does not age a fresh hit");
+        sink.flush();
+        assert_eq!(*batches.lock().expect("the batch count"), 1);
+    }
+
+    #[test]
+    fn a_coalescing_batch_emits_when_the_interval_elapses_on_a_later_push() {
+        let batches: Arc<std::sync::Mutex<Vec<usize>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = SearchSink::new(Box::new({
+            let batches = Arc::clone(&batches);
+            move |hits: Vec<SearchHit>, _visited: usize| {
+                if let Ok(mut batches) = batches.lock() {
+                    batches.push(hits.len());
+                }
+            }
+        }));
+        sink.push(hit("first"));
+        assert!(batches.lock().expect("the batches").is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        sink.push(hit("second"));
+
+        assert_eq!(*batches.lock().expect("the batches"), vec![2], "the elapsed interval flushes both hits");
+    }
+
+    #[test]
+    fn a_flush_drains_hits_queued_during_a_callback() {
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let wait = Arc::new(AtomicBool::new(true));
+        let batches: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::new(SearchSink::held(Box::new({
+            let batches = Arc::clone(&batches);
+            let wait = Arc::clone(&wait);
+            let started = std::sync::Mutex::new(started);
+            let release = std::sync::Mutex::new(release_rx);
+            move |hits, _visited| {
+                let names: Vec<String> = hits.iter().map(|hit| hit.entry.name.to_string_lossy().into_owned()).collect();
+                if let Ok(mut batches) = batches.lock() {
+                    batches.push(names);
+                }
+                if wait.swap(false, Ordering::Relaxed) {
+                    if let Ok(started) = started.lock() {
+                        let _ = started.send(());
+                    }
+                    if let Ok(release) = release.lock() {
+                        let _ = release.recv();
+                    }
+                }
+            }
+        })));
+        sink.push(hit("first"));
+        let flusher = {
+            let sink = Arc::clone(&sink);
+            std::thread::spawn(move || sink.flush())
+        };
+        started_rx.recv().expect("the first callback starts");
+        sink.push(hit("second"));
+        release.send(()).expect("the callback releases");
+        flusher.join().expect("the flush finishes");
+
+        let batches = batches.lock().expect("the batches lock");
+        assert_eq!(batches.len(), 2, "the hit queued during the callback is flushed too");
+        assert_eq!(batches[0], vec!["first".to_owned()]);
+        assert_eq!(batches[1], vec!["second".to_owned()]);
+    }
+
+    #[test]
+    fn a_reentrant_flush_queues_its_hit_for_the_same_delivery() {
+        use std::sync::{Mutex as StdMutex, Weak};
+
+        let slot: Arc<StdMutex<Option<Weak<SearchSink>>>> = Arc::new(StdMutex::new(None));
+        let once = Arc::new(AtomicBool::new(false));
+        let batches: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::new(SearchSink::new(Box::new({
+            let slot = Arc::clone(&slot);
+            let once = Arc::clone(&once);
+            let batches = Arc::clone(&batches);
+            move |hits, _visited| {
+                if let Ok(mut batches) = batches.lock() {
+                    batches.extend(hits.iter().map(|hit| hit.entry.name.to_string_lossy().into_owned()));
+                }
+                if !once.swap(true, Ordering::Relaxed) {
+                    let reentered = slot.lock().ok().and_then(|slot| slot.as_ref().and_then(Weak::upgrade));
+                    if let Some(sink) = reentered {
+                        sink.push(hit("queued"));
+                        sink.flush();
+                    }
+                }
+            }
+        })));
+        *slot.lock().expect("the slot") = Some(Arc::downgrade(&sink));
+
+        sink.push(hit("first"));
+        sink.flush();
+
+        assert_eq!(
+            *batches.lock().expect("the batches"),
+            vec!["first".to_owned(), "queued".to_owned()],
+            "a reentrant flush drains its hit on the same call"
+        );
     }
 
     #[test]
@@ -961,9 +1147,11 @@ mod tests {
             panic!("the link should match");
         };
         let entry = &hits[0].entry;
+        let expected =
+            if rustix::process::getuid().as_raw() == 0 { EntryAccess::Writable } else { EntryAccess::ReadOnly };
 
         assert_eq!(entry.kind, EntryKind::Symlink(SymlinkKind::Directory));
-        assert_eq!(entry.access, EntryAccess::ReadOnly, "the link's own 0777 mode must not win");
+        assert_eq!(entry.access, expected, "the link's own 0777 mode must not win");
     }
 
     #[test]
@@ -1221,7 +1409,7 @@ mod tests {
 
         assert!(caught.is_err());
         let state = sink.state.lock().expect("the state lock is not poisoned");
-        assert!(!state.emitting, "the claim is released on unwind");
+        assert!(state.emitting.is_none(), "the claim is released on unwind");
     }
 
     #[test]
@@ -1241,5 +1429,27 @@ mod tests {
         };
         assert_eq!(executable("needle.sh"), Some(true));
         assert_eq!(executable("needle.txt"), Some(false));
+    }
+
+    #[test]
+    fn a_link_hit_reports_the_targets_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let script = tree.file("needle-target.sh");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+        let plain = tree.file("needle-plain.txt");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("the mode should be set");
+        std::os::unix::fs::symlink("needle-target.sh", tree.root.join("needle-link.sh")).expect("the link creates");
+        std::os::unix::fs::symlink("needle-plain.txt", tree.root.join("needle-link.txt")).expect("the link creates");
+
+        let SearchOutcome::Found(hits) = search(&tree.root, "needle-link", false) else {
+            panic!("expected link hits");
+        };
+        let executable = |name: &str| {
+            hits.iter().find(|hit| hit.entry.name.to_string_lossy() == name).map(|hit| hit.entry.executable)
+        };
+        assert_eq!(executable("needle-link.sh"), Some(true));
+        assert_eq!(executable("needle-link.txt"), Some(false), "the link's own 0777 mode must not win");
     }
 }

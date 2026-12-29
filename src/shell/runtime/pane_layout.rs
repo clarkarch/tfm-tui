@@ -29,21 +29,29 @@ impl ShellRuntime {
     /// split temporarily resolved while the stored shape is put back afterwards.
     pub(super) fn in_pane(&mut self, app: &App, side: PaneSide, restore: bool, run: impl FnOnce(&mut Self)) {
         if side == PaneSide::Second && !self.layout.split_visible() {
-            if !self.layout.is_split() {
-                return;
+            // A hidden second pane still owns timers and in-flight jobs; even
+            // after the split closes its remembered contents can settle. Give
+            // the body that pane's context temporarily, then put the stored
+            // shape, side, and viewport fact back.
+            if self.layout.is_split() {
+                let stored = self.layout.stored_active();
+                self.layout.transition(LayoutEvent::Viewport { wide_enough: true });
+                if self.layout.resolved_active() != side {
+                    self.layout.transition(LayoutEvent::Activate(side));
+                }
+                run(self);
+                self.layout.transition(LayoutEvent::Activate(stored));
+                self.layout.transition(LayoutEvent::Viewport { wide_enough: false });
+            } else {
+                let probe = self.layout.transition(LayoutEvent::Viewport { wide_enough: true });
+                let was_wide = probe == LayoutEffect::None;
+                self.layout.transition(LayoutEvent::Restore { split: true, active: side });
+                run(self);
+                self.layout.transition(LayoutEvent::Restore { split: false, active: PaneSide::First });
+                if !was_wide {
+                    self.layout.transition(LayoutEvent::Viewport { wide_enough: false });
+                }
             }
-            // A hidden pane still owns its timers, and their settles must run
-            // against it or its in-flight counters stay stuck. Give the body
-            // that pane's context by temporarily letting the split resolve,
-            // then put the viewport fact and the stored side back.
-            let stored = self.layout.stored_active();
-            self.layout.transition(LayoutEvent::Viewport { wide_enough: true });
-            if self.layout.resolved_active() != side {
-                self.layout.transition(LayoutEvent::Activate(side));
-            }
-            run(self);
-            self.layout.transition(LayoutEvent::Activate(stored));
-            self.layout.transition(LayoutEvent::Viewport { wide_enough: false });
             self.pane_stops_gate.sync(self.layout.stops());
             self.present_active(app);
             return;
@@ -96,15 +104,35 @@ impl ShellRuntime {
         });
     }
 
-    /// Make the pane that owns `destination` active before a drop completes.
+    /// Make the pane and tab that own `destination` active before a drop or
+    /// batch settles.
     ///
-    /// A drop on the inactive pane's own folder should leave the follow-up
-    /// listing and selection reading from that pane.
-    pub(super) fn activate_for_destination(&mut self, app: &App, destination: &std::path::Path) {
-        let other = self.active_side().other();
-        if self.layout.split_visible() && self.pane(other).tabs.browser().location().as_path() == Some(destination) {
-            self.in_pane(app, other, false, |_| {});
+    /// The active pane wins when it already shows the destination, so a
+    /// second pane on the same folder cannot steal the keyboard. Otherwise
+    /// the other pane is searched, including its inactive tabs.
+    pub(super) fn activate_for_destination(&mut self, app: &App, destination: &std::path::Path) -> bool {
+        if destination.as_os_str().is_empty() || !self.layout.split_visible() {
+            return false;
         }
+        let active = self.active_side();
+        if self.pane(active).tabs.browser().location().as_path() == Some(destination) {
+            return true;
+        }
+        let other = active.other();
+        for side in [active, other] {
+            let position =
+                self.pane(side).tabs.iter().position(|tab| tab.browser().location().as_path() == Some(destination));
+            let Some(index) = position else {
+                continue;
+            };
+            self.in_pane(app, side, false, |this| {
+                if this.active_pane().tabs.active_index() != index {
+                    this.select_tab(app, index);
+                }
+            });
+            return true;
+        }
+        false
     }
 
     /// Show or hide the second pane.

@@ -149,4 +149,29 @@ mod tests {
         assert_eq!(pending, None);
         assert_eq!(reset_toast(&mut pending, 9, &Ok(())), None, "the toast is pushed once");
     }
+
+    #[test]
+    fn leaving_the_editor_through_a_focus_change_invalidates_the_resolve() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.resolve.replace_processor(Arc::new(|_job: ResolveJob| {}));
+            let _ = runtime.state.transition(ShellEvent::OpenPathEditor { draft: "child".to_owned() });
+        }
+        let generation = runtime.borrow_mut().resolve.submit(
+            "child".to_owned(),
+            Location::Directory(tree.root.clone()),
+            None,
+            app.proxy(),
+        );
+        assert!(runtime.borrow().resolve.is_resolving());
+        app.proxy()
+            .send(RuntimeEvent::State(ShellEvent::FocusRegion(crate::shell::state::WorkspaceRegion::Sidebar)))
+            .expect("focus change sends");
+        app.advance(Duration::ZERO);
+        assert!(!runtime.borrow().resolve.is_resolving(), "closing the editor retires the resolve");
+        assert!(runtime.borrow_mut().resolve.settle(generation, Ok(Location::Recent)).is_none());
+    }
 }

@@ -67,10 +67,10 @@ impl Location {
         }
     }
 
-    /// One archive location with a normalized inner directory.
+    /// One archive location with normalized file and inner paths.
     #[must_use]
-    pub fn archive(file: PathBuf, inner: impl AsRef<Path>) -> Self {
-        Self::Archive { file, inner: normalize_inner(inner.as_ref()) }
+    pub fn archive(file: impl AsRef<Path>, inner: impl AsRef<Path>) -> Self {
+        Self::Archive { file: normalize_lexical(file.as_ref()), inner: normalize_inner(inner.as_ref()) }
     }
 
     /// The archive file and inner directory, when this location is an archive.
@@ -99,17 +99,48 @@ impl Location {
     }
 }
 
-/// Keep only normal components, so an inner path is always relative and can
-/// never carry a `..` or a root.
+/// Normalize one archive inner path: relative, no root, no `.`, no `..`.
+///
+/// Parent components resolve against the preceding normal component and
+/// saturate at the archive root, so `a/../b` is `b` and `../a` is `a`.
 #[must_use]
 pub fn normalize_inner(inner: &Path) -> PathBuf {
-    inner
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name),
-            Component::RootDir | Component::CurDir | Component::ParentDir | Component::Prefix(_) => None,
-        })
-        .collect()
+    let mut out = PathBuf::new();
+    for component in inner.components() {
+        match component {
+            Component::Normal(name) => out.push(name),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    out
+}
+
+/// Resolve `.` and `..` lexically without touching the filesystem.
+///
+/// An absolute path keeps its root and never climbs above it; a relative path
+/// keeps leading `..` components that have nothing to pop.
+#[must_use]
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(name) => out.push(name),
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::CurDir | Component::ParentDir) | None => out.push(Component::ParentDir),
+            },
+        }
+    }
+    out
 }
 
 impl fmt::Display for Location {
@@ -509,6 +540,27 @@ mod tests {
         assert_eq!(location.label(), "archive:///tmp/a.zip!/x/y");
         assert_eq!(location.real_parent(), Some(PathBuf::from("/tmp")));
         assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("x/y"))));
+    }
+
+    #[test]
+    fn archive_inner_parent_components_resolve_instead_of_being_dropped() {
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("one/two/../three"));
+        assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("one/three"))));
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("../../top/./x/.."));
+        assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("top"))));
+        let location = Location::archive(PathBuf::from("/tmp/a.zip"), PathBuf::from("/a/b/../c"));
+        assert_eq!(location.is_archive(), Some((Path::new("/tmp/a.zip"), Path::new("a/c"))));
+    }
+
+    #[test]
+    fn lexical_normalization_resolves_dots_and_parents_without_io() {
+        assert_eq!(
+            super::normalize_lexical(Path::new("/home/test/work/../project/./")),
+            PathBuf::from("/home/test/project")
+        );
+        assert_eq!(super::normalize_lexical(Path::new("/home/test/..")), PathBuf::from("/home"));
+        assert_eq!(super::normalize_lexical(Path::new("/../..")), PathBuf::from("/"));
+        assert_eq!(super::normalize_lexical(Path::new("a/../../b")), PathBuf::from("../b"));
     }
 
     #[test]

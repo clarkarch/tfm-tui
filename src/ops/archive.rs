@@ -29,10 +29,11 @@ use crate::fs::archive::extract::{Stage, TempFile, check_free_space};
 use crate::fs::archive::index::{ArchiveIdentity, ArchiveIndex};
 use crate::fs::archive::member::{MemberChunk, Selection};
 use crate::fs::archive::reader::{ArchiveError, open_archive};
-use crate::fs::archive::write::write_archive;
+use crate::fs::archive::write::{cap_component, write_archive};
 use crate::fs::name;
 use crate::sys::{dir, file, proc};
 use std::collections::BTreeSet;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How many bytes between progress events.
@@ -118,6 +119,11 @@ pub(super) fn run(sink: &EventSink, controls: &OpControls, job: &ArchiveJob) -> 
 /// The selection, strip prefix, expected bytes, and single-file landing for
 /// one extraction.
 fn plan(job: &ExtractJob, index: &ArchiveIndex) -> (Selection, PathBuf, u64, Option<PathBuf>) {
+    let single_member = match &job.members {
+        ExtractMembers::One(member) => Some(member),
+        ExtractMembers::Some(members) if members.len() == 1 => members.iter().next(),
+        ExtractMembers::All | ExtractMembers::Under(_) | ExtractMembers::Some(_) => None,
+    };
     let strip = match &job.members {
         ExtractMembers::All => PathBuf::new(),
         ExtractMembers::Under(prefix) => prefix.clone(),
@@ -159,13 +165,25 @@ fn plan(job: &ExtractJob, index: &ArchiveIndex) -> (Selection, PathBuf, u64, Opt
         if meta.kind == crate::fs::archive::MemberKind::File {
             expected = expected.saturating_add(meta.size.unwrap_or(0));
         }
-        if let ExtractMembers::One(member) = &job.members
-            && path == member
-            && meta.kind == crate::fs::archive::MemberKind::File
-        {
-            single_file = member.file_name().map(PathBuf::from);
+        if single_member == Some(path) && meta.kind == crate::fs::archive::MemberKind::File {
+            single_file = path.file_name().map(PathBuf::from);
         }
         paths.insert(path.clone());
+    }
+    // A single tar hard link carries no data of its own; materialize the
+    // linked file under the link's name instead of extracting both members.
+    if let Some(member) = single_member
+        && let Some(meta) = index.member(member)
+        && meta.kind == crate::fs::archive::MemberKind::Symlink
+        && let Some((crate::fs::archive::member::MemberLink::Hardlink, Some(target))) = index.link(member)
+        && let Some(target_path) = crate::fs::archive::index::sanitize(target.as_bytes(), false)
+        && let Some(target_meta) = index.member(&target_path)
+        && target_meta.kind == crate::fs::archive::MemberKind::File
+    {
+        paths.clear();
+        paths.insert(target_path);
+        expected = target_meta.size.unwrap_or(0);
+        single_file = member.file_name().map(PathBuf::from);
     }
     match job.members {
         ExtractMembers::All => (Selection::All, strip, expected, single_file),
@@ -215,7 +233,7 @@ fn run_extract(sink: &EventSink, controls: &OpControls, job: &ExtractJob) -> Res
         return Err(archive_fault(ArchiveError::SourceChanged));
     }
     if let Some(final_name) = single_file {
-        return run_single_file(sink, controls, job, source, &selection, final_name, expected);
+        return run_single_file(sink, controls, job, source, &selection, &final_name, expected);
     }
     let stage = Stage::create(&file, &job.destination).map_err(archive_fault)?;
     run_stage(sink, controls, job.id, stage, source, &selection, strip, expected)
@@ -251,10 +269,11 @@ fn run_single_file(
     job: &ExtractJob,
     mut source: Box<dyn crate::fs::archive::reader::MemberSource>,
     selection: &Selection,
-    final_name: PathBuf,
+    final_name: &Path,
     expected: u64,
 ) -> Result<(), Fault> {
     let cancel = controls.cancel_flag();
+    let final_name = PathBuf::from(cap_component(final_name.as_os_str()));
     let temp_path = job.destination.join(name::temp_name(final_name.as_os_str(), proc::pid()));
     let mut temp = TempFile::create(&temp_path).map_err(archive_fault)?;
     let result = source.read_selected(selection, cancel, &mut |chunk| match chunk {
@@ -358,7 +377,10 @@ fn run_compress(sink: &EventSink, controls: &OpControls, job: &CompressJob) -> R
         let _ = dir::remove_file_at(&parent_fd, &temp);
         return Err(archive_fault(error));
     }
-    controls.checkpoint()?;
+    if let Err(error) = controls.checkpoint() {
+        let _ = dir::remove_file_at(&parent_fd, &temp);
+        return Err(error);
+    }
     if let Err(error) = dir::rename_noreplace_at(&parent_fd, &temp, &parent_fd, &name) {
         let _ = dir::remove_file_at(&parent_fd, &temp);
         return Err(Fault::from(error));
@@ -451,7 +473,7 @@ mod tests {
     use crate::fs::archive::reader::{ArchiveError, MemberSource, RawMember};
     use crate::ops::OpId;
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
 
     struct Source(Vec<RawMember>);
@@ -489,6 +511,8 @@ mod tests {
                 size: Some(1),
                 modified: None,
                 mode: None,
+                link: None,
+                link_target: None,
             })
             .collect();
         let identity = ArchiveIdentity { file: PathBuf::from("/tmp/a.zip"), size: 1, modified: None };
@@ -570,8 +594,7 @@ mod tests {
         std::fs::write(root.join("payload/dir/a.txt"), b"a").expect("the file");
         std::fs::write(root.join("payload/other.txt"), b"other").expect("the file");
         let parent = crate::sys::dir::open_dir(&root).expect("the parent");
-        let claimed =
-            crate::sys::file::create_exclusive_at(&parent, std::path::Path::new("a.tar.lz4")).expect("the claim");
+        let claimed = crate::sys::file::create_exclusive_at(&parent, Path::new("a.tar.lz4")).expect("the claim");
         external::create_tar(
             &claimed,
             &root.join("payload"),
@@ -622,5 +645,137 @@ mod tests {
         assert!(super::verify_claimed(&parent, &name, &claimed).is_err(), "a swapped name is refused");
 
         std::fs::remove_dir_all(&root).expect("the cleanup");
+    }
+
+    #[test]
+    fn a_single_hardlink_selects_its_target_and_lands_under_the_link_name() {
+        let members = vec![
+            RawMember {
+                name: std::ffi::OsString::from("first"),
+                kind: MemberKind::File,
+                size: Some(4),
+                modified: None,
+                mode: Some(0o644),
+                link: None,
+                link_target: None,
+            },
+            RawMember {
+                name: std::ffi::OsString::from("link"),
+                kind: MemberKind::Symlink,
+                size: Some(0),
+                modified: None,
+                mode: Some(0o777),
+                link: Some(crate::fs::archive::member::MemberLink::Hardlink),
+                link_target: Some(std::ffi::OsString::from("first")),
+            },
+        ];
+        let identity = ArchiveIdentity { file: PathBuf::from("/tmp/a.tar"), size: 1, modified: None };
+        let index = ArchiveIndex::from_source(
+            PathBuf::from("/tmp/a.tar"),
+            identity,
+            &mut Source(members),
+            &AtomicBool::new(false),
+        )
+        .expect("the index builds");
+        let (selection, _, expected, single) = plan(&job(ExtractMembers::One(PathBuf::from("link"))), &index);
+        assert_eq!(selection, Selection::Only([PathBuf::from("first")].into_iter().collect()));
+        assert_eq!(expected, 4);
+        assert_eq!(single, Some(PathBuf::from("link")));
+    }
+
+    fn tar_archive(path: &Path, build: impl FnOnce(&mut tar::Builder<std::fs::File>)) {
+        let file = std::fs::File::create(path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        build(&mut builder);
+        builder.finish().expect("the tar finishes");
+    }
+
+    fn staged_run(archive: &Path, destination: &Path, members: ExtractMembers) -> (OpId, PathBuf, Option<PathBuf>) {
+        use crate::ops::{EventSink, OpControls};
+        use std::sync::{Arc, Mutex};
+        let staged = Arc::new(Mutex::new(None));
+        let collected = Arc::clone(&staged);
+        let sink: EventSink = Arc::new(move |event| {
+            if let crate::ops::OpEvent::Staged { id, stage, final_path, .. } = event {
+                *collected.lock().expect("the stage") = Some((id, stage.clone(), final_path.clone()));
+            }
+        });
+        let job = ExtractJob {
+            id: OpId::new(7),
+            archive: archive.to_path_buf(),
+            members,
+            destination: destination.to_path_buf(),
+        };
+        super::run_extract(&sink, &OpControls::new(), &job).expect("the extraction");
+        staged.lock().expect("the stage").clone().expect("one stage")
+    }
+
+    #[test]
+    fn a_tar_hardlink_single_extraction_materializes_the_target_content() {
+        let root = std::env::temp_dir().join(format!("tfm-ops-hardlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("out")).expect("the destination");
+        let archive = root.join("a.tar");
+        tar_archive(&archive, |builder| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "first", &b"data"[..]).expect("the file");
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Link);
+            link.set_size(0);
+            link.set_mode(0o777);
+            builder.append_link(&mut link, "link", "first").expect("the link");
+        });
+        let (_, stage, final_path) =
+            staged_run(&archive, &root.join("out"), ExtractMembers::One(PathBuf::from("link")));
+        assert_eq!(final_path.as_deref(), Some(root.join("out/link").as_path()));
+        assert_eq!(std::fs::read(&stage).expect("the temp"), b"data");
+        let _ = std::fs::remove_file(&stage);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zip_symlink_single_extraction_lands_a_link_not_a_file() {
+        let root = std::env::temp_dir().join(format!("tfm-ops-zipsym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("out")).expect("the destination");
+        let archive = root.join("a.zip");
+        let file = std::fs::File::create(&archive).expect("the zip file");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("a.txt", options).expect("the file");
+        std::io::Write::write_all(&mut writer, b"target").expect("the data");
+        writer.add_symlink("link", "a.txt", options).expect("the link");
+        writer.finish().expect("the zip finishes");
+        let (_, stage, final_path) =
+            staged_run(&archive, &root.join("out"), ExtractMembers::One(PathBuf::from("link")));
+        assert_eq!(final_path, None, "a symlink lands through the stage");
+        let target = std::fs::read_link(stage.join("link")).expect("the link");
+        assert_eq!(target, PathBuf::from("a.txt"));
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_long_single_file_name_is_capped_for_the_final_landing() {
+        let root = std::env::temp_dir().join(format!("tfm-ops-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("out")).expect("the destination");
+        let archive = root.join("a.tar");
+        let long = "x".repeat(300);
+        tar_archive(&archive, |builder| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, &long, &b"x"[..]).expect("the member");
+        });
+        let (_, stage, final_path) = staged_run(&archive, &root.join("out"), ExtractMembers::One(PathBuf::from(&long)));
+        let name = final_path.expect("the final path").file_name().expect("a name").as_encoded_bytes().len();
+        assert!(name <= crate::fs::name::NAME_MAX, "{name}");
+        let _ = std::fs::remove_file(&stage);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

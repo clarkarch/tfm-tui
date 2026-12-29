@@ -173,8 +173,12 @@ pub(crate) enum ShellEvent {
     ActivateAbout,
     /// Select and activate one main About row from a click.
     ActivateAboutRow(AboutRow),
+    /// Highlight one main About row under the pointer.
+    HoverAboutRow(AboutRow),
     /// Select and activate one Credits row from a click.
     ActivateCreditRow(CreditRow),
+    /// Highlight one Credits row under the pointer.
+    HoverCreditRow(CreditRow),
     /// Return from the Credits detail page to the About main page.
     BackAbout,
     /// Settle one stamped update check.
@@ -583,7 +587,9 @@ impl ShellState {
             ShellEvent::MoveAbout(movement) => self.move_about(movement),
             ShellEvent::ActivateAbout => self.activate_about(),
             ShellEvent::ActivateAboutRow(row) => self.activate_about_row(row),
+            ShellEvent::HoverAboutRow(row) => self.hover_about_row(row),
             ShellEvent::ActivateCreditRow(row) => self.activate_credit_row(row),
+            ShellEvent::HoverCreditRow(row) => self.hover_credit_row(row),
             ShellEvent::BackAbout => self.back_about(),
             ShellEvent::UpdateChecked { generation, outcome } => self.update_checked(generation, outcome),
             ShellEvent::InstallUpdate(latest) => self.install_update(latest),
@@ -638,7 +644,7 @@ impl ShellState {
             ShellEvent::FocusContextRow(row) => self.context_page_action(|page, _| page.set_focus(row)),
             ShellEvent::ToggleContextRow(index) => self.context_edit(|page, document| page.toggle(document, index)),
             ShellEvent::OpenContextInsert(slot) => self.context_page_action(|page, document| {
-                let len = page.rows(document).len();
+                let len = page.entry_count(document);
                 page.open_insert(slot, len);
             }),
             ShellEvent::CloseContextInsert => self.context_page_action(|page, _| page.close_insert()),
@@ -651,23 +657,50 @@ impl ShellState {
                 }
                 if choice == crate::shell::context_settings::InsertChoice::Submenu {
                     let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
-                    let id = format!("menu-{}", self.context_menu.submenus().len() + 1);
+                    let cap = if page.submenu().is_some() {
+                        crate::config::context_menu::MAX_SUBMENU_ENTRIES
+                    } else {
+                        crate::config::context_menu::MAX_SURFACE_ENTRIES
+                    };
+                    if page.entry_count(&self.context_menu) >= cap {
+                        return self.context_edit(|_page, document| crate::shell::context_settings::PageChange {
+                            document: document.clone(),
+                            notice: Some(format!("This menu holds at most {cap} entries.")),
+                        });
+                    }
+                    let surface = page.surface();
+                    let mut number = 1_usize;
+                    let id = loop {
+                        let candidate = format!("menu-{number}");
+                        if !self.context_menu.submenus().iter().any(|submenu| submenu.id == candidate) {
+                            break candidate;
+                        }
+                        number = number.saturating_add(1);
+                    };
                     let mut submenu = crate::config::Submenu::new(id, "New submenu".to_owned());
-                    submenu.surfaces = vec![page.surface()];
+                    submenu.surfaces = vec![surface];
                     let session = submenu.session;
                     self.context_menu.add_submenu(submenu);
-                    let slot = slot.min(self.context_menu.layout().surface(page.surface()).len());
-                    self.context_menu
-                        .layout_mut()
-                        .surface_mut(page.surface())
-                        .insert(slot, crate::config::MenuEntry::Submenu(session));
+                    let page = self.context_page.get_or_insert_with(crate::shell::context_settings::ContextPage::new);
+                    let change = page.insert(
+                        &mut self.context_menu,
+                        slot,
+                        crate::shell::context_settings::InsertChoice::SubmenuEntry(session),
+                    );
                     page.enter_submenu(session);
                     page.set_focus(Some(crate::shell::context_settings::ContextRow::SubmenuLabel));
                     page.close_insert();
-                    self.context_page_effects()
+                    let mut effects = self.context_page_effects();
+                    if let Some(notice) = change.notice {
+                        effects.extend(self.operation_notice(notice));
+                    } else {
+                        effects.extend(self.clear_operation_notice());
+                    }
+                    effects
                 } else if choice == crate::shell::context_settings::InsertChoice::CustomCommand {
                     if let Some(page) = &mut self.context_page {
-                        page.set_pending_insert(slot);
+                        let len = page.entry_count(&self.context_menu);
+                        page.set_pending_insert(slot.min(len));
                     }
                     Self::context_page_effects_with_open_editor()
                 } else {
@@ -2911,5 +2944,311 @@ mod tests {
             &UpdateStatus::Available { latest: Version::new(9, 1, 0) },
             "failure returns Available"
         );
+    }
+    #[test]
+    fn a_context_menu_resize_clamps_the_anchor_against_the_new_height() {
+        let mut state = state(120, 24);
+        let document = crate::config::ContextMenuSettings::default();
+        let menu = crate::shell::context_menu::ContextMenu::build(crate::shell::context_menu::Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: crate::config::MenuSurface::Files,
+            targets: crate::shell::context_menu::MenuTargets::Items(vec![PathBuf::from("a")]),
+            clicked: Some(PathBuf::from("a")),
+            clicked_dir: false,
+            title: "a".to_owned(),
+            anchor: (10, 20),
+            viewport: (120, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        state.transition(ShellEvent::OpenContextMenu { menu });
+
+        state.transition(ShellEvent::ViewportResized { width: 120, height: 10 });
+
+        assert_eq!(state.context_menu().map(crate::shell::context_menu::ContextMenu::anchor), Some((10, 9)));
+    }
+
+    #[test]
+    fn focus_pane_switches_panes_while_the_search_toolbar_is_open() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::OpenSearch);
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)));
+
+        let effects = state.transition(ShellEvent::FocusPane(PaneSide::Second));
+
+        assert!(effects.contains(&ShellEffect::ActivatePane(PaneSide::Second)));
+        assert!(matches!(state.toolbar_mode(), Some(ToolbarMode::Search)), "the search box stays open");
+        assert_eq!(state.focus_target(), FocusTarget::Toolbar);
+    }
+
+    #[test]
+    fn focusing_while_a_context_menu_closes_keeps_the_new_focus() {
+        for event in
+            [ShellEvent::FocusRegion(WorkspaceRegion::Preview), ShellEvent::FocusNext { stops: PaneStops::default() }]
+        {
+            let mut state = state(120, 24);
+            state.transition(ShellEvent::TogglePreview);
+            state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files));
+            let document = crate::config::ContextMenuSettings::default();
+            let menu = crate::shell::context_menu::ContextMenu::build(crate::shell::context_menu::Build {
+                document: &document,
+                bindings: &crate::keys::config::KeyConfig::default(),
+                surface: crate::config::MenuSurface::Files,
+                targets: crate::shell::context_menu::MenuTargets::Items(vec![PathBuf::from("a")]),
+                clicked: Some(PathBuf::from("a")),
+                clicked_dir: false,
+                title: "a".to_owned(),
+                anchor: (4, 4),
+                viewport: (120, 24),
+                clipboard_len: 0,
+                read_only: false,
+            })
+            .menu;
+            state.transition(ShellEvent::OpenContextMenu { menu });
+            state
+                .animations
+                .set(crate::config::AnimationSurface::ContextMenu, crate::config::AnimationValue::Enabled(true));
+            let _ = state.transition(ShellEvent::CloseContextMenu);
+            assert!(state.context_menu_phase().is_some_and(super::OverlayPhase::is_closing));
+
+            let effects = state.transition(event.clone());
+
+            assert!(!effects.is_empty(), "{event:?} is not dropped");
+            assert_ne!(state.focus_target(), FocusTarget::ContextMenu, "{event:?} moves focus");
+            assert!(state.context_menu().is_none(), "the context menu finished closing");
+        }
+    }
+
+    #[test]
+    fn a_stale_credit_click_on_the_main_page_does_nothing() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::ActivateRoot(RootMenuItem::About));
+        let before = state.menu_view().cloned();
+        let effects = state.transition(ShellEvent::ActivateCreditRow(super::CreditRow::OpenCode));
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.menu_view(), before.as_ref());
+        let effects = state.transition(ShellEvent::ActivateCreditRow(super::CreditRow::Back));
+        assert_eq!(effects, Vec::new());
+        assert_eq!(state.menu_view(), before.as_ref());
+    }
+
+    #[test]
+    fn hovering_about_rows_moves_the_selection() {
+        let mut state = state(120, 24);
+        open_menu(&mut state);
+        let _ = state.transition(ShellEvent::ActivateRoot(RootMenuItem::About));
+        let effects = state.transition(ShellEvent::HoverAboutRow(super::AboutRow::GitHub));
+        assert_eq!(effects, vec![ShellEffect::MenuChanged]);
+        assert_eq!(
+            state.menu_view(),
+            Some(&MenuView::About { view: super::AboutView::Main { selected: super::AboutRow::GitHub } })
+        );
+        let effects = state.transition(ShellEvent::HoverCreditRow(super::CreditRow::OpenCode));
+        assert!(effects.is_empty(), "a stale credits hover on the main page does nothing");
+    }
+
+    #[test]
+    fn a_suspended_settings_model_follows_a_theme_change() {
+        let mut state = state(120, 24);
+        open_settings(&mut state);
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
+        let next =
+            ThemeSettings::new(ThemeName::parse("github").expect("theme"), ThemeMode::Dark, ThemeOverrides::default());
+        let effects = state.transition(ShellEvent::ThemeSettingsChanged(next.clone()));
+        assert!(effects.is_empty(), "the hidden menu needs no repaint");
+        state.transition(ShellEvent::CloseDialog);
+        let held = state.menu_settings().expect("the menu returns with its model");
+        assert_eq!(held.theme_settings(), &next, "the restored menu model carries the new theme");
+    }
+
+    #[test]
+    fn workspace_toggles_revalidate_settings_focus_and_repaint() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Preview));
+        state.transition(ShellEvent::SelectRow(SettingsRowId::PreviewWidth));
+        state.transition(ShellEvent::FocusRow);
+
+        let effects = state.transition(ShellEvent::TogglePreview);
+
+        assert!(
+            effects.contains(&ShellEffect::MenuChanged),
+            "the Settings panel repaints after the toggle: {effects:?}"
+        );
+        let selected = match state.menu_view() {
+            Some(MenuView::Settings { focus, .. }) => focus.selected(),
+            _ => None,
+        };
+        assert!(selected.is_some(), "a visible row takes the cursor");
+        let context = state.settings_context();
+        let rows = state.menu_settings().expect("Settings stays open").rows(
+            "",
+            &context,
+            Some(crate::config::schema::SettingsCategory::Preview),
+        );
+        assert!(
+            rows.iter().any(|row| Some(row.id) == selected),
+            "the revalidated cursor names a visible row: {selected:?}"
+        );
+    }
+
+    #[test]
+    fn a_reload_that_hides_a_settings_row_revalidates_and_repaints() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Preview));
+        state.transition(ShellEvent::SelectRow(SettingsRowId::PreviewWidth));
+        state.transition(ShellEvent::FocusRow);
+
+        let effects = state.apply_config_change(ConfigChange::PreviewEnabled(false));
+
+        assert!(effects.contains(&ShellEffect::MenuChanged));
+        let rows = state.menu_settings().expect("Settings stays open").rows(
+            "",
+            &state.settings_context(),
+            Some(crate::config::schema::SettingsCategory::Preview),
+        );
+        let selected = match state.menu_view() {
+            Some(MenuView::Settings { focus, .. }) => focus.selected(),
+            _ => None,
+        };
+        assert!(rows.iter().any(|row| Some(row.id) == selected));
+        assert_ne!(selected, Some(SettingsRowId::PreviewWidth));
+    }
+
+    #[test]
+    fn superseding_an_inline_create_editor_cancels_its_placeholder() {
+        let mut state = state(120, 24);
+        let placeholder = PathBuf::from("/tmp/Untitled.txt");
+        let old = crate::shell::inline_edit::InlineEdit::create(
+            PathBuf::from("/tmp"),
+            crate::shell::inline_edit::CreateKind::File,
+            placeholder.clone(),
+            "Untitled.txt".to_owned(),
+        );
+        state.transition(ShellEvent::OpenInlineEdit { edit: old, path: placeholder.clone() });
+        let next_path = PathBuf::from("/tmp/notes.txt");
+        let next = crate::shell::inline_edit::InlineEdit::rename(next_path.clone());
+
+        let effects = state.transition(ShellEvent::OpenInlineEdit { edit: next, path: next_path });
+
+        assert!(effects.contains(&ShellEffect::InlineCancelled { placeholder }), "{effects:?}");
+        assert!(state.inline_edit().is_some());
+    }
+
+    #[test]
+    fn opening_a_submenu_at_capacity_reports_a_notice_and_keeps_ids_unique() {
+        let mut state = state(120, 24);
+        open_context_page(&mut state);
+        for _ in 0..2 {
+            let effects = state.transition(ShellEvent::InsertContext {
+                slot: 0,
+                choice: crate::shell::context_settings::InsertChoice::Submenu,
+            });
+            assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ConfigChanged(_))));
+            // Return to the surface so the next insert targets the main layout.
+            state.transition(ShellEvent::LeaveContextSubmenu);
+        }
+        let ids: Vec<String> = state.context_settings().submenus().iter().map(|submenu| submenu.id.clone()).collect();
+        assert_eq!(ids, vec!["open".to_owned(), "menu-1".to_owned(), "menu-2".to_owned()]);
+        // Fill the remaining entries to the surface cap.
+        let count = state.context_settings().layout().surface(crate::config::MenuSurface::Files).len();
+        for _ in count..crate::config::context_menu::MAX_SURFACE_ENTRIES {
+            let effects = state.transition(ShellEvent::InsertContext {
+                slot: usize::MAX,
+                choice: crate::shell::context_settings::InsertChoice::Divider,
+            });
+            assert!(effects.iter().any(|effect| matches!(effect, ShellEffect::ConfigChanged(_))));
+        }
+        let before = state.context_settings().clone();
+        let effects = state.transition(ShellEvent::InsertContext {
+            slot: 0,
+            choice: crate::shell::context_settings::InsertChoice::Submenu,
+        });
+        assert_eq!(state.context_settings(), &before, "the layout cap holds");
+        assert!(
+            effects.iter().any(
+                |effect| matches!(effect, ShellEffect::Notice(Some(notice)) if notice.message.contains("at most"))
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn an_insert_slot_is_clamped_to_the_entry_count() {
+        let mut state = state(120, 24);
+        open_context_page(&mut state);
+        let count = state.context_settings().layout().surface(crate::config::MenuSurface::Files).len();
+        state.transition(ShellEvent::OpenContextInsert(9_999));
+        assert_eq!(
+            state.context_page().and_then(crate::shell::context_settings::ContextPage::insert_slot),
+            Some(count)
+        );
+        let effects = state.transition(ShellEvent::InsertContext {
+            slot: 9_999,
+            choice: crate::shell::context_settings::InsertChoice::CustomCommand,
+        });
+        assert!(effects.contains(&ShellEffect::OpenCommandEditor(None)));
+        assert_eq!(pending_insert(&state), Some(count));
+    }
+
+    #[test]
+    fn deleting_a_custom_command_repairs_context_page_focus() {
+        use crate::config::context_menu::{CustomCommand, MenuEntry, MenuSurface};
+        let mut state = state(120, 24);
+        open_context_page(&mut state);
+        let command = CustomCommand::new("gone".to_owned(), "Gone".to_owned(), "true".to_owned());
+        let id = command.session;
+        state.context_settings_mut().upsert_command(command);
+        state.context_menu.layout_mut().surface_mut(MenuSurface::Files).push(MenuEntry::custom(id));
+        let document = state.context_settings().clone();
+        let count = state.context_settings().layout().surface(MenuSurface::Files).len();
+        state.transition(ShellEvent::InsertContext {
+            slot: usize::MAX,
+            choice: crate::shell::context_settings::InsertChoice::CustomCommand,
+        });
+        let _ = count;
+        // Point the page at the custom entry, then delete the command.
+        state.context_page.as_mut().expect("page").set_focus(Some(crate::shell::context_settings::ContextRow::Entry {
+            index: count.saturating_sub(1),
+            entry: document.layout().surface(MenuSurface::Files).last().copied().expect("entry"),
+        }));
+        let mut next = state.context_settings().clone();
+        next.delete_command(id);
+        state.set_context_document(next);
+        let page = state.context_page().expect("page stays");
+        let rows = page.rows(state.context_settings());
+        assert!(page.focus().is_none_or(|focus| rows.contains(&focus)), "the focus names a projected row");
+    }
+
+    #[test]
+    fn a_suspended_settings_cursor_revalidates_after_a_workspace_toggle() {
+        let mut state = state(120, 24);
+        state.transition(ShellEvent::TogglePreview);
+        open_settings(&mut state);
+        state.transition(ShellEvent::SelectCategory(crate::config::schema::SettingsCategory::Preview));
+        state.transition(ShellEvent::SelectRow(SettingsRowId::PreviewWidth));
+        state.transition(ShellEvent::FocusRow);
+        state.transition(ShellEvent::OpenDialog(crate::shell::dialog::Dialog::confirm("q", "b", "Confirm")));
+
+        let _ = state.transition(ShellEvent::TogglePreview);
+
+        state.transition(ShellEvent::CloseDialog);
+        let rows = state.menu_settings().expect("settings restored").rows(
+            "",
+            &state.settings_context(),
+            Some(crate::config::schema::SettingsCategory::Preview),
+        );
+        let selected = match state.menu_view() {
+            Some(MenuView::Settings { focus, .. }) => focus.selected(),
+            _ => None,
+        };
+        assert!(rows.iter().any(|row| Some(row.id) == selected), "the restored cursor is visible");
+        assert_ne!(selected, Some(SettingsRowId::PreviewWidth));
     }
 }

@@ -27,6 +27,9 @@ use crate::shell::tab_strip_view::TabInput;
 use opentui::prelude::{App, Cx};
 use std::time::Duration;
 
+mod targets;
+use targets::{TerminalRequest, bookmark_target, click_target, terminal_target, title_for};
+
 impl ShellRuntime {
     /// Handles one right click while a menu is open.
     pub(super) fn handle_context_retarget(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
@@ -34,14 +37,12 @@ impl ShellRuntime {
             return;
         }
         let inside = self.context_menu_contains(cx, column, row);
+        self.close_context_menu(cx);
         if inside {
-            for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-                self.apply_effect(cx.app(), effect);
-            }
             return;
         }
-        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-            self.apply_effect(cx.app(), effect);
+        if let Some(side) = self.view.files_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusPane(side));
         }
         if let Some(index) = self.active_pane_mut().grid.index_for_point(column, row) {
             self.handle_context_click(cx, index, column, row);
@@ -73,6 +74,13 @@ impl ShellRuntime {
         })
     }
 
+    /// Dismiss the open menu and apply every close effect.
+    fn close_context_menu(&mut self, cx: &mut Cx<'_>) {
+        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
+            self.apply_effect(cx.app(), effect);
+        }
+    }
+
     /// Handles one left click outside the open menu: dismiss it, then let the
     /// click reach the widget under the pointer instead of only closing.
     pub(super) fn handle_context_passthrough(
@@ -82,14 +90,13 @@ impl ShellRuntime {
         row: u16,
         modifiers: opentui::prelude::Modifiers,
     ) {
-        if self.context_menu_contains(cx, column, row) {
-            for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-                self.apply_effect(cx.app(), effect);
-            }
+        let inside = self.context_menu_contains(cx, column, row);
+        self.close_context_menu(cx);
+        if inside {
             return;
         }
-        for effect in self.state.transition(ShellEvent::CloseContextMenu) {
-            self.apply_effect(cx.app(), effect);
+        if let Some(side) = self.view.files_contains_point(column, row) {
+            self.apply_state_event(cx, ShellEvent::FocusPane(side));
         }
         if self.view.terminal_contains_point(column, row) {
             self.apply_state_event(cx, ShellEvent::FocusTerminal);
@@ -123,11 +130,6 @@ impl ShellRuntime {
         if !self.state.context_settings().enabled() {
             return;
         }
-        // An archive member is read-only and its path is synthetic, so the
-        // file-area right-click menu has nothing valid to offer there.
-        if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {
-            return;
-        }
         let Some(path) = self.pressed_entry(index, column, row) else {
             self.open_empty_context(cx, column, row);
             return;
@@ -155,10 +157,6 @@ impl ShellRuntime {
     /// Handles one right click on the empty file-area background.
     pub(super) fn handle_context_empty(&mut self, cx: &mut Cx<'_>, column: u16, row: u16) {
         if !self.state.context_settings().enabled() {
-            return;
-        }
-        // No file-area menu inside an archive: the background is read-only too.
-        if self.active_pane_mut().tabs.browser().location().is_archive().is_some() {
             return;
         }
         self.open_empty_context(cx, column, row);
@@ -260,7 +258,7 @@ impl ShellRuntime {
             read_only,
         });
         let mut menu = built.menu;
-        menu.set_anchor(anchor.0, anchor.1, viewport.0);
+        menu.set_anchor(anchor.0, anchor.1, viewport);
         for effect in self.state.transition(ShellEvent::OpenContextMenu { menu }) {
             self.apply_effect(cx.app(), effect);
         }
@@ -416,8 +414,16 @@ impl ShellRuntime {
                 self.mark_clipboard(app, crate::desktop::clipboard::ClipboardMode::Cut);
             }
             BuiltinCommand::Paste => {
-                if let MenuTargets::Place { destination: Some(path), .. } = targets {
-                    self.navigate_fresh(app, Location::Directory(path.clone()), None);
+                let destination = match targets {
+                    MenuTargets::Place { destination: Some(path), .. } => Some(path.clone()),
+                    MenuTargets::Items(paths) => paths
+                        .first()
+                        .filter(|path| crate::sys::stat::stat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat)))
+                        .cloned(),
+                    MenuTargets::EmptyArea { .. } | MenuTargets::Place { .. } => None,
+                };
+                if let Some(destination) = destination {
+                    self.navigate_fresh(app, Location::Directory(destination), None);
                 }
                 self.paste_clipboard(app);
             }
@@ -485,8 +491,26 @@ impl ShellRuntime {
                 }
             },
             BuiltinCommand::Mount => {
-                let effects = self.places.transition(crate::places::Event::Activate);
-                self.apply_places_effects(app, effects);
+                if let MenuTargets::Place { device: Some(device), .. } = targets {
+                    let effect =
+                        crate::places::Effect::Navigate { target: PlaceTarget::Unmounted { device: device.clone() } };
+                    self.apply_places_effects(app, vec![effect]);
+                } else {
+                    let effects = self.places.transition(crate::places::Event::Activate);
+                    self.apply_places_effects(app, effects);
+                }
+            }
+            BuiltinCommand::Run => {
+                if let Some(path) = click_target(targets) {
+                    self.run_path(cx, &path);
+                }
+            }
+            BuiltinCommand::Refresh => self.apply_browser_event(app, crate::browser::Event::Refresh),
+            BuiltinCommand::Help => self.dispatch_action(cx, crate::keys::action::Action::Help),
+            BuiltinCommand::Bookmark => {
+                if let Some(path) = bookmark_target(targets) {
+                    self.toggle_bookmark(app, &path);
+                }
             }
             BuiltinCommand::OpenInTerminal | BuiltinCommand::OpenTerminalHere | BuiltinCommand::RunInTerminal => {
                 // A terminal opened from an archive starts in the archive
@@ -624,55 +648,6 @@ impl ShellRuntime {
     }
 }
 
-fn click_target(targets: &MenuTargets) -> Option<std::path::PathBuf> {
-    let MenuTargets::Items(paths) = targets else {
-        return None;
-    };
-    paths.first().cloned()
-}
-
-/// What a terminal command does once the drawer is open.
-enum TerminalRequest {
-    /// Open or focus the shell only.
-    Open,
-    /// Paste the path without submitting it.
-    Paste(std::path::PathBuf),
-    /// Type the path and press Enter.
-    Run(std::path::PathBuf),
-}
-
-/// The directory a terminal command opens in, and what it does with the path.
-fn terminal_target(command: BuiltinCommand, targets: &MenuTargets) -> Option<(std::path::PathBuf, TerminalRequest)> {
-    match targets {
-        MenuTargets::Items(paths) => {
-            let path = paths.first()?;
-            let clicked_dir = crate::sys::stat::stat(path).is_ok_and(|stat| crate::sys::stat::is_dir(&stat));
-            let directory = if clicked_dir {
-                path.clone()
-            } else {
-                path.parent().map_or_else(|| path.clone(), std::path::Path::to_path_buf)
-            };
-            let request = match command {
-                BuiltinCommand::RunInTerminal => TerminalRequest::Run(path.clone()),
-                BuiltinCommand::OpenInTerminal => TerminalRequest::Paste(path.clone()),
-                _ => TerminalRequest::Open,
-            };
-            Some((directory, request))
-        }
-        MenuTargets::EmptyArea { directory: Some(directory) }
-        | MenuTargets::Place { destination: Some(directory), .. } => Some((directory.clone(), TerminalRequest::Open)),
-        MenuTargets::EmptyArea { directory: None } | MenuTargets::Place { destination: None, .. } => None,
-    }
-}
-
-fn title_for(paths: &[std::path::PathBuf]) -> String {
-    match paths {
-        [] => String::new(),
-        [one] => one.file_name().map_or_else(|| one.display().to_string(), |name| name.to_string_lossy().into_owned()),
-        many => format!("{} items", many.len()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::topbar::RootLabel;
@@ -728,9 +703,11 @@ mod tests {
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::super::terminal::TestShell));
-        let handler = Rc::clone(&runtime);
+        let handler = Rc::downgrade(&runtime);
         app.on_message(move |cx, event| {
-            if let Ok(mut runtime) = handler.try_borrow_mut() {
+            if let Some(handler) = handler.upgrade()
+                && let Ok(mut runtime) = handler.try_borrow_mut()
+            {
                 runtime.handle(cx, event);
             }
         });
@@ -808,6 +785,166 @@ mod tests {
 
         assert_eq!(runtime.borrow().pane(active).tabs.active_index(), 0, "the click reached the tab strip");
 
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(home);
+    }
+    #[test]
+    fn mount_uses_the_right_clicked_device_not_the_places_cursor() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("tfm-context-mount-{id}"));
+        let home = std::env::temp_dir().join(format!("tfm-context-mount-{id}-home"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&root).expect("the root creates");
+        std::fs::create_dir_all(home.join(".config")).expect("the places home creates");
+        let app = TestApp::new(120, 24);
+        let runtime = runtime(&app, &root, &home);
+        let document = crate::config::ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: MenuSurface::Sidebar,
+            targets: MenuTargets::Place {
+                open: None,
+                destination: None,
+                trash: false,
+                device: Some("/dev/sdz9".to_owned()),
+            },
+            clicked: None,
+            clicked_dir: false,
+            title: "Stick".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 0,
+            read_only: false,
+        })
+        .menu;
+        let mount = menu.rows().iter().position(|row| row.label() == "Mount").expect("a Mount row");
+        app.proxy().send(RuntimeEvent::State(ShellEvent::OpenContextMenu { menu })).expect("menu opens");
+        app.advance(Duration::ZERO);
+        app.proxy()
+            .send(RuntimeEvent::ContextMenuActivate {
+                area: crate::shell::context_menu::MenuArea::Main,
+                index: Some(mount),
+            })
+            .expect("activate sends");
+        app.advance(Duration::ZERO);
+        let names_device =
+            runtime.borrow().notify.model().toasts().iter().any(|toast| toast.message().contains("/dev/sdz9"));
+        assert!(names_device, "the mount notice names the clicked device");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    fn write_tar(path: &Path, name: &str, data: &[u8]) {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[156] = b'0';
+        for byte in &mut header[148..156] {
+            *byte = b' ';
+        }
+        let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        let checksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(data);
+        out.resize(512 + data.len().div_ceil(512) * 512, 0);
+        out.extend_from_slice(&[0u8; 1024]);
+        std::fs::write(path, out).expect("the tar writes");
+    }
+
+    #[test]
+    fn a_right_click_inside_an_archive_opens_a_read_only_menu() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("tfm-context-archive-{id}"));
+        let home = std::env::temp_dir().join(format!("tfm-context-archive-{id}-home"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&root).expect("the root creates");
+        std::fs::create_dir_all(home.join(".config")).expect("the places home creates");
+        let archive = root.join("a.tar");
+        write_tar(&archive, "inside.txt", b"member");
+        let app = TestApp::new(120, 24);
+        let runtime = runtime(&app, &root, &home);
+        runtime.borrow_mut().navigate_fresh(&app, crate::fs::location::Location::archive(archive.clone(), ""), None);
+        for _ in 0..500 {
+            app.advance(Duration::from_millis(5));
+            if matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let side = runtime.borrow().active_side();
+        app.proxy()
+            .send(RuntimeEvent::ContextClick { side, index: 0, column: 10, row: 5 })
+            .expect("context click sends");
+        app.advance(Duration::ZERO);
+        let runtime = runtime.borrow();
+        let menu = runtime.state.context_menu().expect("the archive member menu opens");
+        let labels: Vec<&str> = menu.rows().iter().map(crate::shell::context_menu::MenuRow::label).collect();
+        assert!(labels.contains(&"Open"), "a member keeps Open: {labels:?}");
+        assert!(!labels.contains(&"Copy"), "a read-only member omits Copy: {labels:?}");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_folder_paste_targets_the_clicked_folder() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("tfm-context-paste-folder-{id}"));
+        let home = std::env::temp_dir().join(format!("tfm-context-paste-folder-{id}-home"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(root.join("dest")).expect("dest creates");
+        std::fs::create_dir_all(home.join(".config")).expect("places home creates");
+        let source = root.join("move.txt");
+        std::fs::write(&source, b"x").expect("source writes");
+        let dest = root.join("dest");
+        let app = TestApp::new(120, 24);
+        let runtime = runtime(&app, &root, &home);
+        runtime.borrow_mut().apply_browser_event(&app, crate::browser::Event::SetSelection(vec![source.clone()]));
+        runtime.borrow_mut().mark_clipboard(&app, crate::desktop::clipboard::ClipboardMode::Copy);
+        let document = crate::config::ContextMenuSettings::default();
+        let menu = ContextMenu::build(Build {
+            document: &document,
+            bindings: &crate::keys::config::KeyConfig::default(),
+            surface: MenuSurface::Files,
+            targets: MenuTargets::Items(vec![dest.clone()]),
+            clicked: Some(dest.clone()),
+            clicked_dir: true,
+            title: "dest".to_owned(),
+            anchor: (4, 4),
+            viewport: (120, 24),
+            clipboard_len: 1,
+            read_only: false,
+        })
+        .menu;
+        let paste = menu.rows().iter().position(|row| row.label() == "Paste").expect("a Paste row");
+        app.proxy().send(RuntimeEvent::State(ShellEvent::OpenContextMenu { menu })).expect("menu opens");
+        app.advance(Duration::ZERO);
+        app.proxy()
+            .send(RuntimeEvent::ContextMenuActivate {
+                area: crate::shell::context_menu::MenuArea::Main,
+                index: Some(paste),
+            })
+            .expect("paste activates");
+        app.advance(Duration::ZERO);
+        if let Some(token) = runtime.borrow().clipboard_request.as_ref().map(|request| request.token) {
+            app.proxy()
+                .send(RuntimeEvent::ClipboardRead { token, outcome: opentui::native::ClipboardOutcome::Empty })
+                .expect("clipboard read sends");
+            app.advance(Duration::ZERO);
+        }
+        assert!(
+            app.wait_until(Duration::from_secs(5), || dest.join("move.txt").exists()),
+            "the file lands inside the clicked folder"
+        );
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(home);
     }

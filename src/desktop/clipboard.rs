@@ -20,8 +20,10 @@
 //! - Publication creates all three representations from one snapshot.
 //! - This module never reads the clipboard and never starts an operation.
 
-use crate::dnd::protocol::decode_uri_list;
+use crate::dnd::protocol::{decode_uri_list, trim_line};
 use crate::fs::uri::{file_uri_to_path, path_to_uri};
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 /// The GNOME file-manager clipboard type.
@@ -76,7 +78,7 @@ pub struct ClipboardItem {
 pub struct ClipboardRepresentation {
     /// The MIME type.
     pub mime: &'static str,
-    /// The UTF-8 payload bytes.
+    /// The payload bytes.
     pub data: Vec<u8>,
 }
 
@@ -89,12 +91,30 @@ pub fn parse(mime: &str, data: &[u8], exists: &dyn Fn(&Path) -> bool) -> Option<
     let text = String::from_utf8_lossy(data);
     let essence = mime.split(';').next().unwrap_or(mime).trim();
     if essence.eq_ignore_ascii_case(MIME_GNOME_COPIED_FILES) {
-        parse_gnome(&text).or_else(|| parse_plain(&text, exists))
+        parse_gnome(&text).or_else(|| parse_gnome_plain_fallback(data, exists))
     } else if essence.eq_ignore_ascii_case(MIME_URI_LIST) {
-        parse_uri_list(&text).or_else(|| parse_plain(&text, exists))
+        parse_uri_list_bytes(data).or_else(|| parse_plain_bytes(data, exists))
     } else {
-        parse_plain(&text, exists)
+        parse_plain_bytes(data, exists)
     }
+}
+
+/// A plain-text payload as raw path bytes after a GNOME header, keeping its
+/// cut mode when the header named one.
+fn parse_gnome_plain_fallback(data: &[u8], exists: &dyn Fn(&Path) -> bool) -> Option<ClipboardFiles> {
+    let (first, rest) = match data.iter().position(|byte| *byte == b'\n') {
+        Some(index) => {
+            (trim_line(data.get(..index).unwrap_or(&[])), data.get(index.saturating_add(1)..).unwrap_or(&[]))
+        }
+        None => (trim_line(data), &[][..]),
+    };
+    let (mode, body) = match first {
+        b"cut" => (ClipboardMode::Cut, rest),
+        b"copy" => (ClipboardMode::Copy, rest),
+        _ => (ClipboardMode::Copy, data),
+    };
+    let files = parse_plain_bytes(body, exists)?;
+    Some(ClipboardFiles { mode, paths: files.paths })
 }
 
 /// Parses an `x-special/gnome-copied-files` payload.
@@ -126,8 +146,7 @@ pub fn parse_gnome(data: &str) -> Option<ClipboardFiles> {
 /// Every decoded path uses copy mode, because a URI list has no cut header.
 #[must_use]
 pub fn parse_uri_list(data: &str) -> Option<ClipboardFiles> {
-    let paths = decode_uri_list(data.as_bytes());
-    (!paths.is_empty()).then_some(ClipboardFiles { mode: ClipboardMode::Copy, paths })
+    parse_uri_list_bytes(data.as_bytes())
 }
 
 /// Parses plain text as absolute paths that exist through `exists`.
@@ -136,16 +155,33 @@ pub fn parse_uri_list(data: &str) -> Option<ClipboardFiles> {
 /// exist is stale and skipped, so prose alone yields `None`.
 #[must_use]
 pub fn parse_plain(data: &str, exists: &dyn Fn(&Path) -> bool) -> Option<ClipboardFiles> {
+    parse_plain_bytes(data.as_bytes(), exists)
+}
+
+/// Parses plain text bytes as absolute paths that exist through `exists`.
+///
+/// The line separators are LF or CRLF and path bytes stay exact, including
+/// non-UTF-8 names.
+#[must_use]
+pub fn parse_plain_bytes(data: &[u8], exists: &dyn Fn(&Path) -> bool) -> Option<ClipboardFiles> {
     let mut paths = Vec::new();
-    for line in data.lines().map(str::trim) {
-        if !line.starts_with('/') {
+    for line in data.split(|byte| *byte == b'\n') {
+        let line = trim_line(line);
+        if line.first() != Some(&b'/') {
             continue;
         }
-        let path = Path::new(line);
-        if exists(path) {
-            paths.push(path.to_path_buf());
+        let path = PathBuf::from(OsString::from_vec(line.to_vec()));
+        if exists(&path) {
+            paths.push(path);
         }
     }
+    (!paths.is_empty()).then_some(ClipboardFiles { mode: ClipboardMode::Copy, paths })
+}
+
+/// Parses a raw URI-list payload, falling back to nothing so the caller can
+/// try plain paths.
+fn parse_uri_list_bytes(data: &[u8]) -> Option<ClipboardFiles> {
+    let paths = decode_uri_list(data);
     (!paths.is_empty()).then_some(ClipboardFiles { mode: ClipboardMode::Copy, paths })
 }
 
@@ -154,12 +190,12 @@ pub fn parse_plain(data: &str, exists: &dyn Fn(&Path) -> bool) -> Option<Clipboa
 pub fn publish(mode: ClipboardMode, items: &[ClipboardItem]) -> [ClipboardRepresentation; 3] {
     let mut gnome = mode.header().to_owned();
     let mut uri_list = String::new();
-    let mut plain = String::new();
+    let mut plain = Vec::new();
     for (index, item) in items.iter().enumerate() {
         gnome.push('\n');
         if index > 0 {
             uri_list.push_str("\r\n");
-            plain.push('\n');
+            plain.push(b'\n');
         }
         let mut uri = path_to_uri(&item.path);
         if item.is_dir && !uri.ends_with('/') {
@@ -167,7 +203,7 @@ pub fn publish(mode: ClipboardMode, items: &[ClipboardItem]) -> [ClipboardRepres
         }
         gnome.push_str(&uri);
         uri_list.push_str(&uri);
-        plain.push_str(&item.path.to_string_lossy());
+        plain.extend_from_slice(item.path.as_os_str().as_bytes());
     }
     if items.is_empty() {
         gnome.clear();
@@ -175,7 +211,7 @@ pub fn publish(mode: ClipboardMode, items: &[ClipboardItem]) -> [ClipboardRepres
     [
         ClipboardRepresentation { mime: MIME_GNOME_COPIED_FILES, data: gnome.into_bytes() },
         ClipboardRepresentation { mime: MIME_URI_LIST, data: uri_list.into_bytes() },
-        ClipboardRepresentation { mime: MIME_TEXT_PLAIN, data: plain.into_bytes() },
+        ClipboardRepresentation { mime: MIME_TEXT_PLAIN, data: plain },
     ]
 }
 
@@ -289,5 +325,29 @@ mod tests {
             Some(b"copy\nfile:///tmp/a%20b\nfile:///tmp/dir%231/".to_vec())
         );
         assert_eq!(copy.last().map(|item| item.data.clone()), Some(b"/tmp/a b\n/tmp/dir#1".to_vec()));
+    }
+    #[test]
+    fn plain_text_keeps_non_utf8_bytes_and_newline_lines() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let raw = PathBuf::from(OsString::from_vec(b"/tmp/a\xff".to_vec()));
+        let published = publish(ClipboardMode::Copy, &[ClipboardItem { path: raw.clone(), is_dir: false }]);
+        let plain = published.last().expect("the plain representation").data.clone();
+        assert_eq!(plain, b"/tmp/a\xff");
+        let exists = |candidate: &Path| candidate.as_os_str().as_bytes() == raw.as_os_str().as_bytes();
+        let parsed = super::parse_plain_bytes(b"/tmp/missing\r\n/tmp/a\xff\n", &exists).expect("the raw path parses");
+        assert_eq!(parsed.paths, vec![raw]);
+    }
+
+    #[test]
+    fn a_plain_fallback_keeps_the_gnome_cut_header() {
+        use std::os::unix::ffi::OsStrExt;
+        let exists = |candidate: &Path| candidate == Path::new("/tmp/a");
+        let parsed = parse(MIME_GNOME_COPIED_FILES, b"cut\r\n/tmp/a\r\n", &exists).expect("plain fallback parses");
+        assert_eq!(parsed.mode, ClipboardMode::Cut);
+        assert_eq!(parsed.paths, vec![path("/tmp/a")]);
+        let non_utf8 = |candidate: &Path| candidate.as_os_str().as_bytes() == b"/tmp/a\xff";
+        let raw = parse(MIME_URI_LIST, b"/tmp/a\xff\n", &non_utf8).expect("uri-list plain fallback parses");
+        assert_eq!(raw.paths.first().map(|p| p.as_os_str().as_bytes()), Some(&b"/tmp/a\xff"[..]));
     }
 }

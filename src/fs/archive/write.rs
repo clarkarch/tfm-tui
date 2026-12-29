@@ -25,11 +25,12 @@
 
 use super::format::ArchiveFormat;
 use super::reader::ArchiveError;
+use super::zip_write::{ZipKind, zip_options};
 use crate::sys::{dir, file, stat};
 use rustix::fd::OwnedFd;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -163,22 +164,33 @@ pub fn common_parent(paths: &[PathBuf]) -> PathBuf {
 
 /// The output archive name for one selection.
 #[must_use]
-pub fn output_name(sources: &[PathBuf], root: &Path, format: ArchiveFormat) -> std::ffi::OsString {
+pub fn output_name(sources: &[PathBuf], root: &Path, format: ArchiveFormat) -> OsString {
     output_name_for(sources, root, CompressChoice::InProcess(format))
 }
 
 /// The output archive name for one selection and any picker choice.
 #[must_use]
-pub fn output_name_for(sources: &[PathBuf], root: &Path, choice: CompressChoice) -> std::ffi::OsString {
+pub fn output_name_for(sources: &[PathBuf], root: &Path, choice: CompressChoice) -> OsString {
     let base = if sources.len() == 1 {
         sources.first().and_then(|path| path.file_name()).unwrap_or_else(|| OsStr::new("archive"))
     } else {
         root.file_name().unwrap_or_else(|| OsStr::new("archive"))
     };
-    let mut name = base.to_os_string();
-    name.push(".");
-    name.push(choice.extension());
-    name
+    let extension = choice.extension();
+    let keep = crate::fs::name::NAME_MAX.saturating_sub(extension.len().saturating_add(1));
+    let bytes = base.as_bytes();
+    let mut name = bytes.get(..bytes.len().min(keep)).unwrap_or(bytes).to_vec();
+    name.push(b'.');
+    name.extend_from_slice(extension.as_bytes());
+    OsString::from_vec(name)
+}
+
+/// Shorten one output name component to the filesystem's `NAME_MAX` bytes.
+#[must_use]
+pub fn cap_component(name: &OsStr) -> OsString {
+    let bytes = name.as_bytes();
+    let keep = crate::fs::name::NAME_MAX.min(bytes.len());
+    OsString::from_vec(bytes.get(..keep).unwrap_or(bytes).to_vec())
 }
 
 /// Walk a selection into one sorted entry list, with the total file bytes.
@@ -327,7 +339,7 @@ impl Read for CountingReader<'_> {
 }
 
 /// The mode bits a created entry keeps.
-fn mode_of(metadata: &rustix::fs::Stat) -> u32 {
+pub(super) fn mode_of(metadata: &rustix::fs::Stat) -> u32 {
     metadata.st_mode & 0o777
 }
 
@@ -543,22 +555,26 @@ fn zip_into(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64) -> Result<(), ArchiveError>,
 ) -> Result<WriteReport, ArchiveError> {
-    let mut writer = zip::ZipWriter::new(file);
+    let mut writer = zip::ZipWriter::new(file).set_auto_large_file();
     let mut report = WriteReport::default();
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
             return Err(ArchiveError::Cancelled);
         }
         let metadata = stat::lstat(&entry.path).map_err(ArchiveError::Io)?;
-        let options = zip::write::SimpleFileOptions::default()
-            .unix_permissions(mode_of(&metadata))
-            .compression_method(zip::CompressionMethod::Deflated);
         match &entry.kind {
             WalkKind::Directory => {
-                writer.add_directory_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
+                let mut name = entry.name.as_os_str().as_bytes().to_vec();
+                if !name.ends_with(b"/") {
+                    name.push(b'/');
+                }
+                let options = zip_options(&metadata, &name, &ZipKind::Directory);
+                writer.start_file_with_options(options).map_err(|error| zip_write_error(&error))?;
             }
             WalkKind::File => {
-                writer.start_file_from_path(&entry.name, options).map_err(|error| zip_write_error(&error))?;
+                let name = entry.name.as_os_str().as_bytes();
+                let options = zip_options(&metadata, name, &ZipKind::File);
+                writer.start_file_with_options(options).map_err(|error| zip_write_error(&error))?;
                 let handle = open_entry(entry)?;
                 let mut failure = None;
                 let mut reader = CountingReader { fd: handle, cancel, done, total, progress, failure: &mut failure };
@@ -569,7 +585,10 @@ fn zip_into(
                 copied.map_err(|error| io_error(&error))?;
             }
             WalkKind::Symlink { target } => {
-                writer.add_symlink_from_path(&entry.name, target, options).map_err(|error| zip_write_error(&error))?;
+                let name = entry.name.as_os_str().as_bytes();
+                let options = zip_options(&metadata, name, &ZipKind::Symlink);
+                writer.start_file_with_options(options).map_err(|error| zip_write_error(&error))?;
+                writer.write_all(target.as_os_str().as_bytes()).map_err(|error| io_error(&error))?;
             }
         }
         report.members = report.members.saturating_add(1);
@@ -603,12 +622,11 @@ fn sevenz_into(
         if cancel.load(Ordering::Relaxed) {
             return Err(ArchiveError::Cancelled);
         }
-        let name = entry.name.to_string_lossy().replace('\\', "/");
+        let name = entry.name.to_string_lossy().into_owned();
         match &entry.kind {
             WalkKind::Directory => {
-                writer
-                    .push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(&name), None)
-                    .map_err(|_| ArchiveError::Corrupt)?;
+                let archive_entry = ArchiveEntry::from_path(&entry.path, name);
+                writer.push_archive_entry::<&[u8]>(archive_entry, None).map_err(|_| ArchiveError::Corrupt)?;
             }
             WalkKind::File => {
                 let handle = open_entry(entry)?;
@@ -996,5 +1014,110 @@ mod tests {
         let bz2 = write_tradeoff(ArchiveFormat::TarBz2);
         assert!(xz.contains("smallest"), "{xz}");
         assert!(!bz2.contains("smallest"), "only one format claims the smallest: {bz2}");
+    }
+
+    #[test]
+    fn an_output_name_is_capped_to_name_max_with_its_extension() {
+        let base = PathBuf::from(format!("{}.txt", "a".repeat(300)));
+        let name = output_name(&[base], Path::new("/"), ArchiveFormat::TarGz);
+        let bytes = std::ffi::OsStr::new(&name).as_encoded_bytes();
+        assert!(bytes.len() <= crate::fs::name::NAME_MAX, "{} bytes", bytes.len());
+        assert!(bytes.ends_with(b".tar.gz"));
+    }
+
+    #[test]
+    fn a_zip_keeps_mtime_symlink_target_non_utf8_name_and_unix_kinds() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let tree = TempTree::new();
+        let root = &tree.root;
+        let path = root.join("tree/mtime.txt");
+        std::fs::write(&path, b"mtime").expect("the file");
+        let file = std::fs::File::options().write(true).open(&path).expect("the file handle");
+        let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        file.set_modified(when).expect("the mtime");
+        drop(file);
+        std::os::unix::fs::symlink("../outside", root.join("tree/escape")).expect("the link");
+        let raw = root.join("tree").join(std::ffi::OsString::from_vec(vec![b'a', 0xff, b'.', b't', b'x', b't']));
+        std::fs::write(&raw, b"raw").expect("the raw file");
+
+        let parent = sys::dir::open_dir(root).expect("the parent");
+        let temp = PathBuf::from("out.zip");
+        write_archive(
+            &parent,
+            &temp,
+            &[root.join("tree")],
+            root,
+            ArchiveFormat::Zip,
+            &AtomicBool::new(false),
+            &mut |_, _| Ok(()),
+        )
+        .expect("the zip writes");
+        let archived = root.join(&temp);
+        let index = build(
+            &archived,
+            ArchiveIdentity { file: archived.clone(), size: 1, modified: None },
+            &AtomicBool::new(false),
+        )
+        .expect("the zip lists");
+        let mtime = index.member(Path::new("tree/mtime.txt")).expect("the file member");
+        assert_eq!(mtime.modified, Some(when), "DOS timestamp is stored in UTC");
+        assert_eq!(
+            index.member(Path::new("tree/escape")).map(|meta| meta.kind),
+            Some(crate::fs::archive::MemberKind::Symlink)
+        );
+        let children = index.children(Path::new("tree"));
+        assert!(children.iter().any(|member| member.name.as_encoded_bytes() == [b'a', 0xff, b'.', b't', b'x', b't']));
+        let mut source = open_archive(&archived).expect("the zip opens");
+        let mut target = Vec::new();
+        source
+            .read_selected(
+                &Selection::Only([PathBuf::from("tree/escape")].into_iter().collect()),
+                &AtomicBool::new(false),
+                &mut |chunk| {
+                    if let MemberChunk::Data(bytes) = chunk {
+                        target.extend_from_slice(bytes);
+                    }
+                    Ok(())
+                },
+            )
+            .expect("the link target reads");
+        assert_eq!(target, b"../outside", "the raw symlink target is preserved");
+    }
+
+    #[test]
+    fn a_sevenz_keeps_a_literal_backslash_and_directory_metadata() {
+        let tree = TempTree::new();
+        let root = &tree.root;
+        let dir = root.join("tree/back");
+        std::fs::create_dir(&dir).expect("the dir");
+        let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let handle = std::fs::File::open(&dir).expect("the dir handle");
+        handle.set_modified(when).expect("the dir mtime");
+        drop(handle);
+        std::fs::write(root.join("tree/a\\b.txt"), b"slash").expect("the file");
+
+        let parent = sys::dir::open_dir(root).expect("the parent");
+        let temp = PathBuf::from("out.7z");
+        write_archive(
+            &parent,
+            &temp,
+            &[root.join("tree")],
+            root,
+            ArchiveFormat::SevenZ,
+            &AtomicBool::new(false),
+            &mut |_, _| Ok(()),
+        )
+        .expect("the 7z writes");
+        let archived = root.join(&temp);
+        let index = build(
+            &archived,
+            ArchiveIdentity { file: archived.clone(), size: 1, modified: None },
+            &AtomicBool::new(false),
+        )
+        .expect("the 7z lists");
+        assert_eq!(index.member(Path::new("tree/back")).map(|meta| meta.modified), Some(Some(when)));
+        let children = index.children(Path::new("tree"));
+        assert!(children.iter().any(|member| member.name == "a\\b.txt"), "the backslash stays literal");
     }
 }

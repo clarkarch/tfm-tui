@@ -32,15 +32,27 @@ pub fn canonicalize(path: &std::path::Path) -> Result<PathBuf, Errno> {
     // directory or regular final component.
     let link = format!("/proc/self/fd/{}", fd.as_raw_fd());
     let target = readlinkat(CWD, &link, Vec::new())?;
-    Ok(PathBuf::from(OsString::from_vec(strip_deleted(target.into_bytes()))))
+    Ok(PathBuf::from(OsString::from_vec(strip_deleted(&fd, target.into_bytes()))))
 }
 
 /// The procfs readlink of a deleted file ends in ` (deleted)`; that suffix is
-/// not part of the path.
+/// stripped only when the path itself is gone, so a live file whose name ends
+/// in ` (deleted)` keeps its own name.
 #[cfg(target_os = "linux")]
-fn strip_deleted(mut target: Vec<u8>) -> Vec<u8> {
+fn strip_deleted(fd: &rustix::fd::OwnedFd, mut target: Vec<u8>) -> Vec<u8> {
+    use rustix::fs::{fstat, stat};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
     const SUFFIX: &[u8] = b" (deleted)";
-    if target.ends_with(SUFFIX) {
+    if !target.ends_with(SUFFIX) {
+        return target;
+    }
+    let live = fstat(fd)
+        .ok()
+        .zip(stat(std::path::Path::new(OsStr::from_bytes(&target))).ok())
+        .is_some_and(|(open, named)| open.st_dev == named.st_dev && open.st_ino == named.st_ino);
+    if !live {
         target.truncate(target.len() - SUFFIX.len());
     }
     target
@@ -94,9 +106,31 @@ mod tests {
     }
 
     #[test]
+    fn a_real_name_ending_in_deleted_keeps_the_suffix() {
+        let tree = TempTree::new();
+        let file = tree.join("report (deleted)");
+        std::fs::write(&file, b"x").expect("the file should be written");
+        assert_parity(&file);
+        let other = tree.join("plain");
+        std::fs::write(&other, b"x").expect("the second file should be written");
+        assert_parity(&other);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_deleted_suffix_is_stripped_from_a_procfs_target() {
-        assert_eq!(super::strip_deleted(b"/tmp/x (deleted)".to_vec()), b"/tmp/x");
-        assert_eq!(super::strip_deleted(b"/tmp/x".to_vec()), b"/tmp/x");
+        let tree = TempTree::new();
+        let file = tree.join("gone");
+        std::fs::write(&file, b"x").expect("the file should be written");
+        let fd =
+            rustix::fs::open(&file, rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())
+                .expect("the path opens");
+        std::fs::remove_file(&file).expect("the file should be removed");
+        let link = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
+        let target = rustix::fs::readlinkat(rustix::fs::CWD, &link, Vec::new()).expect("procfs reports the path");
+        let kept = super::strip_deleted(&fd, target.into_bytes());
+        let expected = format!("{}", file.display()).into_bytes();
+        assert_eq!(kept, expected);
     }
 
     #[test]

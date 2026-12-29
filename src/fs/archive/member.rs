@@ -36,8 +36,8 @@
 
 use super::index::{MemberKind, sanitize};
 use super::reader::{
-    ArchiveError, RarSource, SevenZSource, TarSource, ZipSource, checked_tar, dos_time, epoch_minus, epoch_plus,
-    nt_time, rar_error, sevenz_error, zip_error,
+    ArchiveError, ListLimits, RarSource, SevenZSource, TarSource, ZipSource, dos_time, epoch_plus, normalize_backslash,
+    nt_time, rar_error, rar_member_fields, rar_time, sevenz_error, with_tar, zip_error,
 };
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -120,8 +120,7 @@ pub struct ReadReport {
 pub trait MemberData {
     /// Stream the selected members in archive order.
     ///
-    /// The default reports `Unsupported`, which is what a lister that cannot
-    /// read member data (the external tar fallback) answers.
+    /// The default reports `Unsupported` for a source that only lists.
     ///
     /// # Errors
     ///
@@ -189,10 +188,21 @@ impl Pass {
         self.report.bytes = self.report.bytes.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
     }
 
-    /// Takes the final counts.
-    #[must_use]
-    pub fn finish(self) -> ReadReport {
-        self.report
+    /// Takes the final counts, mapping a finite selection that delivered no
+    /// member to [`ArchiveError::NoSuchFolder`].
+    ///
+    /// # Errors
+    ///
+    /// [`ArchiveError::NoSuchFolder`] when a non-empty `Selection::Only`
+    /// matched nothing.
+    pub fn finish(self, selection: &Selection) -> Result<ReadReport, ArchiveError> {
+        if self.report.members == 0
+            && let Selection::Only(paths) = selection
+            && !paths.is_empty()
+        {
+            return Err(ArchiveError::NoSuchFolder);
+        }
+        Ok(self.report)
     }
 }
 
@@ -356,7 +366,7 @@ impl MemberData for ZipSource {
             // nobody selected is simply skipped, never an abort.
             let (path, is_dir, mode, modified, size, encrypted) = {
                 let entry = archive.by_index_data(index).map_err(|error| zip_error(&error))?;
-                let raw = entry.name_raw().to_vec();
+                let raw = normalize_backslash(entry.name_raw());
                 let is_dir = entry.is_dir();
                 let Some(path) = sanitize_into(&mut pass, &raw, is_dir) else {
                     continue;
@@ -391,18 +401,22 @@ impl MemberData for ZipSource {
             stream_member(&mut entry, cancel, &mut pass, sink)?;
             emit_end(sink)?;
         }
-        Ok(pass.finish())
+        pass.finish(selection)
     }
 }
 
-impl MemberData for TarSource {
-    fn read_selected(
-        &mut self,
-        selection: &Selection,
-        cancel: &AtomicBool,
-        sink: &mut dyn FnMut(MemberChunk<'_>) -> Result<(), ArchiveError>,
-    ) -> Result<ReadReport, ArchiveError> {
-        let mut archive = checked_tar(&mut self.reader)?;
+/// Stream selected members from one tar stream.
+///
+/// # Errors
+///
+/// As [`MemberData::read_selected`].
+pub(super) fn read_tar_selected(
+    reader: &mut dyn Read,
+    selection: &Selection,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(MemberChunk<'_>) -> Result<(), ArchiveError>,
+) -> Result<ReadReport, ArchiveError> {
+    with_tar(reader, cancel, ListLimits::streaming(), |archive| {
         let entries = archive.entries().map_err(|_| ArchiveError::Corrupt)?;
         let mut pass = Pass::new(selection);
         for entry in entries {
@@ -411,7 +425,8 @@ impl MemberData for TarSource {
                 break;
             }
             let mut entry = entry.map_err(|_| ArchiveError::Corrupt)?;
-            let (raw, kind, link, mode, modified, target) = {
+            let (raw, kind, link, mode, modified, size, target) = {
+                let target = entry.link_name_bytes().map(std::borrow::Cow::into_owned);
                 let header = entry.header();
                 let entry_type = header.entry_type();
                 let kind = if entry_type.is_dir() {
@@ -430,10 +445,9 @@ impl MemberData for TarSource {
                 } else {
                     None
                 };
-                let target = header.link_name_bytes().map(std::borrow::Cow::into_owned);
                 let mode = header.mode().ok();
                 let modified = header.mtime().ok().map(|seconds| epoch_plus(seconds, 0));
-                (entry.path_bytes().into_owned(), kind, link, mode, modified, target)
+                (entry.path_bytes().into_owned(), kind, link, mode, modified, header.size().ok(), target)
             };
             let Some(path) = sanitize_into(&mut pass, &raw, kind == MemberKind::Directory) else {
                 discard_member(&mut entry, cancel)?;
@@ -443,16 +457,35 @@ impl MemberData for TarSource {
                 discard_member(&mut entry, cancel)?;
                 continue;
             }
-            let member = MemberEntry { path, kind, link, size: None, mode, modified };
+            let checked_size = (kind == MemberKind::File && link.is_none()).then_some(size).flatten();
+            let member = MemberEntry { path, kind, link, size: checked_size, mode, modified };
             pass.member(&member.path);
             emit_member(sink, &member)?;
-            match target {
-                Some(target) => emit_data(&mut pass, sink, &target)?,
-                None => stream_member(&mut entry, cancel, &mut pass, sink)?,
+            if let Some(target) = target {
+                emit_data(&mut pass, sink, &target)?;
+            } else {
+                let before = pass.report().bytes;
+                stream_member(&mut entry, cancel, &mut pass, sink)?;
+                if let Some(size) = checked_size
+                    && pass.report().bytes.saturating_sub(before) < size
+                {
+                    return Err(ArchiveError::Corrupt);
+                }
             }
             emit_end(sink)?;
         }
-        Ok(pass.finish())
+        pass.finish(selection)
+    })
+}
+
+impl MemberData for TarSource {
+    fn read_selected(
+        &mut self,
+        selection: &Selection,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(MemberChunk<'_>) -> Result<(), ArchiveError>,
+    ) -> Result<ReadReport, ArchiveError> {
+        read_tar_selected(&mut *self.reader, selection, cancel, sink)
     }
 }
 
@@ -502,7 +535,10 @@ impl MemberData for SevenZSource {
                 link: None,
                 size: entry.has_stream().then(|| entry.size()),
                 mode: None,
-                modified: nt_time(u64::from(entry.last_modified_date())),
+                modified: entry
+                    .has_last_modified_date
+                    .then(|| nt_time(u64::from(entry.last_modified_date())))
+                    .flatten(),
             };
             pass.member(&member.path);
             emit_member(sink, &member).map_err(|error| sevenz_stop(&mut failure, error))?;
@@ -514,7 +550,7 @@ impl MemberData for SevenZSource {
             return Err(error);
         }
         result.map_err(|error| sevenz_error(&error))?;
-        Ok(pass.finish())
+        pass.finish(selection)
     }
 }
 
@@ -588,8 +624,15 @@ impl MemberData for RarSource {
             if path.as_os_str().is_empty() || !selection.contains(&path) {
                 // An unselected encrypted entry cannot be decoded without the
                 // password, and it is not wanted: skip it instead of aborting.
+                // Draining a later entry may still decode an earlier encrypted
+                // one and report Encrypted; leave that for a selected entry in
+                // the same solid block, which needs the password anyway, while
+                // a selected member in a new block can still succeed.
                 if solid && !entry.encrypted {
-                    rar_drain(&mut archive, index, cancel)?;
+                    match rar_drain(&mut archive, index, cancel) {
+                        Ok(()) | Err(ArchiveError::Encrypted) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 continue;
             }
@@ -597,25 +640,8 @@ impl MemberData for RarSource {
             if entry.encrypted {
                 return Err(ArchiveError::Encrypted);
             }
-            let (kind, link, target) = match &entry.kind {
-                rar_reader::EntryKind::Directory => (MemberKind::Directory, None, None),
-                rar_reader::EntryKind::File => (MemberKind::File, None, None),
-                rar_reader::EntryKind::Symlink { target, .. } => {
-                    (MemberKind::Symlink, Some(MemberLink::Symlink), Some(target.clone()))
-                }
-                rar_reader::EntryKind::Hardlink { target } | rar_reader::EntryKind::FileCopy { target } => {
-                    (MemberKind::Symlink, Some(MemberLink::Hardlink), Some(target.clone()))
-                }
-                _ => (MemberKind::Other, None, None),
-            };
-            let modified = entry.modified.and_then(|time| {
-                let seconds = time.unix_seconds();
-                if seconds < 0 {
-                    epoch_minus(seconds.unsigned_abs())
-                } else {
-                    Some(epoch_plus(seconds.unsigned_abs(), 0))
-                }
-            });
+            let (kind, link, target) = rar_member_fields(entry);
+            let modified = entry.modified.and_then(rar_time);
             let mode = matches!(entry.host_os, rar_reader::HostOs::Unix).then_some(entry.attributes);
             let member = MemberEntry {
                 path,
@@ -634,7 +660,7 @@ impl MemberData for RarSource {
             }
             emit_end(sink)?;
         }
-        Ok(pass.finish())
+        pass.finish(selection)
     }
 }
 
@@ -862,6 +888,65 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let result = source.read_selected(&Selection::All, &cancel, &mut |_chunk| Ok(()));
         assert!(matches!(result, Err(crate::fs::archive::ArchiveError::Cancelled)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_tar_member_body_is_corrupt_when_selected() {
+        let dir = temp_dir("short");
+        let path = dir.join("a.tar");
+        let file = std::fs::File::create(&path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(10);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, "a.txt", &b"0123456789"[..]).expect("the member");
+        builder.finish().expect("the tar finishes");
+        let bytes = std::fs::read(&path).expect("the tar bytes");
+        std::fs::write(&path, bytes.get(..512 + 5).expect("a short body")).expect("the truncation");
+
+        let mut source = open_archive(&path).expect("the archive opens");
+        let result = source.read_selected(&only(&["a.txt"]), &AtomicBool::new(false), &mut |_chunk| Ok(()));
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::Corrupt)), "{result:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_selection_that_matches_nothing_is_no_such_folder() {
+        let dir = temp_dir("missing");
+        let path = dir.join("a.tar");
+        let file = std::fs::File::create(&path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, "a.txt", &b"x"[..]).expect("the member");
+        builder.finish().expect("the tar finishes");
+
+        let mut source = open_archive(&path).expect("the archive opens");
+        let result = source.read_selected(&only(&["missing.txt"]), &AtomicBool::new(false), &mut |_chunk| Ok(()));
+        assert!(matches!(result, Err(crate::fs::archive::ArchiveError::NoSuchFolder)), "{result:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_tar_link_target_is_read_from_the_long_link_header() {
+        let dir = temp_dir("longlink");
+        let path = dir.join("a.tar");
+        let file = std::fs::File::create(&path).expect("the tar file");
+        let mut builder = tar::Builder::new(file);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        let target = format!("dir/{}", "t".repeat(150));
+        builder.append_link(&mut header, "link", &target).expect("the link");
+        builder.finish().expect("the tar finishes");
+
+        let members = read(&path, &only(&["link"]));
+        assert_eq!(members.get(Path::new("link")).map(Vec::as_slice), Some(target.as_bytes()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

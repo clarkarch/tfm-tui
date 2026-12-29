@@ -187,8 +187,8 @@ impl ShellRuntime {
             RuntimeEvent::ToolbarSubmit(value) => super::topbar::toolbar_submit(self, cx, value),
             RuntimeEvent::SearchTyped(character) => super::search::type_char(self, cx, *character),
             RuntimeEvent::SearchSubmit => super::search::submit(self, cx),
-            RuntimeEvent::SpinnerTick { side } => {
-                let side = *side;
+            RuntimeEvent::SpinnerTick { side, pane_generation } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
                 self.in_pane(cx.app(), side, true, |this| {
                     let frame = this.active_pane().spinner_frame;
                     super::status::tick_progress(this, cx.app(), frame);
@@ -218,16 +218,19 @@ impl ShellRuntime {
             RuntimeEvent::JournalSaved { generation, result } => {
                 super::journal::saved(self, cx, *generation, result);
             }
-            RuntimeEvent::FolderPoll { side, generation } => {
-                let (side, generation) = (*side, *generation);
+            RuntimeEvent::FolderPoll { side, pane_generation, generation } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let generation = *generation;
                 self.in_pane(cx.app(), side, true, |this| super::super::watch::poll(this, cx.app(), generation));
             }
-            RuntimeEvent::FolderChangedDue { side, generation, kind } => {
-                let (side, generation, kind) = (*side, *generation, *kind);
+            RuntimeEvent::FolderChangedDue { side, pane_generation, generation, kind } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (generation, kind) = (*generation, *kind);
                 self.in_pane(cx.app(), side, true, |this| super::super::watch::due(this, cx.app(), generation, kind));
             }
-            RuntimeEvent::SearchDue { side, epoch, generation } => {
-                let (side, epoch, generation) = (*side, *epoch, *generation);
+            RuntimeEvent::SearchDue { side, pane_generation, epoch, generation } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation) = (*epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| super::search::due(this, cx, epoch, generation));
             }
             RuntimeEvent::FilterRanked { pane_generation, epoch, generation, listing_generation, paths } => {
@@ -257,30 +260,35 @@ impl ShellRuntime {
                     super::search::settled(this, cx, epoch, generation, outcome);
                 });
             }
-            RuntimeEvent::ListingBatch { side, epoch, generation, entries, done } => {
-                let (side, epoch, generation, done) = (*side, *epoch, *generation, *done);
+            RuntimeEvent::ListingBatch { side, pane_generation, epoch, generation, entries, done } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation, done) = (*epoch, *generation, *done);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::listing::listing_batch(this, cx, epoch, generation, entries, done);
                 });
             }
-            RuntimeEvent::ListingFailed { side, epoch, generation, error } => {
-                let (side, epoch, generation) = (*side, *epoch, *generation);
+            RuntimeEvent::ListingFailed { side, pane_generation, epoch, generation, error } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation) = (*epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::listing::listing_failed(this, cx, epoch, generation, error);
                 });
             }
-            RuntimeEvent::LoadingPlaceholderDue { side, epoch, generation } => {
-                let (side, epoch, generation) = (*side, *epoch, *generation);
+            RuntimeEvent::LoadingPlaceholderDue { side, pane_generation, epoch, generation } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation) = (*epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| {
                     super::listing::loading_placeholder_due(this, cx, epoch, generation);
                 });
             }
-            RuntimeEvent::StatsDue { side, epoch, generation } => {
-                let (side, epoch, generation) = (*side, *epoch, *generation);
+            RuntimeEvent::StatsDue { side, pane_generation, epoch, generation } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation) = (*epoch, *generation);
                 self.in_pane(cx.app(), side, true, |this| super::listing::stats_due(this, cx, epoch, generation));
             }
-            RuntimeEvent::StatsSettled { side, epoch, generation, updates, full } => {
-                let (side, epoch, generation, full) = (*side, *epoch, *generation, *full);
+            RuntimeEvent::StatsSettled { side, pane_generation, epoch, generation, updates, full } => {
+                let side = super::search::owning_side(self, *pane_generation).unwrap_or(*side);
+                let (epoch, generation, full) = (*epoch, *generation, *full);
                 let updates = updates.clone();
                 self.in_pane(cx.app(), side, true, |this| {
                     super::listing::stats_settled(this, cx, epoch, generation, &updates, full);

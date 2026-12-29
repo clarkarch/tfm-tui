@@ -221,6 +221,9 @@ pub(super) struct ShellStartup<'a> {
     reason = "devices_probe, stats_complete, stats_full_requested, and stats_invalidated are independent runtime facts"
 )]
 struct ShellRuntime {
+    /// The running app handle, kept so `Drop` can run the full teardown when a
+    /// signal ends the loop without a quit action.
+    app: App,
     state: ShellState,
     view: ShellView,
     /// The embedded terminal behind the drawer, the paste seam for a drop.
@@ -321,6 +324,8 @@ struct ShellRuntime {
     credential_under: Option<super::dialog::Dialog>,
     open_pool: Option<Arc<WorkPool<credential::OpenJob>>>,
     open_generation: u64,
+    /// Stamped privileged opens that have not settled yet.
+    open_pending: std::collections::HashSet<u64>,
     batches: std::collections::HashMap<u64, notify_ops::Batch>,
     next_batch: u64,
     /// The restart request gate and the exec seam it hands off to.
@@ -344,12 +349,13 @@ struct ShellRuntime {
     pending_dialog: Option<dialogs::DialogFollowup>,
     pending_entries: Option<notify_ops::PendingConflict>,
     pending_commands: Option<Vec<crate::ops::CommandSpec>>,
-    pending_create: Option<(crate::ops::OpId, PathBuf, crate::shell::inline_edit::CreateKind)>,
+    pending_create: Vec<notify_ops::PendingCreate>,
     test_generation: u64,
     picker_generation: u64,
     picker_jobs: Option<Arc<WorkPool<picker::PickerJob>>>,
     props_generation: u64,
     props_jobs: Option<Arc<WorkPool<properties::StampedJob>>>,
+    props_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     props_followup: Option<properties::PropsFollowup>,
     props_pending_chmod: Option<(u64, PathBuf, u32)>,
     /// Whether the teardown already ran, so a repeated quit keeps it idempotent.
@@ -403,7 +409,6 @@ impl ShellRuntime {
         dnd_remote::shutdown(self, app);
         // Both panes' timers and jobs are canceled directly before the
         // workers stop; only one pane is on the active path.
-
         for pane in &mut self.panes {
             pane.watch.shutdown(app);
             for timer in [
@@ -421,6 +426,8 @@ impl ShellRuntime {
             for cancel in [pane.search_cancel.take(), pane.listing_cancel.take()].into_iter().flatten() {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            release_pool(&mut pane.search_pool, false);
+            release_pool(&mut pane.listing_pool, false);
         }
         effects::quit::cancel_config_retry(self, app);
         self.cancel_search_work(app);
@@ -430,11 +437,7 @@ impl ShellRuntime {
         self.cancel_session_timer(app);
         // Join the pending session writer before the final synchronous write,
         // so an older document can never rename over the newest one.
-        if let Some(mut pool) = self.session_pool.take()
-            && let Some(pool) = Arc::get_mut(&mut pool)
-        {
-            pool.shutdown();
-        }
+        release_pool(&mut self.session_pool, true);
         self.save_session_now();
         self.journal_quit();
         dispatch::status::cancel_timer(self, app);
@@ -451,7 +454,7 @@ impl ShellRuntime {
             }
         }
         self.thumbs.shutdown();
-        self.preview.shutdown();
+        self.preview.shutdown(app);
         self.icon_runtime.shutdown();
         self.resolve.shutdown();
         self.save.flush();
@@ -468,37 +471,53 @@ impl ShellRuntime {
         if let Some(cancel) = self.credential_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
-        if let Some(mut pool) = self.credential_pool.take()
-            && let Some(pool) = Arc::get_mut(&mut pool)
-        {
-            pool.shutdown();
+        release_pool(&mut self.credential_pool, false);
+        release_pool(&mut self.open_pool, false);
+        if let Some(cancel) = self.props_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if let Some(mut pool) = self.open_pool.take()
-            && let Some(pool) = Arc::get_mut(&mut pool)
-        {
-            pool.shutdown();
-        }
-        if let Some(mut pool) = self.update_pool.take()
-            && let Some(pool) = Arc::get_mut(&mut pool)
-        {
-            pool.shutdown();
-        }
-        if let Some(mut device) = self.device_pool.take()
-            && let Some(pool) = Arc::get_mut(&mut device)
-        {
-            pool.shutdown();
-        }
+        release_pool(&mut self.props_jobs, false);
+        release_pool(&mut self.picker_jobs, false);
+        release_pool(&mut self.update_pool, false);
+        release_pool(&mut self.device_pool, false);
         if let Some(mut reaper) = self.reaper.take() {
             // A launched child can outlive tfm, and the reaper worker is
-            // blocked in `wait` for it. Detach instead of joining: the worker
-            // still reaps the child, and quit never waits for it.
-            reaper.detach();
+            // blocked in `wait` for it. Detach instead of joining, but drain
+            // the queued children so none is dropped unreaped as a zombie.
+            reaper.detach_draining();
         }
     }
 
     /// Publish the keyboard owner for outside readers.
     fn publish_focus(&self, target: FocusTarget) {
         self.focus.store(KeyboardOwner::of(target).code(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Stop one pool and either join its workers or detach them on the UI thread.
+///
+/// A pool whose job can block in an uncancellable helper is detached after its
+/// cancel flag is set, so quit never waits on a child process or syscall.
+fn release_pool<J: Send + 'static>(pool: &mut Option<Arc<WorkPool<J>>>, join: bool) {
+    let Some(mut pool) = pool.take() else {
+        return;
+    };
+    if let Some(inner) = Arc::get_mut(&mut pool) {
+        if join {
+            inner.shutdown();
+        } else {
+            inner.detach();
+        }
+    }
+}
+
+impl Drop for ShellRuntime {
+    fn drop(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        let app = self.app.clone();
+        self.shutdown_work(&app);
     }
 }
 
@@ -612,9 +631,11 @@ mod tests {
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
-        let handler = Rc::clone(&runtime);
+        let handler = Rc::downgrade(&runtime);
         app.on_message(move |cx, event| {
-            if let Ok(mut runtime) = handler.try_borrow_mut() {
+            if let Some(handler) = handler.upgrade()
+                && let Ok(mut runtime) = handler.try_borrow_mut()
+            {
                 runtime.handle(cx, event);
             }
         });
@@ -684,9 +705,11 @@ mod tests {
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
-        let handler = Rc::clone(&runtime);
+        let handler = Rc::downgrade(&runtime);
         app.on_message(move |cx, event| {
-            if let Ok(mut runtime) = handler.try_borrow_mut() {
+            if let Some(handler) = handler.upgrade()
+                && let Ok(mut runtime) = handler.try_borrow_mut()
+            {
                 runtime.handle(cx, event);
             }
         });
@@ -737,9 +760,11 @@ mod tests {
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
-        let handler = Rc::clone(&runtime);
+        let handler = Rc::downgrade(&runtime);
         app.on_message(move |cx, event| {
-            if let Ok(mut runtime) = handler.try_borrow_mut() {
+            if let Some(handler) = handler.upgrade()
+                && let Ok(mut runtime) = handler.try_borrow_mut()
+            {
                 runtime.handle(cx, event);
             }
         });
@@ -758,7 +783,12 @@ mod tests {
     fn wait_listing_ready(app: &TestApp, runtime: &Rc<std::cell::RefCell<ShellRuntime>>) {
         for _ in 0..1000 {
             app.advance(Duration::from_millis(5));
-            if matches!(runtime.borrow().active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. }) {
+            let ready = {
+                let runtime = runtime.borrow();
+                matches!(runtime.active_pane().tabs.browser().phase(), crate::browser::Phase::Ready { .. })
+                    && !runtime.ops.is_busy()
+            };
+            if ready {
                 return;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -2243,7 +2273,18 @@ mod tests {
             (at("locked"), at("link"))
         };
 
-        assert_eq!(runtime.borrow().active_pane().grid.role_for_index(locked_index).as_deref(), Some("folder-lock"));
+        if rustix::process::getuid().as_raw() == 0 {
+            assert_eq!(
+                runtime.borrow().active_pane().grid.role_for_index(locked_index).as_deref(),
+                Some("folder"),
+                "root can write a 0555 folder"
+            );
+        } else {
+            assert_eq!(
+                runtime.borrow().active_pane().grid.role_for_index(locked_index).as_deref(),
+                Some("folder-lock")
+            );
+        }
         assert_eq!(runtime.borrow().active_pane().grid.role_for_index(link_index).as_deref(), Some("folder-link"));
     }
 
@@ -5880,6 +5921,29 @@ mod tests {
     }
 
     #[test]
+    fn restart_shuts_the_dnd_session_down_before_the_exec_handoff() {
+        use crate::keys::action::Action;
+
+        let app = TestApp::new(120, 32);
+        let tree = gesture_tree();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = dnd_session(&app, &runtime, 1);
+        let _ = dnd_frames(&app);
+        runtime.borrow_mut().restart_exec = Arc::new(|_plan| std::io::Error::other("boom"));
+        app.proxy().send(super::RuntimeEvent::Action(Action::Restart)).expect("the restart sends");
+        app.advance(Duration::ZERO);
+        let frames = dnd_frames(&app);
+        assert!(
+            frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=o:x=2\x1b\\".as_slice()),
+            "restart disables drag: {frames:?}"
+        );
+        assert!(
+            frames.iter().any(|frame| frame.as_slice() == b"\x1b]72;t=A\x1b\\".as_slice()),
+            "restart disables drop: {frames:?}"
+        );
+    }
+
+    #[test]
     fn quit_writes_both_disable_frames() {
         let app = TestApp::new(120, 32);
         let tree = gesture_tree();
@@ -8168,6 +8232,94 @@ mod tests {
 
         assert!(!runtime.borrow().resize_live());
         assert_eq!(runtime.borrow().state.sidebar().width(), before);
+    }
+
+    #[test]
+    fn shutdown_cancels_preview_work_and_takes_every_pane_pool() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        open_preview(&app, &runtime);
+        let cancel = runtime.borrow().preview.cancel.clone().expect("an open preview installs a cancel flag");
+        runtime.borrow_mut().shutdown_work(&app);
+        let runtime = runtime.borrow();
+        assert!(cancel.load(Ordering::Relaxed), "the live preview read is cancelled");
+        assert!(runtime.preview.debounce_timer.is_none(), "no preview debounce timer survives");
+        assert!(runtime.preview.loading_timer.is_none(), "no preview loading timer survives");
+        assert!(runtime.panes.iter().all(|pane| pane.search_pool.is_none() && pane.listing_pool.is_none()));
+        assert!(runtime.props_jobs.is_none() && runtime.picker_jobs.is_none());
+    }
+
+    #[test]
+    fn dropping_the_runtime_runs_the_shutdown_path_and_saves_the_session() {
+        use crate::config::writer::ConfigChange;
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let child = tree.root.join("child");
+        std::fs::create_dir(&child).expect("child creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        runtime.borrow_mut().navigate_fresh(&app, Location::Directory(child.clone()), None);
+        drop(runtime);
+        let path = crate::panes::session::session_path(&tree.places());
+        let text = std::fs::read_to_string(&path).expect("drop wrote the session");
+        assert!(text.contains(&child.display().to_string()), "the drop teardown flushed: {text}");
+    }
+
+    #[test]
+    fn in_pane_runs_for_the_second_pane_even_after_the_split_closes() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().set_dual_pane(&app, false);
+        assert!(!runtime.borrow().layout.is_split());
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, true, |this| {
+            this.active_pane_mut().hovered = Some(3);
+        });
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).hovered, Some(3), "the hidden pane's body ran");
+        assert_eq!(runtime.borrow().pane(PaneSide::First).hovered, None);
+        assert!(!runtime.borrow().layout.is_split(), "the layout shape is restored");
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+    }
+
+    #[test]
+    fn activate_for_destination_keeps_the_active_pane_when_both_show_it() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First);
+        let destination = tree.root.clone();
+        assert!(runtime.borrow_mut().activate_for_destination(&app, &destination));
+        assert_eq!(runtime.borrow().layout.resolved_active(), PaneSide::First, "focus is not stolen");
+    }
+
+    #[test]
+    fn activate_for_destination_selects_an_inactive_destination_tab() {
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("sub creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.open_tab_at(&app, Location::Directory(sub.clone()), None);
+            assert_eq!(this.active_pane().tabs.len(), 2);
+        });
+        // Leave the second pane on its first tab, with the destination tab inactive.
+        runtime.borrow_mut().in_pane(&app, PaneSide::Second, false, |this| {
+            this.select_tab(&app, 0);
+        });
+        assert_eq!(runtime.borrow().pane(PaneSide::Second).tabs.active_index(), 0);
+        runtime.borrow_mut().activate_for_destination(&app, &sub);
+        let runtime = runtime.borrow();
+        assert_eq!(runtime.layout.resolved_active(), PaneSide::Second, "the destination pane activates");
+        assert_eq!(runtime.pane(PaneSide::Second).tabs.active_index(), 1, "the destination tab shows");
     }
 
     #[test]

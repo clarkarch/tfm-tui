@@ -19,7 +19,7 @@
 use crate::fs::name::{NAME_MAX, validate};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How generated names number the entries.
@@ -148,29 +148,32 @@ pub fn plan(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Result<BulkP
     let mut seen = BTreeSet::new();
     for (index, from) in entries.iter().enumerate() {
         let name = generated_name(stem, style, index + 1, width, from);
-        let bytes = name.clone().into_bytes();
-        if bytes.len() > NAME_MAX {
-            return Err(BulkError::InvalidName { name });
+        let invalid = || BulkError::InvalidName { name: name.to_string_lossy().into_owned() };
+        if name.as_bytes().len() > NAME_MAX {
+            return Err(invalid());
         }
-        validate(&OsString::from_vec(bytes.clone())).map_err(|_| BulkError::InvalidName { name: name.clone() })?;
+        validate(&name).map_err(|_| invalid())?;
         let target = from.parent().unwrap_or_else(|| Path::new(".")).join(&name);
         // Two entries collide only when they land on the same full path: the
         // same name in different directories is two independent targets.
         if !seen.insert(target.clone()) {
-            return Err(BulkError::Duplicate { name });
+            return Err(BulkError::Duplicate { name: name.to_string_lossy().into_owned() });
         }
         if target != *from && crate::sys::stat::lstat(&target).is_ok() {
             return Err(BulkError::Existing { path: target });
         }
-        pairs.push(RenamePair { from: from.clone(), to: OsString::from_vec(bytes) });
+        pairs.push(RenamePair { from: from.clone(), to: name });
     }
     Ok(BulkPlan { pairs })
 }
 
 /// The extension a generated name keeps: none for a directory, else the
 /// original extension with its dot.
+///
+/// A symlink follows its target here, so a link to a directory keeps no
+/// extension like the directory it opens.
 fn kept_extension(from: &Path) -> Option<OsString> {
-    if crate::sys::stat::lstat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata)) {
+    if crate::sys::stat::stat(from).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata)) {
         return None;
     }
     from.extension().map(|extension| {
@@ -181,15 +184,15 @@ fn kept_extension(from: &Path) -> Option<OsString> {
 }
 
 /// One generated name for `from`, shared by the plan and the preview so they
-/// can never disagree.
-fn generated_name(stem: &str, style: NumberStyle, number: usize, width: usize, from: &Path) -> String {
+/// can never disagree. The extension keeps its raw bytes.
+fn generated_name(stem: &str, style: NumberStyle, number: usize, width: usize, from: &Path) -> OsString {
     let mut name = match style {
-        NumberStyle::Plain => format!("{stem} {number}"),
-        NumberStyle::Padded => format!("{stem}-{number:0width$}"),
-        NumberStyle::Parenthesized => format!("{stem} ({number})"),
+        NumberStyle::Plain => OsString::from(format!("{stem} {number}")),
+        NumberStyle::Padded => OsString::from(format!("{stem}-{number:0width$}")),
+        NumberStyle::Parenthesized => OsString::from(format!("{stem} ({number})")),
     };
     if let Some(extension) = kept_extension(from) {
-        name.push_str(&extension.to_string_lossy());
+        name.push(extension);
     }
     name
 }
@@ -204,10 +207,7 @@ pub fn preview_names(stem: &str, style: NumberStyle, entries: &[PathBuf]) -> Vec
     entries
         .iter()
         .enumerate()
-        .map(|(index, from)| RenamePair {
-            from: from.clone(),
-            to: OsString::from(generated_name(stem, style, index + 1, width, from)),
-        })
+        .map(|(index, from)| RenamePair { from: from.clone(), to: generated_name(stem, style, index + 1, width, from) })
         .collect()
 }
 
@@ -361,6 +361,35 @@ mod tests {
         let preview = preview_names("trip", NumberStyle::Padded, &entries);
 
         assert_eq!(plan.pairs, preview, "one generator feeds both");
+    }
+
+    #[test]
+    fn a_non_utf8_extension_survives_the_generated_name() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let tree = TempTree::new();
+        let name = std::ffi::OsString::from_vec(vec![b'a', b'.', 0xff]);
+        let path = tree.root.join(&name);
+        std::fs::write(&path, b"x").expect("the file should be written");
+
+        let plan = plan("new", NumberStyle::Plain, std::slice::from_ref(&path)).expect("the plan should build");
+        let expected = std::ffi::OsString::from_vec(vec![b'n', b'e', b'w', b' ', b'1', b'.', 0xff]);
+        assert_eq!(plan.pairs[0].to, expected, "the extension bytes are kept, not replaced");
+        let preview = preview_names("new", NumberStyle::Plain, &[path]);
+        assert_eq!(preview[0].to, expected, "the preview keeps the same raw extension");
+    }
+
+    #[test]
+    fn a_symlink_to_a_directory_keeps_no_extension() {
+        let tree = TempTree::new();
+        let dir = tree.root.join("folder.old");
+        std::fs::create_dir(&dir).expect("the directory should be created");
+        let link = tree.root.join("link.old");
+        std::os::unix::fs::symlink(&dir, &link).expect("the symlink should be created");
+
+        let plan = plan("name", NumberStyle::Plain, &[link]).expect("the plan should build");
+
+        assert_eq!(plan.pairs[0].to, "name 1");
     }
 
     #[test]

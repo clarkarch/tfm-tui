@@ -11,8 +11,9 @@
 //!   races a persist into a wrong budget.
 //! - A disk read distinguishes an absent entry from a failed one.
 //! - A disk read is capped, and a truncated read is a corrupt entry.
-//! - A disk entry also stores the reduced source ratio, so mismatched pixels
-//!   are corrupt even when the byte count divides evenly.
+//! - A disk entry also stores the reduced output ratio, validated exactly
+//!   against its pixel dimensions, so mismatched pixels are corrupt even when
+//!   the byte count divides evenly.
 //! - A disk key hashes every key field, the decoder version, and a format
 //!   version, so an old file never decodes as a new key.
 //! - The hot path index only names a key whose pixel entry is still cached, and
@@ -252,21 +253,10 @@ fn parse(bytes: &[u8], key: &ThumbnailKey) -> Option<ThumbnailPixels> {
     }
     // The producer keeps the source aspect, so the stored pixels are at most
     // the requested box, often smaller. Only the box is in the key.
-    if width == 0
-        || height == 0
-        || ratio_width == 0
-        || ratio_height == 0
-        || width > key.pixels().width()
-        || height > key.pixels().height()
-    {
+    if width == 0 || height == 0 || width > key.pixels().width() || height > key.pixels().height() {
         return None;
     }
-    // Rounding in the fit can move the output ratio a cell away from the
-    // source ratio, so allow a small proportional mismatch.
-    let left = u64::from(width).saturating_mul(u64::from(ratio_height));
-    let right = u64::from(height).saturating_mul(u64::from(ratio_width));
-    let scale = left.max(right).max(1);
-    if left.abs_diff(right).saturating_mul(64) > scale {
+    if reduced_ratio(width, height) != (ratio_width, ratio_height) {
         return None;
     }
     let expected = usize::try_from(width).ok()?.saturating_mul(usize::try_from(height).ok()?).saturating_mul(4);
@@ -630,7 +620,7 @@ mod tests {
     fn off_mode_keeps_nothing_and_memory_mode_skips_the_disk() {
         let root = temp_root("modes");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let mut cache = ThumbnailCache::new(1024, 4, Some(tier));
         let key = key("a.png");
 
@@ -673,7 +663,7 @@ mod tests {
     fn a_corrupt_disk_entry_reads_as_an_error_not_a_miss() {
         let root = temp_root("corrupt");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         assert!(tier.read(&key).expect("a missing entry is a miss").is_none());
 
@@ -686,7 +676,7 @@ mod tests {
     fn a_truncated_entry_read_is_a_corrupt_entry() {
         let root = temp_root("truncated-read");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
 
         std::fs::write(tier.path_for(&key), vec![0_u8; CACHE_ENTRY_MAX + 1]).expect("the oversized file writes");
@@ -699,7 +689,7 @@ mod tests {
     fn a_corrupt_oversized_header_is_a_miss_without_a_panic() {
         let root = temp_root("oversized-header");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = ThumbnailKey::new(
             PathBuf::from("a.png"),
             Some(Duration::from_secs(1)),
@@ -719,7 +709,7 @@ mod tests {
     fn a_disk_round_trip_preserves_pixels() {
         let root = temp_root("round-trip");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         let pixels = ThumbnailPixels::from_rgba(2, 2, [9, 8, 7, 255].repeat(4)).expect("valid pixels");
         tier.write(&key, &pixels).expect("the entry writes");
@@ -756,7 +746,7 @@ mod tests {
     fn a_tampered_fingerprint_is_a_corrupt_entry() {
         let root = temp_root("fingerprint");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         tier.write(&key, &pixels(1)).expect("the entry writes");
 
@@ -785,7 +775,7 @@ mod tests {
     fn a_tampered_ratio_is_a_corrupt_entry() {
         let root = temp_root("ratio");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = ThumbnailKey::new(
             PathBuf::from("a.png"),
             Some(Duration::from_secs(1)),
@@ -808,10 +798,35 @@ mod tests {
     }
 
     #[test]
+    fn a_non_reduced_ratio_is_a_corrupt_entry() {
+        let root = temp_root("ratio-reduced");
+        let _ = std::fs::remove_dir_all(&root);
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            Some(Duration::from_secs(1)),
+            10,
+            ThumbnailBox::clamped(4, 4),
+            ThumbnailKind::Image,
+        );
+        let pixels = ThumbnailPixels::from_rgba(4, 2, [1, 2, 3, 255].repeat(8)).expect("valid pixels");
+        tier.write(&key, &pixels).expect("the entry writes");
+
+        let path = tier.path_for(&key);
+        let mut bytes = std::fs::read(&path).expect("the entry reads");
+        bytes[12..16].copy_from_slice(&4_u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        std::fs::write(&path, &bytes).expect("the tampered entry writes");
+
+        assert!(tier.read(&key).is_err(), "the stored ratio must be the exact reduced ratio");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_fitted_output_smaller_than_the_box_round_trips() {
         let root = temp_root("fitted");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = ThumbnailKey::new(
             PathBuf::from("a.png"),
             Some(Duration::from_secs(1)),
@@ -829,7 +844,7 @@ mod tests {
     fn pruning_removes_a_stale_temp_file_even_under_budget() {
         let root = temp_root("prune-temp");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let stale = root.join("stale.png.1.2.tmp");
         std::fs::write(&stale, b"half").expect("the temp writes");
         let file = std::fs::OpenOptions::new().write(true).open(&stale).expect("the temp opens");
@@ -844,7 +859,7 @@ mod tests {
     fn pruning_deletes_the_oldest_entries_to_the_budget() {
         let root = temp_root("prune");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         for name in ["a.png", "b.png", "c.png"] {
             let key = key(name);
             let pixels = ThumbnailPixels::from_rgba(2, 2, [0, 0, 0, 255].repeat(4)).expect("valid pixels");
@@ -852,9 +867,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = SystemTime::now();
-        tier.prune(24);
+        tier.prune(crate::cache::disk::ENTRY_OVERHEAD + 44);
         let remaining = std::fs::read_dir(&root).expect("the directory reads").flatten().count();
-        assert!(remaining <= 1, "older entries were pruned, {remaining} remain");
+        assert_eq!(remaining, 1, "older entries were pruned, {remaining} remain");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -894,7 +909,7 @@ mod tests {
     fn clear_empties_memory_and_disk_but_keeps_the_mode_and_tier() {
         let root = temp_root("clear");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
         let key = key("a.png");
         cache.insert(key.clone(), pixels(1));
@@ -937,7 +952,7 @@ mod tests {
     fn clear_memory_defers_the_disk_scan_to_the_returned_tier() {
         let root = temp_root("clear-memory");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let mut cache = ThumbnailCache::new(1 << 20, 8, Some(tier));
         let key = key("a.png");
         cache.insert(key.clone(), pixels(1));
@@ -968,7 +983,7 @@ mod tests {
     fn a_stale_persist_writes_no_file() {
         let root = temp_root("stale-persist");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
 
         tier.write_guarded(&key("a.png"), &pixels(1), || false).expect("the guarded write returns");
 
@@ -1022,7 +1037,7 @@ mod tests {
     fn removing_a_corrupt_entry_leaves_a_miss() {
         let root = temp_root("remove-corrupt");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         std::fs::write(tier.path_for(&key), b"not a thumbnail").expect("the corrupt file writes");
         assert!(tier.read(&key).is_err(), "the corrupt entry is an error");
@@ -1037,7 +1052,7 @@ mod tests {
     fn removing_an_entry_subtracts_it_from_the_tracked_total() {
         let root = temp_root("remove-total");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         tier.write(&key, &pixels(1)).expect("the entry writes");
         assert!(tier.store.tracked_total() > 0);
@@ -1053,7 +1068,7 @@ mod tests {
     fn a_removal_after_a_clear_keeps_the_total_at_zero() {
         let root = temp_root("remove-after-clear");
         let _ = std::fs::remove_dir_all(&root);
-        let tier = DiskTier::open(root.clone(), 1024).expect("the tier opens");
+        let tier = DiskTier::open(root.clone(), 1 << 20).expect("the tier opens");
         let key = key("a.png");
         tier.write(&key, &pixels(1)).expect("the entry writes");
         tier.clear().expect("the clear runs");

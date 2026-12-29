@@ -8,13 +8,15 @@
 //!
 //! ## Events
 //!
-//! `set_target` adopts a target, `accept` takes one settle, `cancel_timers`
-//! stops both timers, and `loading_is_current` gates the delayed indicator.
+//! `set_target` adopts a target, `revalidate` bumps the generation for the
+//! same target, `accept` takes one settle, `cancel_timers` stops both timers,
+//! and `loading_is_current` gates the delayed indicator.
 //!
 //! ## Invariants
 //!
 //! - Only the newest generation may mount.
-//! - A target change bumps the generation and retires the old cancel flag.
+//! - A target change or revalidation bumps the generation and retires the old
+//!   cancel flag and thumbnail.
 //! - The loading indicator is current only for the live generation and a
 //!   non-`None` target.
 
@@ -32,15 +34,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(in crate::shell::runtime) struct PreviewState {
     pub(super) target: PreviewTarget,
     pub(super) generation: u64,
-    pub(super) debounce_timer: Option<TimerId>,
-    pub(super) loading_timer: Option<TimerId>,
+    pub(in crate::shell::runtime) debounce_timer: Option<TimerId>,
+    pub(in crate::shell::runtime) loading_timer: Option<TimerId>,
     pub(super) pool: Option<Arc<WorkPool<PreviewJob>>>,
     pub(super) mounted: Option<Mounted>,
     pub(super) content: Option<(ContentKey, crate::preview::PreviewContent)>,
     pub(super) thumbnail: Option<crate::thumbs::ThumbnailKey>,
+    /// The last mounted preview raster, kept while the cache may be off or
+    /// evicted so a remount never loses the pixels.
+    pub(super) thumbnail_pixels: Option<Arc<crate::thumbs::ThumbnailPixels>>,
     /// The cancel flag of the current target, replaced on every target change.
-    pub(super) cancel: Option<Arc<AtomicBool>>,
+    pub(in crate::shell::runtime) cancel: Option<Arc<AtomicBool>>,
     pub(super) cells: (u16, u16),
+    /// The header rows the last paint actually reserved.
+    pub(super) header_rows: Option<u16>,
 }
 
 impl PreviewState {
@@ -54,8 +61,10 @@ impl PreviewState {
             mounted: None,
             content: None,
             thumbnail: None,
+            thumbnail_pixels: None,
             cancel: None,
             cells: (0, 0),
+            header_rows: None,
         }
     }
 
@@ -105,13 +114,24 @@ impl PreviewState {
             return false;
         }
         self.target = target;
+        self.retire_generation();
+        true
+    }
+
+    /// Advance to a fresh generation for the same target, retiring the old
+    /// cancellation flag, decode slot, and thumbnail.
+    pub(super) fn revalidate(&mut self) {
+        self.retire_generation();
+    }
+
+    fn retire_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.thumbnail = None;
+        self.thumbnail_pixels = None;
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         self.cancel = Some(Arc::new(AtomicBool::new(false)));
-        true
     }
 
     /// Take and cancel both timers.
@@ -127,12 +147,19 @@ impl PreviewState {
         }
     }
 
-    /// Stop the worker and drop queued reads.
-    pub(in crate::shell::runtime) fn shutdown(&mut self) {
+    /// Stop every timer, cancel the live read, and detach the worker.
+    ///
+    /// The read may be blocked in an uncancellable syscall, so quit never
+    /// joins it; the cancelled generation drops any late settle.
+    pub(in crate::shell::runtime) fn shutdown(&mut self, app: &App) {
+        self.cancel_timers(app);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if let Some(mut pool) = self.pool.take()
             && let Some(pool) = Arc::get_mut(&mut pool)
         {
-            pool.shutdown();
+            pool.detach();
         }
     }
 }
@@ -142,7 +169,7 @@ mod tests {
     use super::PreviewState;
     use crate::preview::{ContentKey, PreviewContent, PreviewOutcome, PreviewTarget};
     use crate::shell::runtime::preview::{Mounted, Settle};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -184,9 +211,24 @@ mod tests {
             crate::thumbs::ThumbnailBox::clamped(2, 2),
             crate::thumbs::ThumbnailKind::Image,
         ));
+        state.thumbnail_pixels =
+            Some(Arc::new(crate::thumbs::ThumbnailPixels::from_rgba(1, 1, vec![1, 2, 3, 255]).expect("valid pixels")));
         assert!(state.set_target(PreviewTarget::File(PathBuf::from("b.png"))));
         assert!(state.thumbnail.is_none(), "a pending image owner is cleared");
+        assert!(state.thumbnail_pixels.is_none(), "the remount pixels are cleared with the target");
         assert_eq!(state.generation, 1);
+    }
+
+    #[test]
+    fn a_revalidation_bumps_the_generation_and_clears_the_preview_raster() {
+        let mut state = PreviewState::new();
+        assert!(state.set_target(PreviewTarget::File(PathBuf::from("a.png"))));
+        state.thumbnail_pixels =
+            Some(Arc::new(crate::thumbs::ThumbnailPixels::from_rgba(1, 1, vec![1, 2, 3, 255]).expect("valid pixels")));
+        state.revalidate();
+        assert_eq!(state.generation, 2);
+        assert!(state.thumbnail_pixels.is_none());
+        assert!(state.target_path() == Some(Path::new("a.png")), "revalidation keeps the same target");
     }
 
     #[test]

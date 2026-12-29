@@ -50,18 +50,27 @@ pub fn set_line(path: &Path, matches: impl Fn(&str) -> bool, line: Option<&str>)
     let lock = sys::file::open_create_at(&directory, Path::new(&lock_name))?;
     sys::file::lock_exclusive(&lock)?;
     let existing = read_lines(path)?;
-    let keep: Vec<&str> = existing.iter().map(String::as_str).filter(|candidate| !matches(candidate)).collect();
-    let mut text = keep.join("\n");
+    let mut text = Vec::new();
+    for candidate in &existing {
+        let decoded = String::from_utf8_lossy(candidate);
+        if matches(decoded.as_ref()) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(b'\n');
+        }
+        text.extend_from_slice(candidate);
+    }
     if let Some(line) = line {
         if !text.is_empty() {
-            text.push('\n');
+            text.push(b'\n');
         }
-        text.push_str(line.trim_end_matches('\n'));
-        text.push('\n');
+        text.extend_from_slice(line.trim_end_matches('\n').as_bytes());
+        text.push(b'\n');
     } else if !text.is_empty() {
-        text.push('\n');
+        text.push(b'\n');
     }
-    write_lines(&directory, path, text.as_bytes())
+    write_lines(&directory, path, &text)
 }
 
 /// The directory of a store path.
@@ -88,7 +97,7 @@ fn store_name(path: &Path) -> &OsStr {
     path.file_name().unwrap_or_else(|| OsStr::new("store"))
 }
 
-fn read_lines(path: &Path) -> Result<Vec<String>, Errno> {
+fn read_lines(path: &Path) -> Result<Vec<Vec<u8>>, Errno> {
     let fd = match sys::file::open_read(path) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Ok(Vec::new()),
@@ -100,8 +109,13 @@ fn read_lines(path: &Path) -> Result<Vec<String>, Errno> {
         // store is left untouched and the caller sees the refusal.
         return Err(Errno::OVERFLOW);
     }
-    let text = String::from_utf8_lossy(&read.bytes);
-    Ok(text.lines().map(|line| line.trim_end_matches('\r').to_owned()).filter(|line| !line.is_empty()).collect())
+    Ok(read
+        .bytes
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !line.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
 fn write_lines(directory: &OwnedFd, path: &Path, bytes: &[u8]) -> Result<(), Errno> {
@@ -157,6 +171,20 @@ mod tests {
         set_line(&path, |line| line == "three", Some("three")).expect("append");
         set_line(&path, |line| line == "three", Some("three")).expect("append twice");
         assert_eq!(fs::read_to_string(&path).expect("read"), "one\ntwo\nthree\n");
+    }
+
+    #[test]
+    fn a_non_utf8_line_is_rewritten_without_loss() {
+        let tree = Tree::new("non-utf8");
+        let path = tree.file("list");
+        let bytes = b"caf\xe9.txt\nkeep\n";
+        fs::write(&path, bytes).expect("seed");
+
+        set_line(&path, |line| line == "new", Some("new")).expect("append");
+
+        assert_eq!(fs::read(&path).expect("read"), b"caf\xe9.txt\nkeep\nnew\n");
+        set_line(&path, |line| line == "keep", None).expect("remove");
+        assert_eq!(fs::read(&path).expect("read"), b"caf\xe9.txt\nnew\n");
     }
 
     #[test]

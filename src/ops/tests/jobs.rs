@@ -3,7 +3,7 @@
 //! they live apart from the pure copy, move, and trash cases.
 
 use super::super::r#move::{Transfer, run_with};
-use super::super::{Fault, OpControls, ProgressUnit, SweepTempsJob};
+use super::super::{Fault, OpControls, OpHandle, ProgressUnit, SweepTempsJob};
 use super::{
     Conflict, CopyJob, DeleteJob, Engine, EventSink, Job, Landing, MoveJob, OpEvent, Outcome, TempTree, WAIT, copy,
     dead_pid, make_fifo, setup, temp_len, unblock_fifo, wait_settle,
@@ -11,9 +11,31 @@ use super::{
 use crate::work::Priority;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Start a 16 MiB copy, wait for its first progress, and pause it after a delay.
+fn paused_copy(pause_wait_ms: u64) -> (TempTree, Engine, Receiver<OpEvent>, OpHandle) {
+    let tree = TempTree::new();
+    let source = tree.join("source");
+    std::fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).expect("the source should be written");
+    let (engine, receiver) = setup();
+    let handle = engine.submit(
+        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
+        Priority::Visible(0),
+    );
+    loop {
+        match receiver.recv_timeout(WAIT) {
+            Ok(OpEvent::Progress { .. }) => break,
+            Ok(_) => {}
+            Err(error) => panic!("the copy should progress: {error}"),
+        }
+    }
+    handle.controls().pause();
+    std::thread::sleep(Duration::from_millis(pause_wait_ms));
+    (tree, engine, receiver, handle)
+}
 
 #[test]
 fn multi_member_copy_progress_is_cumulative() {
@@ -201,25 +223,8 @@ fn every_job_settles_exactly_once() {
 }
 #[test]
 fn a_paused_copy_stops_between_chunks_and_resumes() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    let size = 16 * 1024 * 1024;
-    std::fs::write(&source, vec![b'x'; size]).expect("the source should be written");
-    let (engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    // Let the worker reach its next checkpoint and block.
-    std::thread::sleep(Duration::from_millis(80));
+    // The helper waits for the worker to reach its next checkpoint and block.
+    let (tree, _engine, receiver, handle) = paused_copy(80);
     let paused_length = temp_len(&tree);
     std::thread::sleep(Duration::from_millis(120));
     let still = temp_len(&tree);
@@ -229,53 +234,21 @@ fn a_paused_copy_stops_between_chunks_and_resumes() {
     assert_eq!(wait_settle(&receiver), Outcome::Done);
     assert_eq!(
         std::fs::metadata(tree.join("dest")).expect("the destination exists").len(),
-        u64::try_from(size).expect("size")
+        u64::try_from(16 * 1024 * 1024).expect("size")
     );
 }
 #[test]
 fn shutting_down_wakes_and_joins_a_paused_job() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    std::fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).expect("the source should be written");
-    let (mut engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    std::thread::sleep(Duration::from_millis(80));
+    let (_tree, mut engine, receiver, handle) = paused_copy(80);
     assert!(handle.controls().paused());
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     engine.shutdown();
     assert!(started.elapsed() < WAIT, "shutdown joins the paused worker");
     assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
 }
 #[test]
 fn cancelling_a_paused_copy_wakes_the_worker() {
-    let tree = TempTree::new();
-    let source = tree.join("source");
-    std::fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).expect("the source should be written");
-    let (engine, receiver) = setup();
-    let handle = engine.submit(
-        Job::Copy(CopyJob::new(source, tree.join("dest"), false, Landing::Exact, Conflict::Fail)),
-        Priority::Visible(0),
-    );
-    loop {
-        match receiver.recv_timeout(WAIT) {
-            Ok(OpEvent::Progress { .. }) => break,
-            Ok(_) => {}
-            Err(error) => panic!("the copy should progress: {error}"),
-        }
-    }
-    handle.controls().pause();
-    std::thread::sleep(Duration::from_millis(50));
+    let (_tree, _engine, receiver, handle) = paused_copy(50);
     handle.controls().cancel();
     assert_eq!(wait_settle(&receiver), Outcome::Cancelled);
 }

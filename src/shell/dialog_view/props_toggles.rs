@@ -8,6 +8,7 @@ use crate::icons::IconSettings;
 use crate::icons::catalog::{CHECK_ROLE, STAR_ROLE};
 use crate::icons::runtime::{IconRuntime, IconSemanticRequest, IconSlotSize};
 use crate::icons::view::IconView;
+use crate::shell::option::{self, OptionState};
 use crate::shell::properties::{PropAction, Properties};
 use crate::shell::runtime::RuntimeEvent;
 use crate::shell::theme_adapter;
@@ -91,7 +92,7 @@ impl PropsToggles {
             let index = actions.iter().position(|action| *action == toggle.wanted);
             toggle.index.set(index);
             toggle.root.visible(index.is_some());
-            let Some(_) = index else {
+            let Some(index) = index else {
                 continue;
             };
             any = true;
@@ -101,7 +102,17 @@ impl PropsToggles {
                 PropAction::Execute => (CHECK_ROLE, mode.is_some_and(|mode| mode & 0o111 != 0)),
                 PropAction::Class(_) => continue,
             };
-            let tint = if on { resolved.accent } else { resolved.text_muted };
+            let focused = properties.selected() == index;
+            let paint =
+                option::paint(if focused { OptionState::Selected } else { OptionState::Resting }, resolved, surface);
+            toggle.root.bg(paint.background);
+            let tint = if on {
+                resolved.accent
+            } else if focused {
+                theme_adapter::from_open_color(paint.foreground)
+            } else {
+                resolved.text_muted
+            };
             let _ = icons.present_semantic(
                 &mut toggle.icon,
                 IconSemanticRequest::new(
@@ -109,11 +120,67 @@ impl PropsToggles {
                     SLOT,
                     icon_settings,
                     tint,
-                    theme_adapter::from_open_color(surface),
+                    theme_adapter::from_open_color(paint.background),
                     true,
                 ),
             );
         }
         self.root.visible(any);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PropsToggles;
+    use crate::icons::IconSettings;
+    use crate::icons::runtime::IconRuntime;
+    use crate::shell::properties::{Facts, Properties, PropsOutcome};
+    use crate::theme::{ResolvedTheme, TerminalThemeInput, ThemeSettings};
+    use opentui::prelude::Container;
+    use opentui::testing::TestApp;
+    use opentui::widget::Widget;
+
+    fn resolved() -> ResolvedTheme {
+        *crate::theme::resolve(&ThemeSettings::default(), &TerminalThemeInput::default()).expect("theme").theme()
+    }
+
+    #[test]
+    fn the_selected_header_toggle_paints_the_focus_background() {
+        let app = TestApp::new(100, 24);
+        let proxy = app.proxy();
+        let mut toggles = PropsToggles::new(&app, &proxy);
+        app.root().add(toggles.root());
+        let resolved = resolved();
+        let mut properties = Properties::single(std::path::PathBuf::from("/tmp/a"), 1, false, false);
+        properties.settle(
+            1,
+            PropsOutcome::Facts(
+                Facts {
+                    size: 1,
+                    modified: None,
+                    accessed: None,
+                    uid: 1,
+                    gid: 1,
+                    is_dir: true,
+                    is_symlink: false,
+                    executable: false,
+                    runnable: false,
+                },
+                0o755,
+            ),
+        );
+        properties.focus(0);
+        let surface = crate::shell::theme_adapter::to_open_color(resolved.surface_raised);
+        let mut icons = IconRuntime::new();
+        toggles.sync(&properties, &resolved, &mut icons, IconSettings::default(), surface);
+        let frame = app.render();
+        let rect = toggles.toggles.first().expect("bookmark toggle").root.rect();
+        let cell = frame
+            .cell(
+                u32::from(crate::shell::layout::screen_cell(rect.screen_x)),
+                u32::from(crate::shell::layout::screen_cell(rect.screen_y)),
+            )
+            .expect("toggle cell");
+        assert_eq!(cell.bg, crate::shell::theme_adapter::to_open_color(resolved.surface_selected));
     }
 }

@@ -13,8 +13,10 @@
 //! - A card is its body rows plus its fixed rows plus the border.
 //! - The cap is computed from the tallest card in the stack plus the incoming
 //!   card, so a progress card cannot push the stack past the viewport.
+//! - Eviction counts only visible toasts and prefers the oldest non-sticky,
+//!   non-error toast first.
 
-use super::{Toast, ToastBody, ToastKind, ToastModel};
+use super::{Effect, Level, Lifetime, Phase, Toast, ToastBody, ToastKind, ToastModel};
 use crate::text::{ellipsize, wrap};
 
 impl ToastBody {
@@ -81,8 +83,10 @@ pub(super) fn body_rows(toast: &Toast) -> usize {
 
 impl ToastModel {
     /// Re-wrap every body after a width, border, or icon-column change.
-    pub(super) fn rewrap(&mut self, measure: &dyn Fn(&str) -> u32) -> Vec<super::Effect> {
-        let mut effects = self.evict_for_capacity(0);
+    ///
+    /// Bodies wrap before the cap is recomputed, so the eviction uses the new
+    /// row counts rather than the geometry the viewport just replaced.
+    pub(super) fn rewrap(&mut self, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
         let mut bodies = Vec::with_capacity(self.toasts.len());
         for toast in &self.toasts {
             bodies.push(self.body(&toast.body_text(), toast.fixed_rows(), measure));
@@ -90,6 +94,7 @@ impl ToastModel {
         for (toast, body) in self.toasts.iter_mut().zip(bodies) {
             toast.body = body;
         }
+        let mut effects = self.evict_over_capacity();
         effects.push(self.bump());
         effects
     }
@@ -199,5 +204,60 @@ impl ToastModel {
     #[cfg_attr(not(test), allow(dead_code, reason = "the cap is read through cap_with in production"))]
     pub(super) fn cap(&self) -> usize {
         self.cap_with(0)
+    }
+
+    /// Make room for one new toast.
+    ///
+    /// Only visible toasts count against the cap, so a fading one never costs
+    /// another its slot. The oldest non-sticky, non-error toast leaves first,
+    /// then the oldest non-sticky error, and only then a sticky toast. If every
+    /// entry is sticky the oldest one still leaves so a new toast always fits.
+    pub(super) fn evict_for_capacity(&mut self, incoming_rows: u16) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        while self.toasts.iter().filter(|toast| toast.visible()).count() >= self.cap_with(incoming_rows) {
+            if !self.evict_oldest(&mut effects) {
+                break;
+            }
+        }
+        effects
+    }
+
+    /// Shrink the stack to the current cap after body heights changed.
+    pub(super) fn evict_over_capacity(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        while self.toasts.iter().filter(|toast| toast.visible()).count() > self.cap_with(0) {
+            if !self.evict_oldest(&mut effects) {
+                break;
+            }
+        }
+        effects
+    }
+
+    /// Remove the highest-priority overflow toast and report it.
+    fn evict_oldest(&mut self, effects: &mut Vec<Effect>) -> bool {
+        let evicted = self
+            .toasts
+            .iter()
+            .position(|toast| {
+                toast.visible()
+                    && toast.level != Level::Error
+                    && !matches!(toast.phase, Phase::Visible { lifetime: Lifetime::Sticky, .. })
+            })
+            .or_else(|| {
+                self.toasts.iter().position(|toast| {
+                    toast.visible() && !matches!(toast.phase, Phase::Visible { lifetime: Lifetime::Sticky, .. })
+                })
+            })
+            .or_else(|| self.toasts.iter().position(Toast::visible));
+        let Some(index) = evicted else {
+            return false;
+        };
+        let toast = self.toasts.remove(index);
+        self.overflow = self.overflow.saturating_add(1);
+        effects.push(Effect::CancelExpiry(toast.id));
+        effects.push(Effect::CancelCollapse(toast.id));
+        effects.push(Effect::Removed(toast.id));
+        effects.push(Effect::OverflowChanged);
+        true
     }
 }

@@ -10,20 +10,20 @@ use super::render;
 /// dropping emptied source sections. Unknown keys and sections survive
 /// untouched.
 pub(super) fn normalize_legacy_sections(table: &mut Table) {
-    // Both this path and the loader rank legacy sections the same way, so a
-    // save never changes which duplicate spelling wins.
+    // Both this path and the loader visit current sections first and then
+    // legacy sections in rank order, so a save never changes which duplicate
+    // spelling wins.
+    let mut current: Vec<String> =
+        table.keys().filter(|section| !matches!(section.as_str(), "theme" | "ui" | "browser")).cloned().collect();
+    current.sort();
+    for section in current {
+        normalize_moved_section(table, &section);
+    }
     let mut legacy: Vec<String> =
         table.keys().filter(|section| schema::legacy_section_rank(section).is_some()).cloned().collect();
     legacy.sort_by_key(|section| schema::legacy_section_rank(section).unwrap_or(u8::MAX));
     for legacy in legacy {
         normalize_moved_section(table, &legacy);
-    }
-    // A key can also move out of a current section, such as
-    // `[appearance] thumbnail-fit` now living in `[file-view]`.
-    let current: Vec<String> =
-        table.keys().filter(|section| !matches!(section.as_str(), "theme" | "ui" | "browser")).cloned().collect();
-    for section in current {
-        normalize_moved_section(table, &section);
     }
 }
 
@@ -34,7 +34,12 @@ fn normalize_moved_section(table: &mut Table, section: &str) {
         return;
     };
     let mut moves = Vec::new();
-    for (toml_key, value) in &entries {
+    let mut keys: Vec<_> = entries.keys().collect();
+    keys.sort();
+    for toml_key in keys {
+        let Some(value) = entries.get(toml_key) else {
+            continue;
+        };
         if schema::key(section, toml_key).is_some() {
             continue;
         }

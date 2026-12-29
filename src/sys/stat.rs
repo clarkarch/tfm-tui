@@ -408,7 +408,12 @@ mod tests {
         assert!(writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"));
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
-        assert!(!writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"));
+        let expected = rustix::process::getuid().as_raw() == 0;
+        assert_eq!(
+            writable_at(&directory_fd, Path::new("folder")).expect("the probe should run"),
+            expected,
+            "root passes the effective probe despite 0555"
+        );
     }
 
     #[test]
@@ -448,7 +453,15 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("the mode should be set");
         std::os::unix::fs::symlink(&folder, tree.join("link")).expect("the link should be created");
 
-        assert!(!writable(&tree.join("link")).expect("the probe should follow the link"));
+        let target = writable(&folder).expect("the target probe should run");
+        assert_eq!(
+            writable(&tree.join("link")).expect("the probe should follow the link"),
+            target,
+            "the link answers as its target"
+        );
+        if rustix::process::getuid().as_raw() != 0 {
+            assert!(!target, "a 0555 folder is read-only");
+        }
         assert!(writable(&tree.join("missing")).is_err());
     }
 }

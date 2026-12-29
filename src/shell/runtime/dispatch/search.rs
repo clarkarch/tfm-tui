@@ -11,7 +11,7 @@ use opentui::prelude::Cx;
 /// The pane identity travels with its contents across a `SwapForSingle`, so
 /// resolving it at dispatch delivers a late batch or settle to the pane that
 /// owns the walk instead of the slot it was spawned from.
-pub(super) fn owning_side(runtime: &ShellRuntime, pane_generation: u64) -> Option<PaneSide> {
+pub(in crate::shell::runtime) fn owning_side(runtime: &ShellRuntime, pane_generation: u64) -> Option<PaneSide> {
     [PaneSide::First, PaneSide::Second].into_iter().find(|side| runtime.pane(*side).pane_generation == pane_generation)
 }
 

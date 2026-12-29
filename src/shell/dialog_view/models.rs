@@ -47,7 +47,11 @@ pub(super) fn picker_model(picker: &crate::shell::picker::Picker) -> ChoiceModel
     let rows = picker
         .choices()
         .into_iter()
-        .map(|choice| ChoiceRow { label: choice.name.clone(), hint: choice.id.stem().to_owned(), description: None })
+        .map(|choice| ChoiceRow {
+            label: choice.name.clone(),
+            hint: if choice.default { format!("default · {}", choice.id.stem()) } else { choice.id.stem().to_owned() },
+            description: None,
+        })
         .collect();
     ChoiceModel { filter: picker.filter().to_owned(), status, rows, selected: picker.selected_visible(), retry }
 }

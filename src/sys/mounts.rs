@@ -5,16 +5,18 @@
 //!
 //! The parser keeps the mount point, filesystem type, and source for every
 //! mount. The optional fields between the options and the `-` separator are
-//! skipped. Octal escapes (`\040` space, `\011` tab, `\012` newline, `\134`
-//! backslash) are decoded in the mount point and source.
+//! skipped. Octal escapes are decoded in the mount point and source, and the
+//! mount point keeps raw path bytes when the table is not UTF-8.
 //!
 //! The table is a probe, not a live subscription: a caller reads a fresh table
 //! for one decision. [`MountTable::read`] and [`MountTable::parse`] stay free
 //! of stats; [`MountTable::with_source_devices`] attaches the device number
 //! behind an absolute source path when a caller explicitly resolves it.
 
-use crate::sys::file::{open_read, read_to_string_capped};
+use crate::sys::file::{open_read, read_capped};
 use rustix::io::Errno;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,29 +72,34 @@ impl MountTable {
     /// The error of the failing open or read.
     pub fn read() -> Result<Self, Errno> {
         let fd = open_read(Path::new("/proc/self/mountinfo"))?;
-        let text = read_to_string_capped(&fd, MOUNTINFO_READ_MAX).map_err(|error| match error {
-            crate::sys::file::ReadTextError::Syscall(error) => error,
-            crate::sys::file::ReadTextError::Utf8(_) => Errno::ILSEQ,
-        })?;
-        Ok(Self::parse_capped(&text.text, text.truncated))
+        let read = read_capped(&fd, MOUNTINFO_READ_MAX)?;
+        Ok(Self::parse_bytes(&read.bytes, read.truncated))
     }
 
     /// Parses mountinfo text.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        Self::parse_capped(text, false)
+        Self::parse_bytes(text.as_bytes(), false)
     }
 
+    #[cfg(test)]
     fn parse_capped(text: &str, truncated: bool) -> Self {
+        Self::parse_bytes(text.as_bytes(), truncated)
+    }
+
+    fn parse_bytes(text: &[u8], truncated: bool) -> Self {
         // A capped read can end mid-line; that tail is not a mount row, so it
         // is dropped. A complete last line without its newline is still kept.
-        let text = match (truncated, text.rfind('\n')) {
-            (true, Some(end)) => text.get(..=end).unwrap_or(""),
-            (true, None) => "",
-            (false, _) => text,
+        let text = if truncated {
+            match text.iter().rposition(|byte| *byte == b'\n') {
+                Some(end) => text.get(..=end).unwrap_or_default(),
+                None => &[],
+            }
+        } else {
+            text
         };
         let mut mounts = Vec::new();
-        for line in text.lines() {
+        for line in text.split(|byte| *byte == b'\n') {
             if let Some(mount) = parse_line(line) {
                 mounts.push(mount);
             }
@@ -180,28 +187,34 @@ pub fn is_network_type(filesystem: &str) -> bool {
     NETWORK_TYPES.contains(&filesystem)
 }
 
-fn parse_line(line: &str) -> Option<Mount> {
-    let mut fields = line.split(' ');
+fn parse_line(line: &[u8]) -> Option<Mount> {
+    let mut fields = line.split(|byte| *byte == b' ');
     let _id = fields.next()?;
     let _parent = fields.next()?;
     let device = fields.next()?;
-    let (major, minor) = device.split_once(':')?;
-    let major = major.parse().ok()?;
-    let minor = minor.parse().ok()?;
+    let colon = device.iter().position(|byte| *byte == b':')?;
+    let (major_bytes, rest) = device.split_at(colon);
+    let major = parse_ascii(major_bytes)?;
+    let minor = parse_ascii(rest.get(1..)?)?;
     let _root = fields.next()?;
-    let mount_point = decode_escapes(fields.next()?);
+    let mount_point = PathBuf::from(OsString::from_vec(decode_escape_bytes(fields.next()?)));
     let _options = fields.next()?;
     for field in fields.by_ref() {
-        if field == "-" {
+        if field == b"-" {
             break;
         }
     }
-    let filesystem = fields.next()?.to_owned();
-    let source = decode_escapes(fields.next()?);
+    let filesystem = String::from_utf8_lossy(fields.next()?).into_owned();
+    let source_bytes = decode_escape_bytes(fields.next()?);
+    let source = String::from_utf8_lossy(&source_bytes).into_owned();
     if filesystem.is_empty() || source.is_empty() {
         return None;
     }
-    Some(Mount { major, minor, mount_point: PathBuf::from(mount_point), filesystem, source, source_device: None })
+    Some(Mount { major, minor, mount_point, filesystem, source, source_device: None })
+}
+
+fn parse_ascii<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 /// Whether `path` has `prefix` as a component-aligned prefix.
@@ -232,37 +245,41 @@ pub fn is_user_mount_point(path: &Path) -> bool {
     })
 }
 
+#[cfg(test)]
 fn decode_escapes(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '\\' {
-            out.push(character);
+    String::from_utf8_lossy(&decode_escape_bytes(text.as_bytes())).into_owned()
+}
+
+/// Decode every three-digit octal escape, preserving raw path bytes.
+fn decode_escape_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\'
+            && let (Some(high), Some(mid), Some(low)) = (
+                bytes.get(index + 1).copied().and_then(octal_digit),
+                bytes.get(index + 2).copied().and_then(octal_digit),
+                bytes.get(index + 3).copied().and_then(octal_digit),
+            )
+        {
+            out.push((high << 6) | (mid << 3) | low);
+            index += 4;
             continue;
         }
-        let digits: String = chars.clone().take(3).collect();
-        let decoded = match digits.as_str() {
-            "040" => Some(' '),
-            "011" => Some('\t'),
-            "012" => Some('\n'),
-            "134" => Some('\\'),
-            _ => None,
-        };
-        if let Some(decoded) = decoded {
-            out.push(decoded);
-            for _ in 0..3 {
-                let _ = chars.next();
-            }
-        } else {
-            out.push(character);
-        }
+        out.push(byte);
+        index += 1;
     }
     out
+}
+
+fn octal_digit(byte: u8) -> Option<u8> {
+    (matches!(byte, b'0'..=b'7')).then_some(byte - b'0')
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MountTable, Path, decode_escapes, is_network_type, is_user_mount_point, path_has_prefix};
+    use std::os::unix::ffi::OsStringExt;
     use std::path::PathBuf;
 
     const SAMPLE: &str = concat!(
@@ -276,6 +293,18 @@ mod tests {
         let table = MountTable::parse(SAMPLE);
         assert_eq!(table.mounts().len(), 3);
         assert_eq!(table.mounts()[1].mount_point, Path::new("/media/me/Stick Drive"));
+        assert_eq!(table.mounts()[1].filesystem, "vfat");
+    }
+
+    #[test]
+    fn non_utf8_mount_points_and_raw_bytes_survive_parsing() {
+        let raw = b"36 29 0:32 / / rw - ext4 /dev/sda2 rw\n37 29 8:1 / /mnt/caf\xff\\040tab\\011x\\012y rw - vfat /dev/sdb1 rw\n";
+        let table = MountTable::parse_bytes(raw, false);
+        assert_eq!(table.mounts().len(), 2);
+        assert_eq!(
+            table.mounts()[1].mount_point,
+            PathBuf::from(std::ffi::OsString::from_vec(b"/mnt/caf\xff tab\tx\ny".to_vec()))
+        );
         assert_eq!(table.mounts()[1].filesystem, "vfat");
     }
 

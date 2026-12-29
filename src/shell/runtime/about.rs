@@ -82,9 +82,11 @@ impl ShellRuntime {
                     result: Err("Couldn't start the update worker.".to_owned()),
                 },
             };
-            let _ = self.proxy.send(event);
+            super::listing::send_must_deliver_ui(&self.proxy, event);
             return;
         };
+        // Only the newest update request matters; drop earlier queued jobs.
+        pool.clear();
         pool.enqueue(UpdateJob { generation, kind, runner, proxy }, Priority::Visible(0), Duration::ZERO);
     }
 

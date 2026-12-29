@@ -68,6 +68,8 @@ pub(super) struct FolderWatch {
     /// The pane whose timers and pointer closures send events. A pane swap
     /// rebinds this in place, so an armed timer never reports the old side.
     side: Rc<Cell<crate::panes::layout::PaneSide>>,
+    /// The process-unique identity of the pane contents that own this watch.
+    pane_generation: u64,
     /// Marks that survived a hide, folded into the next arm.
     carry: ChangeSet,
     /// The arm must be rebuilt because a pane swap moved it to another side.
@@ -112,13 +114,15 @@ enum State {
 }
 
 impl FolderWatch {
-    /// A watch with nothing armed.
-    pub(super) fn off() -> Self {
+    /// A watch with nothing armed, bound to its owning pane's side and
+    /// content identity.
+    pub(super) fn off(side: Rc<Cell<crate::panes::layout::PaneSide>>, pane_generation: u64) -> Self {
         Self {
             state: State::Off,
             next_generation: 0,
             ignored: Ignored::new(),
-            side: Rc::new(Cell::new(crate::panes::layout::PaneSide::First)),
+            side,
+            pane_generation,
             carry: ChangeSet::default(),
             stale: false,
         }
@@ -243,8 +247,12 @@ impl ShellRuntime {
         if let Ok(watch) = crate::sys::watch::Watch::open(&path) {
             let proxy = self.proxy.clone();
             let side = Rc::clone(&self.active_pane_mut().watch.side);
+            let pane_generation = self.active_pane_mut().watch.pane_generation;
             let poll = app.set_interval(WATCH_POLL, move |_| {
-                let _ = proxy.send(super::RuntimeEvent::FolderPoll { side: side.get(), generation });
+                super::listing::send_must_deliver_ui(
+                    &proxy,
+                    super::RuntimeEvent::FolderPoll { side: side.get(), pane_generation, generation },
+                );
             });
             let carry = std::mem::take(&mut self.active_pane_mut().watch.carry);
             let stamp = (!carry.is_empty()).then(Instant::now);
@@ -302,16 +310,22 @@ impl ShellRuntime {
         }
         let proxy = self.proxy.clone();
         let side = Rc::clone(&self.active_pane_mut().watch.side);
+        let pane_generation = self.active_pane_mut().watch.pane_generation;
         let timer = app.set_timeout(delay, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::FolderChangedDue { side: side.get(), generation, kind });
+            super::listing::send_must_deliver_ui(
+                &proxy,
+                super::RuntimeEvent::FolderChangedDue { side: side.get(), pane_generation, generation, kind },
+            );
         });
         if let State::Armed { settle, .. } = &mut self.active_pane_mut().watch.state {
             *settle = Some(timer);
         }
     }
 
-    /// Turn a dead or invalidated arm into `Dead`, keeping the path for retry.
+    /// Turn a dead or invalidated arm into `Dead`, keeping the path for retry
+    /// and folding any marks already gathered into the carry.
     fn watch_dead(&mut self, app: &App, path: PathBuf) {
+        self.active_pane_mut().watch.fold_pending_into_carry();
         self.active_pane_mut().watch.disarm(app);
         self.active_pane_mut().watch.state = State::Dead { path, warned: false };
         self.warn_watch_dead(app);
@@ -366,9 +380,8 @@ pub(super) fn poll(runtime: &mut ShellRuntime, app: &App, generation: u64) {
         }
     }
     if let Some(path) = failed_path {
-        // A failed poll disarms the fd, so keep its marks for the next arm
-        // instead of dropping a change that already arrived.
-        runtime.active_pane_mut().watch.fold_pending_into_carry();
+        // A failed poll disarms the fd, so watch_dead folds its marks for the
+        // next arm instead of dropping a change that already arrived.
         runtime.watch_dead(app, path);
     } else {
         runtime.rearm_pending_settle(app);
@@ -576,6 +589,7 @@ mod tests {
         app.proxy()
             .send(RuntimeEvent::FolderPoll {
                 side: crate::panes::layout::PaneSide::First,
+                pane_generation: runtime.borrow().pane(crate::panes::layout::PaneSide::First).pane_generation,
                 generation: arm_generation.saturating_sub(1),
             })
             .expect("the stale poll sends");
@@ -842,13 +856,20 @@ mod tests {
         let tree = TempTree::new();
         let runtime = thumbnail_runtime(&app, &tree);
         runtime.borrow_mut().set_dual_pane(&app, true);
-        let generation = match &runtime.borrow().pane(PaneSide::Second).watch.state {
-            State::Armed { generation, .. } => *generation,
-            _ => panic!("the second watch is armed"),
+        let (generation, pane_generation) = {
+            let runtime = runtime.borrow();
+            let pane_generation = runtime.pane(PaneSide::Second).pane_generation;
+            let generation = match &runtime.pane(PaneSide::Second).watch.state {
+                State::Armed { generation, .. } => *generation,
+                _ => panic!("the second watch is armed"),
+            };
+            (generation, pane_generation)
         };
         std::fs::write(tree.root.join("new.txt"), b"x").expect("the file writes");
 
-        app.proxy().send(RuntimeEvent::FolderPoll { side: PaneSide::Second, generation }).expect("the poll sends");
+        app.proxy()
+            .send(RuntimeEvent::FolderPoll { side: PaneSide::Second, pane_generation, generation })
+            .expect("the poll sends");
         app.advance(Duration::ZERO);
 
         let pending = |side| match &runtime.borrow().pane(side).watch.state {
@@ -920,5 +941,72 @@ mod tests {
         };
         assert_eq!(pending.pending(), Some(crate::fs::watch::RefreshKind::Full), "the carried change survives");
         assert!(settle.is_some(), "the carried change arms its settle");
+    }
+
+    #[test]
+    fn both_pane_watches_report_their_own_side_from_their_timers() {
+        use crate::panes::layout::PaneSide;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().set_dual_pane(&app, true);
+        let sides = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sides);
+        app.on_message(move |_, event: &RuntimeEvent| {
+            if let RuntimeEvent::FolderPoll { side, .. } = event {
+                sink.borrow_mut().push(*side);
+            }
+        });
+        app.advance(Duration::from_millis(300));
+        let seen = sides.borrow();
+        assert!(seen.contains(&PaneSide::First), "the first pane polls: {seen:?}");
+        assert!(seen.contains(&PaneSide::Second), "the second pane polls on its own side: {seen:?}");
+    }
+
+    #[test]
+    fn switching_tabs_rearms_the_watch_for_the_active_tab() {
+        use crate::browser::Event as BrowserEvent;
+        use crate::fs::location::Location;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let sub = tree.root.join("sub");
+        std::fs::create_dir(&sub).expect("sub creates");
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().open_tab_at(&app, Location::Directory(sub.clone()), None);
+        assert_eq!(armed(&runtime).0, sub, "the new tab arms its folder");
+        runtime.borrow_mut().select_tab(&app, 0);
+        assert_eq!(armed(&runtime).0, tree.root, "returning re-arms the active tab's folder");
+        runtime.borrow_mut().apply_browser_event(&app, BrowserEvent::Refresh);
+    }
+
+    #[test]
+    fn a_dead_settle_folds_its_marks_into_the_carry() {
+        use crate::sys::watch::EventKind;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let (path, generation) = armed(&runtime);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let State::Armed { pending, .. } = &mut runtime.active_pane_mut().watch.state else {
+                panic!("the watch is armed");
+            };
+            pending.observe(EventKind::Structural);
+            pending.observe(EventKind::Invalidated);
+        }
+        super::due(&mut runtime.borrow_mut(), &app, generation, crate::fs::watch::RefreshKind::Full);
+        let runtime = runtime.borrow();
+        assert_eq!(
+            runtime.active_pane().watch.carry.pending(),
+            Some(crate::fs::watch::RefreshKind::Full),
+            "the invalidated arm kept its change for the next refresh"
+        );
+        let State::Dead { path: dead, .. } = &runtime.active_pane().watch.state else {
+            panic!("the arm is dead");
+        };
+        assert_eq!(dead, &path);
     }
 }

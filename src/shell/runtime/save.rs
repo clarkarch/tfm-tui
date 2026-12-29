@@ -153,7 +153,7 @@ pub(crate) type SaveProcessor = Arc<dyn Fn(SaveJob) + Send + Sync>;
 fn default_processor(proxy: AppProxy) -> SaveProcessor {
     Arc::new(move |job| {
         let result = job.run();
-        let _ = proxy.send(RuntimeEvent::ConfigSaved { generation: job.generation(), result });
+        super::listing::send_must_deliver(&proxy, RuntimeEvent::ConfigSaved { generation: job.generation(), result });
     })
 }
 
@@ -323,18 +323,7 @@ impl SaveState {
     /// Each job is stamped with its writer's last pending generation, so the
     /// settle can find the covered prefix and a later submission stays newer.
     fn enqueue_pending(&mut self, pool: &Arc<WorkPool<SaveJob>>) {
-        let mut groups: Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> = Vec::new();
-        for entry in &self.pending {
-            match groups.iter().position(|(writer, _, _)| same_writer(writer.as_ref(), entry.writer.as_ref())) {
-                Some(index) => {
-                    if let Some(group) = groups.get_mut(index) {
-                        group.1 = entry.generation;
-                        group.2.push(entry.work.clone());
-                    }
-                }
-                None => groups.push((entry.writer.clone(), entry.generation, vec![entry.work.clone()])),
-            }
-        }
+        let groups = group_pending(self.pending.iter());
         self.phase =
             SavePhase::Saving { newest: groups.iter().map(|(_, generation, _)| *generation).max().unwrap_or(0) };
         for entry in &mut self.pending {
@@ -485,18 +474,7 @@ impl SaveState {
     /// in-flight job. A flush cannot settle the in-flight job, so it must add
     /// one job for the later entries and leave the rest alone.
     fn enqueue_uncovered(&mut self, pool: &Arc<WorkPool<SaveJob>>) {
-        let mut groups: Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> = Vec::new();
-        for entry in self.pending.iter().filter(|entry| entry.needs_job) {
-            match groups.iter().position(|(writer, _, _)| same_writer(writer.as_ref(), entry.writer.as_ref())) {
-                Some(index) => {
-                    if let Some(group) = groups.get_mut(index) {
-                        group.1 = entry.generation;
-                        group.2.push(entry.work.clone());
-                    }
-                }
-                None => groups.push((entry.writer.clone(), entry.generation, vec![entry.work.clone()])),
-            }
-        }
+        let groups = group_pending(self.pending.iter().filter(|entry| entry.needs_job));
         if groups.is_empty() {
             return;
         }
@@ -515,6 +493,25 @@ impl Drop for SaveState {
     fn drop(&mut self) {
         self.flush();
     }
+}
+
+/// Group pending entries by writer, keeping each group's newest generation.
+fn group_pending<'a>(
+    entries: impl Iterator<Item = &'a SaveEntry>,
+) -> Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> {
+    let mut groups: Vec<(Option<Arc<ConfigWriter>>, u64, Vec<SaveWork>)> = Vec::new();
+    for entry in entries {
+        match groups.iter().position(|(writer, _, _)| same_writer(writer.as_ref(), entry.writer.as_ref())) {
+            Some(index) => {
+                if let Some(group) = groups.get_mut(index) {
+                    group.1 = entry.generation;
+                    group.2.push(entry.work.clone());
+                }
+            }
+            None => groups.push((entry.writer.clone(), entry.generation, vec![entry.work.clone()])),
+        }
+    }
+    groups
 }
 
 fn same_writer(left: Option<&Arc<ConfigWriter>>, right: Option<&Arc<ConfigWriter>>) -> bool {

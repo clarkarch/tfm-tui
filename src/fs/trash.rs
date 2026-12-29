@@ -28,6 +28,7 @@ use rustix::fd::OwnedFd;
 use rustix::fs::Mode;
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -284,23 +285,49 @@ pub fn read_info(root: &TrashRoot, files_name: &OsStr) -> Result<TrashInfo, Errn
     let info = sys::dir::open_dir(&root.info)?;
     let info_name = with_extension(files_name, "trashinfo");
     let fd = sys::file::open_at(&info, Path::new(&info_name))?;
-    let text = sys::file::read_to_string_capped(&fd, 64 * 1024).map_err(|error| match error {
-        sys::file::ReadTextError::Syscall(error) => error,
-        sys::file::ReadTextError::Utf8(_) => Errno::ILSEQ,
-    })?;
-    parse_info(&text.text).ok_or(Errno::INVAL)
+    let read = sys::file::read_capped(&fd, 64 * 1024)?;
+    parse_info_bytes(&read.bytes).ok_or(Errno::INVAL)
 }
 
 /// Parses one info body.
+///
+/// The `[Trash Info]` header is required as the first line, and CRLF line
+/// endings keep their carriage return out of the values.
 #[must_use]
 pub fn parse_info(text: &str) -> Option<TrashInfo> {
+    parse_info_bytes(text.as_bytes())
+}
+
+/// Parse raw info bytes so a non-UTF-8 path byte survives intact.
+fn parse_info_bytes(bytes: &[u8]) -> Option<TrashInfo> {
+    let mut lines = bytes.split(|byte| *byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let mut header = lines.next()?;
+    header = header.strip_prefix(b"\xef\xbb\xbf").unwrap_or(header);
+    if header != INFO_HEADER.as_bytes() {
+        return None;
+    }
     let mut encoded_path = None;
     let mut deleted = None;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("Path=") {
-            encoded_path = Some(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("DeletionDate=") {
-            deleted = Some(value.to_owned());
+    for line in lines {
+        if let Some(value) = line.strip_prefix(b"Path=") {
+            let text = if let Ok(text) = std::str::from_utf8(value) {
+                text.to_owned()
+            } else {
+                // Preserve raw bytes by spelling only the non-ASCII ones as
+                // percent escapes, which `original` decodes back exactly.
+                let mut escaped = String::with_capacity(value.len());
+                for byte in value {
+                    if byte.is_ascii() {
+                        escaped.push(char::from(*byte));
+                    } else {
+                        let _ = write!(escaped, "%{byte:02X}");
+                    }
+                }
+                escaped
+            };
+            encoded_path = Some(text);
+        } else if let Some(value) = line.strip_prefix(b"DeletionDate=") {
+            deleted = Some(String::from_utf8_lossy(value).into_owned());
         }
     }
     Some(TrashInfo { encoded_path: encoded_path?, deleted: deleted? })
@@ -440,7 +467,7 @@ mod tests {
     };
     use crate::sys;
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use sys::mounts::MountTable;
@@ -534,6 +561,36 @@ mod tests {
     fn info_parsing_needs_both_fields() {
         assert!(parse_info("[Trash Info]\nPath=/a\nDeletionDate=2026-01-01T00:00:00\n").is_some());
         assert!(parse_info("[Trash Info]\nPath=/a\n").is_none());
+    }
+
+    #[test]
+    fn info_parsing_requires_the_header_and_tolerates_crlf() {
+        let parsed =
+            parse_info("[Trash Info]\r\nPath=/a\r\nDeletionDate=2026-01-01T00:00:00\r\n").expect("a CRLF body parses");
+        assert_eq!(parsed.encoded_path, "/a");
+        assert_eq!(parsed.deleted, "2026-01-01T00:00:00");
+        assert_eq!(parsed.original().expect("the path decodes"), PathBuf::from("/a"));
+        assert!(parse_info("Path=/a\nDeletionDate=2026-01-01T00:00:00\n").is_none());
+        assert!(parse_info("[Other]\nPath=/a\nDeletionDate=2026-01-01T00:00:00\n").is_none());
+        assert!(parse_info("\u{feff}[Trash Info]\r\nPath=/a\r\nDeletionDate=2026-01-01T00:00:00\r\n").is_some());
+    }
+
+    #[test]
+    fn reading_info_tolerates_non_utf8_text_lossily() {
+        let tree = TempTree::new();
+        let root = tree.home();
+        root.ensure().expect("the trash should prepare");
+        let info = b"[Trash Info]\r\nPath=/caf\xe9\r\nDeletionDate=2026-01-01T00:00:00\xff\r\n";
+        std::fs::write(root.info.join("x.trashinfo"), info).expect("the info should write");
+
+        let parsed = read_info(&root, OsStr::new("x")).expect("non-utf8 info still parses");
+
+        assert_eq!(
+            parsed.original().expect("the path decodes"),
+            PathBuf::from(std::ffi::OsString::from_vec(b"/caf\xe9".to_vec())),
+            "a raw non-utf8 path byte survives"
+        );
+        assert!(parsed.deleted.starts_with("2026-01-01T00:00:00"));
     }
 
     #[test]

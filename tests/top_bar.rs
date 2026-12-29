@@ -150,16 +150,17 @@ const fn search_cell() -> (u16, u16) {
     (117, 0)
 }
 
-/// The sort control's cell in the bar row.
+/// The sort control's left cell in the bar row.
 ///
 /// The search control is the rightmost icon-only tool, so the sort control is
 /// the second painted run from the right edge. A one-cell gap always separates
-/// them.
+/// them. The run's left edge is the control's first cell regardless of whether
+/// the icon paints one cell or two.
 fn sort_cell(frame: &Capture) -> io::Result<(u16, u16)> {
     sort_cell_in_row(frame, 0, frame.width)
 }
 
-/// The sort control's cell in the bar row, left of a column.
+/// The sort control's left cell in the bar row, left of a column.
 ///
 /// The preview owns the file region's right edge when it is open, so the
 /// search stops before it.
@@ -167,20 +168,22 @@ fn sort_cell_before(frame: &Capture, limit: u32) -> io::Result<(u16, u16)> {
     sort_cell_in_row(frame, 0, limit)
 }
 
-/// The second painted run's cell from the right, left of a column.
+/// The second painted run's left edge from the right, left of a column.
 fn sort_cell_in_row(frame: &Capture, row: u32, limit: u32) -> io::Result<(u16, u16)> {
     let mut runs: Vec<u32> = Vec::new();
-    let mut in_run = false;
+    let mut run_left: Option<u32> = None;
     for x in (0..limit.min(frame.width)).rev() {
         let cell = frame.cell(x, row).ok_or_else(|| io::Error::other("cell should exist"))?;
         if cell.symbol.trim().is_empty() {
-            in_run = false;
-        } else {
-            if !in_run {
-                runs.push(x);
+            if let Some(left) = run_left.take() {
+                runs.push(left);
             }
-            in_run = true;
+        } else {
+            run_left = Some(x);
         }
+    }
+    if let Some(left) = run_left {
+        runs.push(left);
     }
     let x = runs.get(1).copied().ok_or_else(|| io::Error::other("the bar should paint the sort control"))?;
     Ok((u16::try_from(x).map_err(io::Error::other)?, u16::try_from(row).map_err(io::Error::other)?))
@@ -338,7 +341,7 @@ fn the_path_editor_takes_the_crumb_area_and_keeps_the_tools_at_the_right_edge() 
     // two tools keep the last four cells and nothing follows them.
     let (sort_x, sort_y) = sort_cell(&frame)?;
     assert_eq!(sort_y, 0);
-    assert_eq!(sort_x, 115, "the sort control stays at the edge");
+    assert_eq!(sort_x, 114, "the sort control's two-cell slot starts at the edge");
     let search = frame.cell(u32::from(search_cell().0), 0).ok_or_else(|| io::Error::other("search cell"))?;
     assert!(!search.symbol.trim().is_empty(), "the search control stays at the edge");
     Ok(())
@@ -448,7 +451,7 @@ fn the_search_button_opens_a_trailing_fixed_box_and_crumbs_stay_clickable() -> T
     // Closed, the two tools own the last four cells and no field follows.
     let (sort_x, sort_y) = sort_cell(&before)?;
     assert_eq!(sort_y, 0);
-    assert_eq!(sort_x, 115, "the closed bar keeps the tools at the right edge");
+    assert_eq!(sort_x, 114, "the closed bar keeps the tools at the right edge");
     assert_eq!(search_cell().0, 117, "the search control owns the last two cells");
 
     let (x, y) = search_cell();
@@ -456,7 +459,8 @@ fn the_search_button_opens_a_trailing_fixed_box_and_crumbs_stay_clickable() -> T
     let frame = app.render();
     let (placeholder_x, _) = find(&frame, "Search")?;
     assert_eq!(placeholder_x, 103, "the field follows the control after both tools");
-    let (sort_x, _) = sort_cell(&frame)?;
+    // Stop before the field's own text, which is adjacent to the search tool.
+    let (sort_x, _) = sort_cell_before(&frame, u32::from(placeholder_x))?;
     assert!(sort_x < 101, "both tools shift left by the field width: sort at {sort_x}");
     let control = frame.cell(101, 0).ok_or_else(|| io::Error::other("control cell"))?;
     assert!(!control.symbol.trim().is_empty(), "the control sits just before the field");

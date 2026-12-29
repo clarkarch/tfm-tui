@@ -166,7 +166,7 @@ impl ShellRuntime {
                 if let Some(path) = only
                     && crate::sys::stat::stat(&path).is_ok_and(|metadata| crate::sys::stat::is_dir(&metadata))
                 {
-                    return Some(Target::Tab { index, path });
+                    return Some(Target::Tab { pane: side, index, path });
                 }
             }
             // A directory row is its own target; anything else falls through

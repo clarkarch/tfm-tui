@@ -29,11 +29,10 @@ pub enum DesktopOutcome {
     Cancelled,
 }
 
-/// The desktop policy plus its identical-message cooldown.
+/// The desktop policy plus its per-message cooldown.
 #[derive(Debug, Default)]
 pub struct DesktopPolicyState {
-    last_message: Option<String>,
-    last_ms: u64,
+    last_sent: std::collections::HashMap<String, u64>,
 }
 
 impl DesktopPolicyState {
@@ -49,18 +48,17 @@ impl DesktopPolicyState {
         if !should_send(policy, outcome, focused) {
             return false;
         }
-        if self.last_message.as_deref() == Some(message) && now_ms.saturating_sub(self.last_ms) < DESKTOP_COOLDOWN_MS {
+        self.last_sent.retain(|_, last| now_ms.saturating_sub(*last) < DESKTOP_COOLDOWN_MS);
+        if self.last_sent.get(message).is_some_and(|last| now_ms.saturating_sub(*last) < DESKTOP_COOLDOWN_MS) {
             return false;
         }
-        self.last_message = Some(message.to_owned());
-        self.last_ms = now_ms;
+        self.last_sent.insert(message.to_owned(), now_ms);
         true
     }
 
     /// Forget the cooldown.
     pub fn reset(&mut self) {
-        self.last_message = None;
-        self.last_ms = 0;
+        self.last_sent.clear();
     }
 }
 
@@ -108,6 +106,10 @@ mod tests {
         assert!(state.admit(policy, DesktopOutcome::Failed, true, "Copy failed", 1_000));
         assert!(!state.admit(policy, DesktopOutcome::Failed, true, "Copy failed", 2_000));
         assert!(state.admit(policy, DesktopOutcome::Failed, true, "Move failed", 2_000));
+        assert!(
+            !state.admit(policy, DesktopOutcome::Failed, true, "Copy failed", 3_000),
+            "another message does not reset Copy failed's cooldown"
+        );
         assert!(state.admit(policy, DesktopOutcome::Failed, true, "Copy failed", 1_000 + DESKTOP_COOLDOWN_MS));
         state.reset();
         assert!(state.admit(policy, DesktopOutcome::Failed, true, "Copy failed", 1_010), "reset drops the cooldown");

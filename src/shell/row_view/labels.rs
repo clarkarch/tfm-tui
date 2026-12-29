@@ -107,9 +107,17 @@ impl Rows {
             if muted { crate::shell::theme_adapter::to_open_color(self.resolved.text_muted) } else { text_fg };
         match self.style {
             super::RowStyle::Grid => grid_cells(label, primary, paint.background, signature),
-            super::RowStyle::List => {
-                list_cells(entry, label, primary, paint.meta_fg, paint.background, now, signature, size_units)
-            }
+            super::RowStyle::List => list_cells(
+                &self.app,
+                entry,
+                label,
+                primary,
+                paint.meta_fg,
+                paint.background,
+                now,
+                signature,
+                size_units,
+            ),
         }
     }
 }
@@ -122,6 +130,7 @@ fn grid_cells(label: String, fg: OpenColor, background: OpenColor, match_ranges:
 /// The cells of one list row: name and the modified-and-size metadata.
 #[allow(clippy::too_many_arguments, reason = "one list row plan, and every argument describes the same row")]
 fn list_cells(
+    app: &opentui::prelude::App,
     entry: &Entry,
     label: String,
     name_fg: OpenColor,
@@ -135,9 +144,24 @@ fn list_cells(
     let size = format_size(entry, size_units);
     let meta = match (age.is_empty(), size.is_empty()) {
         (true, true) => String::new(),
-        (true, false) => size,
-        (false, true) => age,
-        (false, false) => format!("{age} · {size}"),
+        (true, false) => crate::shell::label::truncate_right(app, &size, super::META_WIDTH),
+        (false, true) => crate::shell::label::truncate_right(app, &age, super::META_WIDTH),
+        (false, false) => {
+            let full = format!("{age} · {size}");
+            if crate::shell::label::width_of(app, &full) <= u32::from(super::META_WIDTH) {
+                full
+            } else {
+                let size = crate::shell::label::truncate_right(app, &size, super::META_WIDTH);
+                let size_width = u16::try_from(crate::shell::label::width_of(app, &size)).unwrap_or(u16::MAX);
+                let budget = super::META_WIDTH.saturating_sub(size_width).saturating_sub(3);
+                if budget == 0 {
+                    size
+                } else {
+                    let age = crate::shell::label::truncate_right(app, &age, budget);
+                    format!("{age} · {size}")
+                }
+            }
+        }
     };
     CellPlan { cells: vec![label, meta], fgs: vec![name_fg, meta_fg], background, match_ranges }
 }

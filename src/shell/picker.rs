@@ -213,6 +213,12 @@ impl FormatPicker {
         self.list.selected_visible()
     }
 
+    /// Whether a row is selected.
+    #[must_use]
+    pub const fn has_selection(&self) -> bool {
+        self.list.has_selection()
+    }
+
     /// The paths waiting to be compressed.
     #[must_use]
     pub fn sources(&self) -> &[PathBuf] {
@@ -355,5 +361,23 @@ mod tests {
         assert!(!picker.settle(7, PickerOutcome::Apps(Vec::new())), "the old generation is stale");
         assert!(picker.settle(8, PickerOutcome::Apps(Vec::new())), "the retry generation settles");
         assert_eq!(picker.choices().len(), 0);
+    }
+    #[test]
+    fn a_ready_picker_with_a_filter_that_hides_every_row_has_no_selection() {
+        let mut picker = picker();
+        picker.settle(7, PickerOutcome::Apps(vec![choice("a.App.desktop")]));
+        picker.set_filter("zzz".to_owned());
+        assert_eq!(picker.phase(), &PickerPhase::Ready);
+        assert_eq!(picker.choices().len(), 0);
+        assert!(!picker.has_selection());
+        assert_eq!(picker.selected_visible(), None);
+    }
+
+    #[test]
+    fn the_format_picker_reports_whether_a_visible_row_is_selected() {
+        let mut picker = FormatPicker::new(Vec::new(), crate::fs::archive::write::CompressChoice::default_choice());
+        assert!(picker.has_selection());
+        picker.set_filter("no-such-format".to_owned());
+        assert!(!picker.has_selection());
     }
 }

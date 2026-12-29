@@ -346,14 +346,17 @@ pub const ZOOM_MAX: i8 = 4;
 ///
 /// All values scale together, so a zoom step keeps the tile shape coherent.
 /// The icon always fits: at most the tile height minus one label row and one
-/// spacer row. The icon slot keeps a 2:1 cell ratio so its physical pixel box
+/// spacer row, and at most the tile width minus one cell of side padding on
+/// each side. The icon slot keeps a 2:1 cell ratio so its physical pixel box
 /// is square at nominal cell geometry.
 #[must_use]
 pub fn tile_metrics(layout: BrowserLayout, zoom: i8) -> TileMetrics {
     let level = i32::from(zoom.clamp(ZOOM_MIN, ZOOM_MAX));
     let width = bounded(i32::from(layout.tile_width()) + level * 2, 8, 40);
     let height = bounded(i32::from(layout.tile_height()) + level, 3, 20);
-    let fit = i32::from(height).saturating_sub(2).max(1);
+    let fit_height = i32::from(height).saturating_sub(2).max(1);
+    let fit_width = (i32::from(width).saturating_sub(2) / 2).max(1);
+    let fit = fit_height.min(fit_width);
     let icon_height = bounded((i32::from(layout.icon_size()) + level).min(fit), 1, 10);
     TileMetrics { width, height, icon_width: icon_height * 2, icon_height }
 }
@@ -465,6 +468,24 @@ mod tests {
         let layout = BrowserLayout::new(16, 3, 1, 8, 1, WrapMode::None, TruncatePosition::Right);
         let metrics = tile_metrics(layout, 0);
         assert!(metrics.icon_height() + metrics.label_height() <= metrics.height());
+    }
+
+    #[test]
+    fn a_wide_icon_fits_a_narrow_tall_tile_at_max_zoom() {
+        let layout = BrowserLayout::new(8, 20, 0, 8, 1, WrapMode::None, TruncatePosition::Right);
+        for level in -2i8..=4 {
+            let metrics = tile_metrics(layout, level);
+            assert!(
+                metrics.icon_width() + 2 <= metrics.width(),
+                "level {level}: icon {} overflows tile {}",
+                metrics.icon_width(),
+                metrics.width()
+            );
+            assert!(
+                metrics.icon_height() + metrics.label_height() <= metrics.height(),
+                "level {level}: icon leaves no label row"
+            );
+        }
     }
 
     #[test]

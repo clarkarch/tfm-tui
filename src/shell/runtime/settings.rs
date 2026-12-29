@@ -46,7 +46,16 @@ impl ShellRuntime {
         // The browsing preferences (hidden files, sort, zoom, view) are not
         // plain shell state, so reset them through the browser's own path.
         let preset = KeymapPreset::default();
-        self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(preset.default_preferences(), false));
+        let default_preferences = preset.default_preferences();
+        let active = (self.active_side().index(), self.active_pane().tabs.active_index());
+        for (side, pane) in self.panes.iter_mut().enumerate() {
+            for (index, tab) in pane.tabs.iter_mut().enumerate() {
+                if (side, index) != active {
+                    reset_hidden_tab(tab, default_preferences);
+                }
+            }
+        }
+        self.apply_browser_event(cx.app(), BrowserEvent::ResetPreferences(default_preferences, false));
         for change in changes {
             self.apply_setting_change(cx, defaults.clone(), change, false);
         }
@@ -57,10 +66,19 @@ impl ShellRuntime {
         // ordering drift between changes.
         self.sync_file_area(cx.app());
         self.sync_menu();
-        let writer = self.writer.as_ref().map(Arc::clone);
+        self.capture_gate.sync(self.state.capture());
+        self.type_search_gate.sync(self.state.type_to_search());
+        self.search_arrow_gate.sync(self.state.search_arrow_navigation());
+        let Some(writer) = self.writer.as_ref().map(Arc::clone) else {
+            // With no config path selected there is nothing to write, so the
+            // live reset is complete on its own.
+            self.reset_save = None;
+            self.push_success(cx.app(), "Settings reset to their defaults.");
+            return;
+        };
         // The success toast waits for the write: pushing it here would claim a
         // reset that a failed save never made durable.
-        self.reset_save = Some(self.save.submit_reset(writer));
+        self.reset_save = Some(self.save.submit_reset(Some(writer)));
     }
 
     pub(super) fn show_notice(&mut self, app: &App, message: String) {
@@ -211,12 +229,18 @@ impl ShellRuntime {
                 }
                 self.sync_menu();
             }
-            ConfigChange::DoubleClickMs(_)
-            | ConfigChange::DragThresholdCells(_)
-            | ConfigChange::LoadingDelayMs(_)
-            | ConfigChange::TypeToSearch(_)
-            | ConfigChange::RestoreSession(_)
-            | ConfigChange::SearchArrowNavigation(_) => {
+            ConfigChange::TypeToSearch(_) | ConfigChange::SearchArrowNavigation(_) => {
+                self.type_search_gate.sync(self.state.type_to_search());
+                self.search_arrow_gate.sync(self.state.search_arrow_navigation());
+                self.sync_menu();
+            }
+            ConfigChange::DoubleClickMs(_) | ConfigChange::DragThresholdCells(_) | ConfigChange::LoadingDelayMs(_) => {
+                self.sync_menu();
+            }
+            ConfigChange::RestoreSession(enabled) => {
+                if !*enabled {
+                    self.cancel_session_timer(cx.app());
+                }
                 self.sync_menu();
             }
             ConfigChange::PersistUndo(enabled) => {
@@ -258,17 +282,7 @@ impl ShellRuntime {
                 self.set_dual_pane(cx.app(), *enabled);
                 self.sync_menu();
             }
-            ConfigChange::PreviewWrap(_)
-            | ConfigChange::PreviewLineNumbers(_)
-            | ConfigChange::PreviewMarkdownStyle(_)
-            | ConfigChange::PreviewInfo(_)
-            | ConfigChange::PreviewInfoDetails(_)
-            | ConfigChange::PreviewDivider(_)
-            | ConfigChange::PreviewEntryStyle(_)
-            | ConfigChange::PreviewFolderSummary(_)
-            | ConfigChange::PreviewTreeStyle(_)
-            | ConfigChange::PreviewTreeConnectorColor(_)
-            | ConfigChange::PreviewFolderIcons(_) => {
+            change if change.is_preview_rendering() => {
                 self.refresh_preview(cx.app());
                 self.sync_menu();
             }
@@ -314,7 +328,9 @@ impl ShellRuntime {
             }
             ConfigChange::KeymapPreset(preset) => {
                 self.reload_bindings(cx.app());
-                self.apply_preset_behavior(cx.app(), *preset, persist);
+                if persist {
+                    self.apply_preset_behavior(cx.app(), *preset, true);
+                }
                 self.sync_menu();
             }
             ConfigChange::Binding { .. } => {
@@ -407,9 +423,10 @@ impl ShellRuntime {
                 self.sync_menu();
             }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
+            _ => {}
         }
 
-        if persist && !super::effects::settings::is_runtime_only(change) {
+        if persist {
             self.save_config(change);
         }
     }
@@ -514,14 +531,15 @@ impl ShellRuntime {
             return;
         };
         let location = writer.location().clone();
+        let Ok(loaded) = crate::config::loader::load_selected(&location) else {
+            return;
+        };
         if let Ok(stat) = crate::sys::stat::stat(&location.path) {
             self.config_file_signature = Some((stat.st_mtime, stat.st_mtime_nsec, stat.st_size));
         }
-        if let Ok(loaded) = crate::config::loader::load_selected(&location) {
-            self.config_signature = Some(loaded.config);
-            // The saved file is the new baseline; never re-alert on the next poll.
-            self.config_warnings = loaded.warnings;
-        }
+        self.config_signature = Some(loaded.config);
+        // The saved file is the new baseline; never re-alert on the next poll.
+        self.config_warnings = loaded.warnings;
     }
 
     pub(super) fn handle_config_watch(&mut self, cx: &mut Cx<'_>) {
@@ -533,9 +551,7 @@ impl ShellRuntime {
             return;
         };
         let signature = (stat.st_mtime, stat.st_mtime_nsec, stat.st_size);
-        if self.config_file_signature == Some(signature) {
-            return;
-        }
+        let stat_changed = self.config_file_signature != Some(signature);
         match crate::config::loader::load_selected(&location) {
             Ok(loaded) => {
                 self.config_file_signature = Some(signature);
@@ -546,6 +562,11 @@ impl ShellRuntime {
                 self.report_config_warnings(cx.app(), &loaded.warnings);
                 if self.config_signature.as_ref() == Some(&loaded.config) {
                     return;
+                }
+                if !stat_changed {
+                    // A same-length edit can land within one filesystem
+                    // timestamp tick, so the stat signature alone would miss it.
+                    crate::log::debug("config", "reloading after a same-stat content change");
                 }
                 // The reload diffs against the config loaded last, so the new
                 // one becomes the baseline only after it has been applied.
@@ -659,9 +680,13 @@ fn newly_introduced<'a>(
 mod tests {
     use super::newly_introduced;
     use crate::config::ConfigWarning;
+    use crate::config::schema::SettingsCategory;
+    use crate::config::settings::SettingsRowId;
     use crate::config::writer::ConfigWriter;
     use crate::config::{ConfigLocation, ConfigOrigin};
     use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use crate::shell::state::{MenuOpenSource, RootMenuItem, ShellEvent};
+    use crate::theme::ThemeSettings;
     use opentui::testing::TestApp;
     use std::sync::Arc;
     use std::time::Duration;
@@ -686,6 +711,147 @@ mod tests {
     }
 
     #[test]
+    fn turning_restore_session_off_cancels_the_armed_debounce() {
+        use crate::config::writer::ConfigChange;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        runtime.borrow_mut().schedule_session_save(&app);
+        assert!(runtime.borrow().session_timer.is_some(), "the debounce is armed");
+        app.proxy()
+            .send(RuntimeEvent::State(ShellEvent::OpenMenu {
+                source: MenuOpenSource::Escape,
+                settings: ThemeSettings::default(),
+            }))
+            .expect("open menu");
+        app.advance(Duration::ZERO);
+        app.proxy()
+            .send(RuntimeEvent::KeyChange(ConfigChange::RestoreSession(false)))
+            .expect("toggle restore-session off");
+        app.advance(Duration::ZERO);
+        assert!(!runtime.borrow().state.restore_session());
+        assert!(runtime.borrow().session_timer.is_none(), "the armed save debounce is canceled");
+    }
+
+    #[test]
+    fn a_due_session_save_rechecks_restore_session() {
+        use crate::config::writer::ConfigChange;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(true));
+        runtime.borrow_mut().schedule_session_save(&app);
+        let generation = runtime.borrow().session_generation;
+        let _ = runtime.borrow_mut().state.apply_config_change(ConfigChange::RestoreSession(false));
+
+        runtime.borrow_mut().session_save_due(&app, generation);
+
+        assert!(runtime.borrow().session_pool.is_none(), "the due save rechecks the setting before writing");
+    }
+
+    #[test]
+    fn resetting_restores_a_hidden_tab_preferences_too() {
+        use crate::browser::Event as BrowserEvent;
+        use crate::keys::presets::KeymapPreset;
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        runtime.borrow_mut().open_tab(&app);
+        let defaults = KeymapPreset::default().default_preferences();
+        {
+            let mut runtime_ref = runtime.borrow_mut();
+            let active = runtime_ref.active_pane().tabs.active_index();
+            let hidden = usize::from(active == 0);
+            let mut changed = defaults;
+            changed.show_hidden = true;
+            changed.sort = crate::browser::SortMode::Size;
+            let tab = runtime_ref.active_pane_mut().tabs.iter_mut().nth(hidden).expect("two tabs exist");
+            let _ = tab.browser_mut().transition(BrowserEvent::ResetPreferences(changed, false));
+        }
+        let proxy = app.proxy();
+        proxy
+            .send(RuntimeEvent::State(ShellEvent::OpenMenu {
+                source: MenuOpenSource::Escape,
+                settings: ThemeSettings::default(),
+            }))
+            .expect("open menu");
+        proxy.send(RuntimeEvent::State(ShellEvent::ActivateRoot(RootMenuItem::Settings))).expect("settings menu");
+        proxy
+            .send(RuntimeEvent::State(ShellEvent::SelectCategory(SettingsCategory::Advanced)))
+            .expect("advanced category");
+        proxy.send(RuntimeEvent::State(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults))).expect("reset row");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(20));
+                runtime
+                    .borrow()
+                    .notify
+                    .model()
+                    .toasts()
+                    .iter()
+                    .any(|toast| toast.message().contains("Settings reset to their defaults."))
+            }),
+            "the reset finishes"
+        );
+        assert!(
+            runtime.borrow().panes[0].tabs.iter().all(|tab| *tab.browser().preferences() == defaults),
+            "both the active and hidden tabs restore default preferences"
+        );
+    }
+
+    #[test]
+    fn resetting_without_a_config_writer_succeeds_without_a_spurious_error() {
+        use crate::shell::runtime::RuntimeEvent;
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        assert!(runtime.borrow().writer.is_none(), "the fixture has no config writer");
+        let proxy = app.proxy();
+        proxy
+            .send(RuntimeEvent::State(ShellEvent::OpenMenu {
+                source: MenuOpenSource::Escape,
+                settings: ThemeSettings::default(),
+            }))
+            .expect("open menu");
+        proxy.send(RuntimeEvent::State(ShellEvent::ActivateRoot(RootMenuItem::Settings))).expect("settings menu");
+        proxy
+            .send(RuntimeEvent::State(ShellEvent::SelectCategory(SettingsCategory::Advanced)))
+            .expect("advanced category");
+        proxy.send(RuntimeEvent::State(ShellEvent::ActivateRow(SettingsRowId::ResetDefaults))).expect("reset row");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(20));
+                runtime
+                    .borrow()
+                    .notify
+                    .model()
+                    .toasts()
+                    .iter()
+                    .any(|toast| toast.message().contains("Settings reset to their defaults."))
+            }),
+            "the live reset still announces success"
+        );
+        assert_eq!(runtime.borrow().state.save_error(), None, "no write was attempted, so no save error appears");
+        assert!(
+            runtime
+                .borrow()
+                .notify
+                .model()
+                .toasts()
+                .iter()
+                .all(|toast| !toast.message().contains("Settings not saved")),
+            "no spurious save failure toast"
+        );
+    }
+
+    #[test]
     fn an_external_invalid_edit_surfaces_a_warning_toast() {
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
@@ -698,7 +864,7 @@ mod tests {
                 Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
             runtime.start_config_watch(&app);
         }
-        std::fs::write(&path, "[appearance]\nmode = \"blue\"\n").expect("the edit writes");
+        std::fs::write(&path, "[appearance]\nmode = \"blue\"\n# changed\n").expect("the edit writes");
 
         assert!(
             app.wait_until(Duration::from_secs(5), || {

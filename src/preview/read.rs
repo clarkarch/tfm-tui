@@ -21,9 +21,13 @@
 //! - A NUL byte in the probe prefix is binary; an empty head is empty.
 //! - Truncation comes from the read's probe, never from comparing lengths, so
 //!   an exactly-cap file is complete on every path.
+//! - A text-like file is opened nonblocking and keyed from its opened
+//!   descriptor, so a path change between stat and open cannot split the bytes
+//!   from the key. A zero-size special file still reads its bytes instead of
+//!   settling empty from its stat size.
 //! - A privileged read keeps its head whenever bytes were read, even when the
-//!   child then fails: a writer larger than the cap dies of SIGPIPE. A failed
-//!   status only drops an empty read, and only then returns the quiet reason.
+//!   child then fails or times out: a writer larger than the cap dies of
+//!   SIGPIPE, and an expired deadline still carries the partial head.
 //! - Every spawned child is reaped.
 
 use super::{BINARY_PROBE, ContentKey, FOLDER_CAP, PreviewContent, TextHead, folder, is_markdown, media_kind};
@@ -33,7 +37,9 @@ use crate::fs::archive::reader::{ArchiveError, open_archive};
 use crate::fs::archive::{ArchiveIndexCache, index_for, scheme};
 use crate::sys::file::{CappedRead, read_capped};
 use crate::sys::proc;
+use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +78,7 @@ impl PrivilegedRead for SudoRead {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
             .ok()?;
         read_child_head(&mut child, cap)
@@ -93,12 +100,12 @@ pub(super) fn read_child_head(child: &mut Child, cap: usize) -> Option<CappedRea
 /// [`read_child_head`] with an explicit deadline, so a test can wedge a child.
 pub(super) fn read_child_head_deadline(child: &mut Child, cap: usize, deadline: Duration) -> Option<CappedRead> {
     let Some(stdout) = child.stdout.take() else {
-        let _ = proc::kill_and_wait(child);
+        stop_child(child);
         return None;
     };
     if proc::set_nonblock(&stdout).is_err() {
         drop(stdout);
-        let _ = proc::kill_and_wait(child);
+        stop_child(child);
         return None;
     }
     let started = Instant::now();
@@ -107,19 +114,52 @@ pub(super) fn read_child_head_deadline(child: &mut Child, cap: usize, deadline: 
     let mut bytes = Vec::new();
     let outcome = proc::read_until_deadline(&stdout, &mut bytes, cap.saturating_add(1), deadline);
     drop(stdout);
-    match outcome {
-        Ok(proc::LimitedRead::Complete) => {}
+    let complete = match outcome {
+        Ok(proc::LimitedRead::Complete) => true,
         Ok(proc::LimitedRead::Expired) | Err(_) => {
-            let _ = proc::kill_and_wait(child);
+            stop_child(child);
+            false
+        }
+    };
+    let truncated = !complete || bytes.len() > cap;
+    if !complete {
+        bytes.truncate(cap);
+        return (!bytes.is_empty()).then_some(CappedRead { bytes, truncated });
+    }
+    bytes.truncate(cap);
+    let status = wait_child_deadline(child, deadline.saturating_sub(started.elapsed()));
+    match status {
+        Some(status) if status.success() || !bytes.is_empty() => Some(CappedRead { bytes, truncated }),
+        None if !bytes.is_empty() => Some(CappedRead { bytes, truncated }),
+        _ => None,
+    }
+}
+
+/// Kills the child's whole process group (sudo may have spawned the reader)
+/// and reaps the child.
+fn stop_child(child: &mut Child) {
+    let _ = proc::kill_group(child.id());
+    let _ = proc::kill_and_wait(child);
+}
+
+/// Waits for the child until `deadline`, then kills its group and reaps it.
+fn wait_child_deadline(child: &mut Child, deadline: Duration) -> Option<std::process::ExitStatus> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => {
+                stop_child(child);
+                return None;
+            }
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= deadline {
+            stop_child(child);
             return None;
         }
-    }
-    let truncated = bytes.len() > cap;
-    bytes.truncate(cap);
-    let remaining = deadline.saturating_sub(started.elapsed());
-    match proc::wait_deadline(child, remaining) {
-        Ok(Some(status)) if status.success() || !bytes.is_empty() => Some(CappedRead { bytes, truncated }),
-        _ => None,
+        let _ = crate::sys::time::sleep(Duration::from_millis(2).min(deadline.saturating_sub(elapsed)));
     }
 }
 
@@ -152,7 +192,10 @@ pub fn read_file(
     if crate::sys::stat::is_dir(&stat) {
         return (key, PreviewContent::Unreadable { reason: "This is a folder.".to_owned() });
     }
-    if u64::try_from(stat.st_size).unwrap_or(0) == 0 {
+    // Only a known binary category can settle empty from its listed size. A
+    // text-like special file (procfs, a FIFO) reports size zero while still
+    // having bytes to read, so it goes through the open and read.
+    if u64::try_from(stat.st_size).unwrap_or(0) == 0 && !super::is_text_like(path) {
         return (key, PreviewContent::Empty);
     }
     if media_kind(path).is_some() {
@@ -170,12 +213,10 @@ pub fn read_file(
     if !super::is_text_like(path) {
         return (key, PreviewContent::Binary);
     }
-    let bytes = match open_head(path, cap, privileged) {
-        Ok(read) => read,
-        Err(reason) => return (key, PreviewContent::Unreadable { reason }),
-    };
-    let (bytes, truncated) = bytes;
-    settle_text(path, key, &bytes, truncated)
+    match open_head(path, &stat, cap, privileged) {
+        Ok((key, bytes, truncated)) => settle_text(path, key, &bytes, truncated),
+        Err((key, reason)) => (key, PreviewContent::Unreadable { reason }),
+    }
 }
 
 /// Settle one archive address through the member index.
@@ -339,17 +380,39 @@ fn archive_reason(error: &ArchiveError) -> &'static str {
 }
 
 /// Open and read the capped head, trying the privileged read only on denial.
-fn open_head(path: &Path, cap: usize, privileged: &dyn PrivilegedRead) -> Result<(Vec<u8>, bool), String> {
-    match crate::sys::file::open_read(path) {
-        Ok(fd) => {
-            let read = read_capped(&fd, cap).map_err(quiet_reason)?;
-            Ok((read.bytes, read.truncated))
+///
+/// The open is nonblocking so a special file, including a FIFO with no
+/// writer, cannot stall the reader. The content key comes from the opened
+/// descriptor, so the bytes and the key name the same inode even when the
+/// path changed between the first stat and the open.
+fn open_head(
+    path: &Path,
+    stat: &rustix::fs::Stat,
+    cap: usize,
+    privileged: &dyn PrivilegedRead,
+) -> Result<(ContentKey, Vec<u8>, bool), (ContentKey, String)> {
+    let initial = ContentKey::from_stat(path, stat, cap);
+    let fd = match rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::ACCESS | Errno::PERM) => {
+            return match privileged.read(path, cap) {
+                Some(read) => Ok((initial, read.bytes, read.truncated)),
+                None => Err((initial, "Permission denied.".to_owned())),
+            };
         }
-        Err(Errno::ACCESS | Errno::PERM) => match privileged.read(path, cap) {
-            Some(read) => Ok((read.bytes, read.truncated)),
-            None => Err("Permission denied.".to_owned()),
-        },
-        Err(error) => Err(quiet_reason(error)),
+        Err(error) => return Err((initial, quiet_reason(error))),
+    };
+    let opened = rustix::fs::fstat(&fd).map_err(|error| (initial.clone(), quiet_reason(error)))?;
+    let key = ContentKey::from_stat(path, &opened, cap);
+    if crate::sys::stat::is_dir(&opened) {
+        return Err((key, "This is a folder.".to_owned()));
+    }
+    match read_capped(&fd, cap) {
+        Ok(read) => Ok((key, read.bytes, read.truncated)),
+        // A nonblocking special file with no data ready settles empty rather
+        // than reporting a read failure.
+        Err(Errno::WOULDBLOCK) => Ok((key, Vec::new(), false)),
+        Err(error) => Err((key, quiet_reason(error))),
     }
 }
 

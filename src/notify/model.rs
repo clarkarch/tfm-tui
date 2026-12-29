@@ -24,12 +24,15 @@
 //!   count instead of a duplicate.
 //! - A toast exists in exactly one phase. A fading toast keeps no timer, no
 //!   holds, and no progress controls.
+//! - Holds apply to sticky toasts too, so a pointer resting on a progress card
+//!   survives its transition to a timed settled card.
 //! - Every expiry and collapse timer carries the generation that armed it.
 //! - A held toast keeps its remaining time frozen and resumes with that value.
 //! - A sticky toast never auto-dismisses. The cap only evicts a sticky toast
 //!   when every visible toast is sticky.
 //! - The cap counts visible toasts, never a fading one, and evicts the oldest
-//!   non-sticky toast as overflow.
+//!   non-sticky toast as overflow. Re-wrapping happens before the cap is
+//!   recomputed, so taller bodies evict to their new geometry.
 //! - Overflow resets when the stack becomes empty.
 //! - An expanded body is capped at the smaller of 12 rows and half the
 //!   viewport minus the card chrome.
@@ -283,6 +286,7 @@ pub struct ToastModel {
     position: ToastPosition,
     show_icons: bool,
     bar_style: BarStyle,
+    rewrap_needed: bool,
 }
 
 impl Default for ToastModel {
@@ -302,6 +306,7 @@ impl Default for ToastModel {
             position: ToastPosition::TopRight,
             show_icons: false,
             bar_style: BarStyle::Blocks,
+            rewrap_needed: false,
         }
     }
 }
@@ -351,11 +356,12 @@ impl ToastModel {
 
     /// Replace the icon column flag.
     ///
-    /// The flag changes the text budget, so the existing bodies keep their old
-    /// wrap until the next push, relayout, or border change re-wraps them.
+    /// The flag changes the text budget, so the next [`Self::relayout`] must
+    /// re-wrap the visible bodies even when the viewport itself did not move.
     pub fn set_show_icons(&mut self, show_icons: bool) {
         if self.show_icons != show_icons {
             self.show_icons = show_icons;
+            self.rewrap_needed = true;
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -425,6 +431,7 @@ impl ToastModel {
             return Vec::new();
         }
         self.border = border;
+        self.rewrap_needed = false;
         self.rewrap(measure)
     }
 
@@ -435,42 +442,6 @@ impl ToastModel {
 
     fn find(&self, id: ToastId) -> Option<usize> {
         self.toasts.iter().position(|toast| toast.id == id)
-    }
-
-    /// Make room for one new toast.
-    ///
-    /// Only visible toasts count against the cap, so a fading one never costs
-    /// another its slot. The oldest non-sticky, non-error toast leaves first,
-    /// then the oldest non-sticky error, and only then a sticky toast. If every
-    /// entry is sticky the oldest one still leaves so a new toast always fits.
-    fn evict_for_capacity(&mut self, incoming_rows: u16) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        while self.toasts.iter().filter(|toast| toast.visible()).count() >= self.cap_with(incoming_rows) {
-            let evicted = self
-                .toasts
-                .iter()
-                .position(|toast| {
-                    toast.visible()
-                        && toast.level != Level::Error
-                        && !matches!(toast.phase, Phase::Visible { lifetime: Lifetime::Sticky, .. })
-                })
-                .or_else(|| {
-                    self.toasts.iter().position(|toast| {
-                        toast.visible() && !matches!(toast.phase, Phase::Visible { lifetime: Lifetime::Sticky, .. })
-                    })
-                })
-                .or_else(|| self.toasts.iter().position(Toast::visible));
-            let Some(index) = evicted else {
-                break;
-            };
-            let toast = self.toasts.remove(index);
-            self.overflow = self.overflow.saturating_add(1);
-            effects.push(Effect::CancelExpiry(toast.id));
-            effects.push(Effect::CancelCollapse(toast.id));
-            effects.push(Effect::Removed(toast.id));
-            effects.push(Effect::OverflowChanged);
-        }
-        effects
     }
 
     /// Push one draft: coalesce, enforce the cap, wrap, and arm.
@@ -497,14 +468,29 @@ impl ToastModel {
                 return effects;
             };
             toast.body = body;
-            if let Phase::Visible { lifetime: Lifetime::Timed { remaining_ms, generation }, holds } = &mut toast.phase {
-                *remaining_ms = self.duration_ms;
-                *generation = generation.wrapping_add(1);
-                let generation = *generation;
-                if holds.is_empty() {
-                    effects.push(Effect::ArmExpiry { id: toast.id, generation, after_ms: self.duration_ms });
-                } else {
-                    effects.push(Effect::CancelExpiry(toast.id));
+            if let Phase::Visible { lifetime, holds } = &mut toast.phase {
+                match lifetime {
+                    Lifetime::Timed { remaining_ms, generation } => {
+                        if draft.sticky {
+                            *generation = generation.wrapping_add(1);
+                            *lifetime = Lifetime::Sticky;
+                            effects.push(Effect::CancelExpiry(toast.id));
+                        } else {
+                            *remaining_ms = self.duration_ms;
+                            *generation = generation.wrapping_add(1);
+                            let generation = *generation;
+                            if holds.is_empty() {
+                                effects.push(Effect::ArmExpiry {
+                                    id: toast.id,
+                                    generation,
+                                    after_ms: self.duration_ms,
+                                });
+                            } else {
+                                effects.push(Effect::CancelExpiry(toast.id));
+                            }
+                        }
+                    }
+                    Lifetime::Sticky => {}
                 }
             }
             if toast.expanded() {
@@ -515,6 +501,7 @@ impl ToastModel {
                     after_ms: Self::COLLAPSE_MS,
                 });
             }
+            effects.extend(self.evict_over_capacity());
             effects.push(self.bump());
             return effects;
         }
@@ -556,6 +543,9 @@ impl ToastModel {
     }
 
     /// Add one hold reason. The first reason cancels the expiry clock.
+    ///
+    /// A sticky toast records the hold too, so a pointer resting on a running
+    /// progress card survives the card becoming timed when it settles.
     pub fn hold(&mut self, id: ToastId, reason: HoldReason, remaining_ms: u64) -> Vec<Effect> {
         let Some(index) = self.find(id) else {
             return Vec::new();
@@ -566,15 +556,19 @@ impl ToastModel {
         let Some(toast) = self.toasts.get_mut(index) else {
             return Vec::new();
         };
-        let Phase::Visible { lifetime: Lifetime::Timed { remaining_ms: remaining, .. }, holds } = &mut toast.phase
-        else {
+        let Phase::Visible { lifetime, holds } = &mut toast.phase else {
             return Vec::new();
         };
         if !holds.insert(reason) {
             return Vec::new();
         }
-        *remaining = (*remaining).min(remaining_ms);
-        vec![Effect::CancelExpiry(id), self.bump()]
+        let mut effects = Vec::new();
+        if let Lifetime::Timed { remaining_ms: remaining, .. } = lifetime {
+            *remaining = (*remaining).min(remaining_ms);
+            effects.push(Effect::CancelExpiry(id));
+        }
+        effects.push(self.bump());
+        effects
     }
 
     /// Remove one hold reason. Emptying the set resumes the frozen remainder.
@@ -585,20 +579,30 @@ impl ToastModel {
         let Some(toast) = self.toasts.get_mut(index) else {
             return Vec::new();
         };
-        let Phase::Visible { lifetime: Lifetime::Timed { remaining_ms, generation }, holds } = &mut toast.phase else {
+        let Phase::Visible { lifetime, holds } = &mut toast.phase else {
             return Vec::new();
         };
         if !holds.remove(&reason) || !holds.is_empty() {
             return Vec::new();
         }
-        *generation = generation.wrapping_add(1);
-        let generation = *generation;
-        let after_ms = *remaining_ms;
-        vec![Effect::ArmExpiry { id, generation, after_ms }, self.bump()]
+        let mut effects = Vec::new();
+        if let Lifetime::Timed { remaining_ms, generation } = lifetime {
+            *generation = generation.wrapping_add(1);
+            let generation = *generation;
+            effects.push(Effect::ArmExpiry { id, generation, after_ms: *remaining_ms });
+        }
+        effects.push(self.bump());
+        effects
     }
 
-    /// Expand or collapse a cut toast.
+    /// Expand or collapse a cut toast, freezing its current remainder.
     pub fn toggle_expand(&mut self, id: ToastId) -> Vec<Effect> {
+        let remaining = self.remaining_ms(id).unwrap_or(0);
+        self.toggle_expand_at(id, remaining)
+    }
+
+    /// Expand or collapse a cut toast with the live remainder from its timer.
+    pub fn toggle_expand_at(&mut self, id: ToastId, remaining_ms: u64) -> Vec<Effect> {
         let Some(index) = self.find(id) else {
             return Vec::new();
         };
@@ -613,16 +617,20 @@ impl ToastModel {
         }
         toast.collapse_generation = toast.collapse_generation.wrapping_add(1);
         let generation = toast.collapse_generation;
-        let Phase::Visible { holds, .. } = &mut toast.phase else {
+        let Phase::Visible { lifetime, holds } = &mut toast.phase else {
             return Vec::new();
         };
         holds.insert(HoldReason::Expanded);
-        vec![
+        if let Lifetime::Timed { remaining_ms: remaining, .. } = lifetime {
+            *remaining = (*remaining).min(remaining_ms);
+        }
+        let mut effects = vec![
             Effect::CancelExpiry(id),
             Effect::CancelCollapse(id),
             Effect::ArmCollapse { id, generation, after_ms: Self::COLLAPSE_MS },
-            self.bump(),
-        ]
+        ];
+        effects.push(self.bump());
+        effects
     }
 
     /// Fold an expanded toast after the hold timeout, or on request.
@@ -723,13 +731,14 @@ impl ToastModel {
         effects
     }
 
-    /// Re-wrap every body for a new viewport.
+    /// Re-wrap every body for a new viewport or a changed text budget.
     pub fn relayout(&mut self, width: u16, height: u16, measure: &dyn Fn(&str) -> u32) -> Vec<Effect> {
-        if self.width == width && self.height == height {
+        if self.width == width && self.height == height && !self.rewrap_needed {
             return Vec::new();
         }
         self.width = width;
         self.height = height;
+        self.rewrap_needed = false;
         self.rewrap(measure)
     }
 
@@ -1398,5 +1407,102 @@ mod tests {
         let _ = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
         assert!(model.cap() < before, "the progress card is taller than a plain one");
         assert!(model.toasts().len() <= model.cap(), "the stack never exceeds the new cap");
+    }
+
+    #[test]
+    fn expanding_with_a_live_remainder_freezes_it_across_collapse() {
+        let mut model = ToastModel::default();
+        let _ = model.push(ToastDraft::new(Level::Info, "long", "word ".repeat(80)), 80, 24, &width);
+        let id = model.toasts()[0].id();
+        let expand = model.toggle_expand_at(id, 1234);
+        assert!(expand.iter().any(|effect| matches!(effect, Effect::ArmCollapse { .. })));
+        let collapse = model.toggle_expand(id);
+        assert!(collapse.iter().any(|effect| matches!(effect, Effect::ArmExpiry { after_ms: 1234, .. })));
+    }
+
+    #[test]
+    fn showing_icons_and_relayouting_at_the_same_size_rewraps() {
+        let mut model = ToastModel::default();
+        let message = "a".repeat(50);
+        let _ = model.push(ToastDraft::new(Level::Info, "a", &message), 24, 24, &width);
+        assert!(!model.toasts()[0].body().can_expand(), "the sentence fits the wider budget");
+        model.set_show_icons(true);
+        assert!(!model.relayout(24, 24, &width).is_empty(), "the budget change is applied");
+        assert!(model.toasts()[0].body().can_expand(), "the narrower budget rewrapped the body");
+        assert_eq!(model.text_budget(), 15, "the icon column takes three cells");
+    }
+
+    #[test]
+    fn rewrapping_evicts_to_the_new_cap_without_dropping_at_the_exact_cap() {
+        let mut model = ToastModel::default();
+        for index in 0..5 {
+            model.push(
+                ToastDraft::new(Level::Info, format!("a{index}"), "abcdefghijklmnopqrstuvwxyz1234"),
+                80,
+                30,
+                &width,
+            );
+        }
+        assert_eq!(model.toasts().len(), 5);
+        let unchanged = model.relayout(80, 30, &width);
+        assert_eq!(unchanged, Vec::new(), "a same-size relayout is a no-op");
+        let narrow = model.relayout(14, 30, &width);
+        assert!(narrow.iter().any(|effect| matches!(effect, Effect::OverflowChanged)));
+        assert!(model.toasts().len() <= model.cap());
+        assert_eq!(model.toasts().last().map(Toast::title), Some("a4"), "the oldest leave first");
+        assert!(model.overflow() > 0);
+    }
+
+    #[test]
+    fn a_sticky_progress_pointer_hold_survives_settlement() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        let held = model.hold(id, HoldReason::Pointer, 0);
+        assert!(!held.is_empty(), "a sticky toast records the pointer hold");
+        let settle = model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width);
+        assert!(
+            !settle.iter().any(|effect| matches!(effect, Effect::ArmExpiry { .. })),
+            "the pointer hold blocks the timer"
+        );
+        let release = model.release(id, HoldReason::Pointer);
+        assert!(release.iter().any(|effect| matches!(effect, Effect::ArmExpiry { after_ms: 1000, .. })));
+    }
+
+    #[test]
+    fn coalescing_a_sticky_draft_into_a_timed_toast_makes_it_sticky() {
+        let mut model = ToastModel::default();
+        let _ = model.push(ToastDraft::new(Level::Info, "same", "body"), 80, 24, &width);
+        let id = model.toasts()[0].id();
+        let effects = model.push(ToastDraft::new(Level::Info, "same", "body").sticky(), 80, 24, &width);
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::CancelExpiry(other) if *other == id)));
+        assert!(matches!(model.toasts()[0].phase(), Phase::Visible { lifetime: Lifetime::Sticky, .. }));
+        assert_eq!(model.toasts()[0].count(), 2);
+    }
+
+    #[test]
+    fn a_late_failed_settle_returns_a_timed_progress_card_to_sticky() {
+        let mut model = ToastModel::default();
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        let done = model.progress(id, ProgressEvent::Settled(ProgressOutcome::Done), &width);
+        let generation = expiry_generation(&done).expect("the done settle arms a timer");
+        let failed = model.progress(id, ProgressEvent::Settled(ProgressOutcome::Failed), &width);
+        assert!(failed.iter().any(|effect| matches!(effect, Effect::CancelExpiry(_))));
+        assert!(matches!(model.toasts()[0].phase(), Phase::Visible { lifetime: Lifetime::Sticky, .. }));
+        assert!(model.expire(id, generation).is_empty(), "the old timer cannot expire a failed card");
+    }
+
+    #[test]
+    fn a_growing_progress_sentence_recaps_the_stack() {
+        let mut model = ToastModel::default();
+        for index in 0..4 {
+            model.push(ToastDraft::new(Level::Info, format!("a{index}"), "a"), 80, 24, &width);
+        }
+        let control: Arc<dyn ProgressControl> = FakeControl::new();
+        let (id, _) = start_progress(&mut model, ProgressUnit::Members, Some(5), control);
+        let narrow = model.progress(id, ProgressEvent::Counted { done: 1, total: Some(5) }, &width);
+        assert_ne!(narrow, Vec::new());
+        assert!(model.toasts().len() <= model.cap(), "progress updates re-cap the stack");
     }
 }

@@ -489,13 +489,21 @@ impl TopBarView {
                 .collect();
         }
 
-        let (_, _, bar_width) = layout::file_bar_geometry(
+        let (_, _, fallback_width) = layout::file_bar_geometry(
             model.viewport,
             model.layout,
             model.ui_style,
             model.notice_visible,
             model.above_bar_rows,
         );
+        // A split pane mounts its own bar inside half the file region, so the
+        // mounted width wins over the whole-region fallback once laid out.
+        let mounted_width = self.root.rect().width;
+        let bar_width = if mounted_width > 0.0 {
+            layout::screen_cell(f64::from(mounted_width)).min(fallback_width)
+        } else {
+            fallback_width
+        };
         let editing = matches!(model.toolbar, Some(ToolbarMode::PathEditor { .. }));
         let searching = matches!(model.toolbar, Some(ToolbarMode::Search));
         // The box owns the right edge, after both tools, so only its real
@@ -519,11 +527,11 @@ impl TopBarView {
         self.sync_nav_buttons(model.history, paint);
         self.sync_search_control(paint);
         self.sync_sort_control(sort_open, paint);
-        self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
+        let crumbs_layout_changed = self.sync_crumbs(&crumbs, &bar_layout, bar_width, editing, paint);
         // A rebuild detached the old crumb roots; keep them mounted while the
-        // running exit still paints them. `sync_crumbs` repopulated the
-        // container above, so this runs after it.
-        if rebuilt {
+        // running exit still paints them. A later layout change clears the
+        // container too, so re-add the leaving roots after either.
+        if rebuilt || crumbs_layout_changed {
             let leaving = self.animation.borrow().leaving_roots();
             for root in leaving {
                 self.crumb_container.add(&root);
@@ -637,6 +645,12 @@ impl TopBarView {
     #[cfg(test)]
     pub(crate) fn popup_visible(&self) -> bool {
         self.popup.is_visible()
+    }
+
+    /// Whether one sort-popup row holds pointer hover.
+    #[cfg(test)]
+    pub(crate) fn sort_row_hovered(&self, mode: SortMode) -> bool {
+        self.popup_rows.iter().any(|row| row.mode == mode && row.hovered)
     }
 
     /// The mounted icon of one sort-popup row: its tint, the surface it
@@ -782,6 +796,17 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_sort_popup_clears_row_hover() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        bar.set_row_hover(SortMode::Size, true);
+        assert!(bar.sort_row_hovered(SortMode::Size));
+        sync(&mut bar, &app, "/a", 120);
+        assert!(!bar.sort_row_hovered(SortMode::Size), "a hidden popup drops its row hover");
+    }
+
+    #[test]
     fn a_crumb_rebuild_enters_and_exits() {
         let app = TestApp::new(120, 24);
         let mut bar = bar(&app);
@@ -815,6 +840,114 @@ mod tests {
         assert!(
             bar.crumb_container.children().iter().any(|child| child.is(&old)),
             "the leaving crumb root stays a child of the container while it exits"
+        );
+    }
+
+    #[test]
+    fn a_layout_change_keeps_exiting_crumbs_mounted() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        sync(&mut bar, &app, "/a", 120);
+        settle(&bar);
+        sync(&mut bar, &app, "/a/b", 120);
+        let leaving = bar.animation.borrow().leaving_roots();
+        assert!(!leaving.is_empty(), "the old crumbs are leaving");
+
+        sync(&mut bar, &app, "/a/b", 80);
+        let children = bar.crumb_container.children();
+        for root in &leaving {
+            assert!(children.iter().any(|child| child.is(root)), "the exit stays painted across a layout change");
+        }
+    }
+
+    #[test]
+    fn an_open_sort_popup_owns_native_focus() {
+        let app = TestApp::new(120, 24);
+        let mut bar = bar(&app);
+        let location = Location::Directory(PathBuf::from("/a"));
+        let history = crate::browser::history::History::new();
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, false, 0, false, 0, 0);
+        let toolbar = ToolbarMode::SortMenu { selected: SortMode::Name };
+        let model = TopBarModel {
+            location: &location,
+            home: None,
+            root_label: Some("/"),
+            history: &history,
+            sort: SortMode::Name,
+            direction: SortDirection::Ascending,
+            toolbar: Some(&toolbar),
+            search: None,
+            ui_style: UiStyle::Solid,
+            transparent_bg: TransparentBg::Off,
+            viewport,
+            layout,
+            notice_visible: false,
+            above_bar_rows: 0,
+        };
+        let resolved = resolved();
+        let mut runtime = settled_runtime();
+        let mut paint = TopBarPaint {
+            app: &app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            resting_base: resolved.surface_base.bumped(),
+        };
+        bar.sync(&model, &mut paint);
+        let _ = app.render();
+        assert!(bar.popup_visible());
+        assert!(bar.popup.is_focused(), "the sort popup takes native focus when it opens");
+    }
+
+    #[test]
+    fn a_popup_wider_than_its_pane_stays_inside_the_viewport() {
+        let app = TestApp::new(120, 24);
+        let resolved = resolved();
+        let theme = crate::shell::theme_adapter::to_opentui(&resolved, TransparentBg::Off);
+        let mut bar = TopBarView::new(&app, &app.proxy(), &theme, PaneSide::First);
+        let pane =
+            View::new(&app).absolute().position(Edge::Left, 110u32).position(Edge::Top, 0u32).width(10).height(24);
+        pane.add(bar.widget());
+        app.root().add(&pane);
+        let _ = app.render();
+
+        let location = Location::Directory(PathBuf::from("/a"));
+        let history = crate::browser::history::History::new();
+        let viewport = ShellViewport { width: 120, height: 24 };
+        let layout = ShellLayout::calculate(viewport, false, 0, false, 0, 0);
+        let toolbar = ToolbarMode::SortMenu { selected: SortMode::Name };
+        let model = TopBarModel {
+            location: &location,
+            home: None,
+            root_label: Some("/"),
+            history: &history,
+            sort: SortMode::Name,
+            direction: SortDirection::Ascending,
+            toolbar: Some(&toolbar),
+            search: None,
+            ui_style: UiStyle::Solid,
+            transparent_bg: TransparentBg::Off,
+            viewport,
+            layout,
+            notice_visible: false,
+            above_bar_rows: 0,
+        };
+        let mut runtime = settled_runtime();
+        let mut paint = TopBarPaint {
+            app: &app,
+            icon_runtime: &mut runtime,
+            icons: IconSettings::default(),
+            resolved: &resolved,
+            resting_base: resolved.surface_base.bumped(),
+        };
+        bar.sync(&model, &mut paint);
+        let _ = app.render();
+
+        let popup = bar.popup.rect();
+        assert!(
+            popup.screen_x >= 0.0 && popup.screen_x + f64::from(popup.width) <= 120.0,
+            "the popup clamps to the viewport: {popup:?}"
         );
     }
 
@@ -911,6 +1044,7 @@ mod tests {
 
         let popup = bar.popup.rect();
         assert!(popup.width > 0.0 && popup.height > 0.0, "the popup is shown");
+        assert_eq!(bar.last_bar_width, 60, "the bar lays out against its mounted pane width");
         assert!(
             popup.screen_x >= 0.0 && popup.screen_x + f64::from(popup.width) <= 60.0,
             "the popup stays inside the first pane: {popup:?}"

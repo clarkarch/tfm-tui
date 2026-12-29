@@ -119,9 +119,9 @@ fn open_with_opens_the_picker_on_a_focused_file() -> TestResult {
 #[test]
 fn open_with_without_a_target_toasts() -> TestResult {
     let tree = Tree::new("none")?;
+    fs::remove_file(tree.root.join("alpha.txt"))?;
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
-    assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("ctrl+shift+o");
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));

@@ -65,6 +65,18 @@ where
         }
     }
 
+    /// Evict the least recently used entry, returning whether one was removed.
+    pub fn evict_oldest(&mut self) -> bool {
+        while let Some(key) = self.order.pop_front() {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub((self.weight)(&removed));
+                self.evictions = self.evictions.saturating_add(1);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Look one entry up and mark it most recently used.
     pub fn get(&mut self, key: &K) -> Option<&V> {
         if !self.entries.contains_key(key) {

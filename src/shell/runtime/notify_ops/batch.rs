@@ -3,6 +3,8 @@
 use crate::desktop::clipboard::ClipboardMode;
 use crate::notify::{ProgressControl, ProgressUnit, ToastId};
 use crate::ops::{Job, OpControls, OpHandle, OpId, UndoStep};
+use crate::panes::tabs::TabId;
+use crate::shell::inline_edit::CreateKind;
 use opentui::app::TimerId;
 use opentui::prelude::App;
 use std::collections::{HashMap, HashSet};
@@ -232,8 +234,23 @@ pub(in crate::shell::runtime) enum ConflictPolicy {
     SkipAll,
 }
 
+/// One batch submission waiting for the open conflict to finish.
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "moving and rename are independent submission facts")]
+pub(in crate::shell::runtime) struct QueuedBatch {
+    pub(in crate::shell::runtime) verb: String,
+    pub(in crate::shell::runtime) label: String,
+    pub(in crate::shell::runtime) unit: ProgressUnit,
+    pub(in crate::shell::runtime) moving: bool,
+    pub(in crate::shell::runtime) destination: PathBuf,
+    pub(in crate::shell::runtime) entries: Vec<(PathBuf, PathBuf)>,
+    pub(in crate::shell::runtime) tag: BatchTag,
+    pub(in crate::shell::runtime) undo_rename: bool,
+}
+
 /// A transfer waiting on collision answers.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "moving and rename are independent submission facts")]
 pub(in crate::shell::runtime) struct TransferPrep {
     pub(in crate::shell::runtime) verb: String,
     pub(in crate::shell::runtime) label: String,
@@ -245,6 +262,8 @@ pub(in crate::shell::runtime) struct TransferPrep {
     pub(in crate::shell::runtime) policy: Option<ConflictPolicy>,
     pub(in crate::shell::runtime) claimed: HashSet<PathBuf>,
     pub(in crate::shell::runtime) tag: BatchTag,
+    pub(in crate::shell::runtime) queued: Vec<QueuedBatch>,
+    pub(in crate::shell::runtime) undo_rename: bool,
 }
 
 /// A rename waiting on one collision answer.
@@ -253,6 +272,7 @@ pub(in crate::shell::runtime) struct RenamePrep {
     pub(in crate::shell::runtime) from: PathBuf,
     pub(in crate::shell::runtime) to: PathBuf,
     pub(in crate::shell::runtime) destination: PathBuf,
+    pub(in crate::shell::runtime) queued: Vec<QueuedBatch>,
 }
 
 /// One pending collision interaction.
@@ -262,6 +282,27 @@ pub(in crate::shell::runtime) enum PendingConflict {
     Transfer(TransferPrep),
     /// A rename.
     Rename(RenamePrep),
+}
+
+impl PendingConflict {
+    /// The queue of batches waiting behind this conflict.
+    pub(in crate::shell::runtime) fn queued_mut(&mut self) -> &mut Vec<QueuedBatch> {
+        match self {
+            Self::Transfer(prep) => &mut prep.queued,
+            Self::Rename(prep) => &mut prep.queued,
+        }
+    }
+}
+
+/// One pending inline create, tied to the pane, tab, and folder that started it.
+#[derive(Debug, Clone)]
+pub(in crate::shell::runtime) struct PendingCreate {
+    pub(in crate::shell::runtime) id: OpId,
+    pub(in crate::shell::runtime) pane_generation: u64,
+    pub(in crate::shell::runtime) tab_id: TabId,
+    pub(in crate::shell::runtime) location: PathBuf,
+    pub(in crate::shell::runtime) placeholder: PathBuf,
+    pub(in crate::shell::runtime) kind: CreateKind,
 }
 /// The explicit privilege-retry state of one batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +385,7 @@ pub(in crate::shell::runtime) struct Batch {
     /// Each job's planned inverse, paired by job index.
     pub(in crate::shell::runtime) replay: Vec<(OpId, UndoStep)>,
     pub(in crate::shell::runtime) warnings: Vec<String>,
+    pub(in crate::shell::runtime) skipped: HashSet<OpId>,
     pub(in crate::shell::runtime) stashes: Vec<(PathBuf, PathBuf)>,
     pub(in crate::shell::runtime) clipboard_generation: Option<u64>,
     /// The drop staging directory this batch removes when it finishes.

@@ -70,6 +70,7 @@
 use super::incoming::{self, Incoming};
 use super::remote;
 use crate::notify::Level;
+use crate::panes::layout::PaneSide;
 use crate::places::model::PlaceKey;
 use std::path::{Path, PathBuf};
 
@@ -153,6 +154,21 @@ impl Payload {
         self.0.iter().any(|item| item.path == path)
     }
 
+    /// The real items in payload order, the same order an external URI list
+    /// carries. Archive members are skipped, so serve requests index the same
+    /// entries the terminal saw.
+    pub fn served_items(&self) -> impl Iterator<Item = &PendingItem> {
+        self.0.iter().filter(|item| !item.is_member())
+    }
+
+    /// The payload entry an external serve index names, skipping archive
+    /// members exactly as the URI list does. An all-member payload still names
+    /// its member so the serve refusal can answer it.
+    #[must_use]
+    pub fn served_item(&self, index: usize) -> Option<&PendingItem> {
+        if self.0.iter().any(|item| !item.is_member()) { self.served_items().nth(index) } else { self.0.get(index) }
+    }
+
     /// The armed paths, in payload order.
     #[must_use]
     pub fn paths(&self) -> Vec<PathBuf> {
@@ -221,7 +237,9 @@ pub enum Target {
     Terminal,
     /// One tab chip: dropping a folder there navigates that tab to it.
     Tab {
-        /// The flat tab index in the active pane.
+        /// The pane that owns the chip.
+        pane: PaneSide,
+        /// The flat tab index in that pane.
         index: usize,
         /// The folder to open in that tab.
         path: PathBuf,
@@ -1125,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_op_never_regresses_an_announced_move() {
+    fn a_later_operation_change_replaces_the_announced_op() {
         let mut machine = Dnd::new();
         let _ = press_plain(&mut machine, &["a"], None);
         let _ = machine.transition(DndEvent::Offer, 1);
@@ -1133,9 +1151,9 @@ mod tests {
         let _ = machine.transition(DndEvent::Op(Op::Unannounced), 1);
         assert_eq!(machine.op(), Op::Move, "an op-less frame keeps the announced move");
         let _ = machine.transition(DndEvent::Op(Op::Copy), 1);
-        assert_eq!(machine.op(), Op::Move, "the first announced op wins");
+        assert_eq!(machine.op(), Op::Copy, "a later announced operation replaces the move");
         let _ = machine.transition(DndEvent::End { canceled: false }, 1);
-        assert!(machine.transition(DndEvent::TimerFired(1), 1).contains(&DndEffect::Trash(vec!["/t/a".into()])));
+        assert!(!machine.transition(DndEvent::TimerFired(1), 1).contains(&DndEffect::Trash(vec!["/t/a".into()])));
     }
 
     #[test]
@@ -1335,5 +1353,19 @@ mod tests {
             "an idle machine ignores a self hover"
         );
         assert!(machine.origin().is_none());
+    }
+    #[test]
+    fn a_mixed_member_payload_serves_the_real_items_in_uri_list_order() {
+        let payload = Payload::new(vec![
+            PendingItem::member("/t/a.zip".into(), "one.txt".into(), false),
+            PendingItem::real("/t/x".into(), false),
+            PendingItem::member("/t/a.zip".into(), "two.txt".into(), false),
+            PendingItem::real("/t/y".into(), false),
+        ]);
+        assert_eq!(payload.served_item(0).map(|item| item.path.clone()), Some("/t/x".into()));
+        assert_eq!(payload.served_item(1).map(|item| item.path.clone()), Some("/t/y".into()));
+        assert_eq!(payload.served_item(2), None);
+        let list = String::from_utf8(crate::dnd::protocol::uri_list(&payload)).expect("utf8");
+        assert_eq!(list, "file:///t/x\r\nfile:///t/y\r\n");
     }
 }

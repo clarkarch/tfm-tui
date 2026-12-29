@@ -32,14 +32,20 @@
 //!   generation, or the content key.
 //! - A hidden preview resolves no target and arms no timer.
 //! - One worker reads at most one file at a time; a blocked read is settled by
-//!   its generation, not aborted.
+//!   its generation, not aborted, and a target change clears queued reads.
+//! - A changed listing entry or a recovered permission invalidates the cached
+//!   key and schedules a fresh read; a cached unreadable answer is re-read on
+//!   revisit instead of mounted.
+//! - The body geometry uses the header rows the last paint reserved, and a
+//!   changed cell box re-plans a mounted image.
+//! - The last mounted preview raster stays available for remount while the
+//!   thumbnail cache is off or evicts it.
 
 use super::{RuntimeEvent, ShellLayout, ShellRuntime, ThumbnailDecision};
 use crate::browser::Focus;
 use crate::config::preview::{InfoMode, MarkdownStyle};
 use crate::config::{TransparentBg, UiStyle};
 use crate::fs::listing::{Entry, EntryAccess, EntryKind};
-use crate::fs::location::Location;
 use crate::preview::{ContentKey, FOLDER_CAP};
 use crate::theme::{Color, ResolvedTheme};
 use crate::work::{Priority, WorkPool};
@@ -49,20 +55,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+mod config;
 mod render;
 mod state;
+mod target;
 
-use render::{details_text, markdown_with_wrap, preview_wrap};
+pub(super) use config::config_changes;
+use render::{details_text, info_rows, markdown_with_wrap, preview_wrap};
 pub(super) use state::PreviewState;
-
-/// Whether the mounted preview is a denied message for a real file.
-fn preview_denied(target: &crate::preview::PreviewTarget, content: Option<&crate::preview::PreviewContent>) -> bool {
-    matches!(target, crate::preview::PreviewTarget::File(_))
-        && matches!(
-            content,
-            Some(crate::preview::PreviewContent::Unreadable { reason }) if reason.contains("Permission denied")
-        )
-}
+use target::{cached_key_is_current, preview_denied, resolve_target};
 
 /// The debounce before a newly focused item is read.
 const DEBOUNCE: Duration = Duration::from_millis(60);
@@ -123,26 +124,6 @@ enum Settle {
     Mount,
 }
 
-/// The target one preview resolves from the browser facts.
-fn resolve_target(
-    open: bool,
-    focused: Option<(&Path, bool)>,
-    selection_len: usize,
-    location: &Location,
-) -> crate::preview::PreviewTarget {
-    use crate::preview::PreviewTarget;
-    if !open || selection_len > 1 {
-        return PreviewTarget::None;
-    }
-    if let Some((path, is_dir)) = focused {
-        return if is_dir { PreviewTarget::Folder(path.to_owned()) } else { PreviewTarget::File(path.to_owned()) };
-    }
-    match location {
-        Location::Directory(path) => PreviewTarget::Folder(path.clone()),
-        Location::Recent | Location::Starred | Location::Archive { .. } => PreviewTarget::None,
-    }
-}
-
 /// Read one target on the worker.
 fn read_target(
     target: &crate::preview::PreviewTarget,
@@ -179,96 +160,14 @@ fn read_target(
     }
 }
 
-/// Whether a cached key still names the entry's current bytes.
-///
-/// A names-only listing carries no size or mtime, so nothing can prove the
-/// cache is current: the caller schedules a read instead of mounting stale
-/// content.
-fn cached_key_is_current(entry: Option<&Entry>, key: &ContentKey) -> bool {
-    let Some(entry) = entry else {
-        return true;
-    };
-    if entry.size.is_none() && entry.modified.is_none() {
-        return false;
-    }
-    if entry.size.is_some_and(|size| size != key.size()) {
-        return false;
-    }
-    if let Some(modified) = entry.modified {
-        let stamp = modified.duration_since(std::time::UNIX_EPOCH).ok();
-        if stamp != key.modified() {
-            return false;
-        }
-    }
-    true
-}
-
-/// The preview settings that differ between the running state and one loaded config.
-///
-/// `previous` is the config loaded last, so a runtime toggle the file never
-/// changed survives an unrelated edit.
-pub(super) fn config_changes(
-    state: &super::ShellState,
-    previous: Option<&crate::config::Config>,
-    config: &crate::config::Config,
-) -> Vec<crate::config::writer::ConfigChange> {
-    use crate::config::writer::ConfigChange;
-    let mut changes = Vec::new();
-    if state.preview_width() != config.preview.width() {
-        changes.push(ConfigChange::PreviewWidth(config.preview.width()));
-    }
-    let previous_enabled = previous.map(|previous| previous.preview.enabled());
-    if let Some(enabled) = super::reload::merged_toggle(
-        super::reload::Toggle { live: state.preview_open(), wanted: config.preview.enabled() },
-        previous_enabled,
-    ) {
-        changes.push(ConfigChange::PreviewEnabled(enabled));
-    }
-    if state.preview_wrap() != config.preview.wrap() {
-        changes.push(ConfigChange::PreviewWrap(config.preview.wrap()));
-    }
-    if state.preview_line_numbers() != config.preview.line_numbers() {
-        changes.push(ConfigChange::PreviewLineNumbers(config.preview.line_numbers()));
-    }
-    if state.preview_markdown_style() != config.preview.markdown_style() {
-        changes.push(ConfigChange::PreviewMarkdownStyle(config.preview.markdown_style()));
-    }
-    if state.preview_info() != config.preview.info() {
-        changes.push(ConfigChange::PreviewInfo(config.preview.info()));
-    }
-    if state.preview_info_details() != config.preview.info_details() {
-        changes.push(ConfigChange::PreviewInfoDetails(config.preview.info_details()));
-    }
-    if state.preview_divider() != config.preview.divider() {
-        changes.push(ConfigChange::PreviewDivider(config.preview.divider()));
-    }
-    if state.preview_entry_style() != config.preview.entry_style() {
-        changes.push(ConfigChange::PreviewEntryStyle(config.preview.entry_style()));
-    }
-    if state.preview_folder_summary() != config.preview.folder_summary() {
-        changes.push(ConfigChange::PreviewFolderSummary(config.preview.folder_summary()));
-    }
-    if state.preview_tree_style() != config.preview.tree_style() {
-        changes.push(ConfigChange::PreviewTreeStyle(config.preview.tree_style()));
-    }
-    if state.preview_tree_connector_color() != config.preview.tree_connector_color() {
-        changes.push(ConfigChange::PreviewTreeConnectorColor(config.preview.tree_connector_color()));
-    }
-    if state.preview_folder_icons() != config.preview.folder_icons() {
-        changes.push(ConfigChange::PreviewFolderIcons(config.preview.folder_icons()));
-    }
-    changes
-}
-
 #[allow(clippy::needless_pass_by_value, reason = "the work pool processor takes the job by value")]
 fn processor(job: PreviewJob) {
     let generation = job.generation;
     let (key, content) = read_target(&job.target, job.archives.as_deref(), &job.cancel);
-    let _ = job.proxy.send(RuntimeEvent::PreviewSettled(Box::new(crate::preview::PreviewOutcome {
-        generation,
-        key,
-        content,
-    })));
+    super::listing::send_must_deliver(
+        &job.proxy,
+        RuntimeEvent::PreviewSettled(Box::new(crate::preview::PreviewOutcome { generation, key, content })),
+    );
 }
 
 /// The scroll action one key maps to while the preview owns focus.
@@ -328,6 +227,9 @@ impl ShellRuntime {
         let changed = self.preview.set_target(target);
         if changed {
             self.preview.cancel_timers(app);
+            if let Some(pool) = &self.preview.pool {
+                pool.clear();
+            }
             self.thumbs.clear_preview_slot();
         }
         if self.preview.target.is_none() {
@@ -336,19 +238,55 @@ impl ShellRuntime {
             }
             return;
         }
-        if changed {
-            // Returning to a target whose bytes are still cached mounts at
-            // once, without a read.
-            if self.mount_cached_preview(app) {
-                self.paint_preview_info();
-                return;
-            }
-            let generation = self.preview.generation;
-            let proxy = self.proxy.clone();
-            self.preview.debounce_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
-                let _ = proxy.send(RuntimeEvent::PreviewDue { generation });
-            }));
+        let stale = !changed && self.cached_preview_is_stale();
+        if changed && self.mount_cached_preview(app) {
+            self.paint_preview_info();
+            return;
         }
+        if changed || stale {
+            if stale {
+                self.preview.revalidate();
+                self.thumbs.clear_preview_slot();
+                self.preview.cancel_timers(app);
+                if let Some(pool) = &self.preview.pool {
+                    pool.clear();
+                }
+            }
+            self.schedule_preview_read(app);
+        }
+    }
+
+    /// Whether the cached key no longer matches the current listing entry.
+    fn cached_preview_is_stale(&self) -> bool {
+        let Some(path) = self.preview.target.path() else {
+            return false;
+        };
+        let Some((key, content)) = self.preview.content.as_ref() else {
+            return false;
+        };
+        if key.path() != path {
+            return false;
+        }
+        if matches!(content, crate::preview::PreviewContent::Unreadable { reason } if reason.contains("Permission denied"))
+            && crate::sys::file::open_read(path).is_ok()
+        {
+            return true;
+        }
+        let Some(entry) = self.entry_at(path) else {
+            return false;
+        };
+        if entry.size.is_none() && entry.modified.is_none() {
+            return false;
+        }
+        !cached_key_is_current(Some(entry), key)
+    }
+
+    fn schedule_preview_read(&mut self, app: &App) {
+        let generation = self.preview.generation;
+        let proxy = self.proxy.clone();
+        self.preview.debounce_timer = Some(app.set_timeout(DEBOUNCE, move |_| {
+            super::listing::send_must_deliver_ui(&proxy, RuntimeEvent::PreviewDue { generation });
+        }));
     }
 
     /// Mount the one cached outcome when it still names this target's bytes.
@@ -359,7 +297,7 @@ impl ShellRuntime {
         let Some((key, content)) = self.preview.content.clone() else {
             return false;
         };
-        if key.path() != path {
+        if key.path() != path || matches!(content, crate::preview::PreviewContent::Unreadable { .. }) {
             return false;
         }
         if !cached_key_is_current(self.entry_at(&path), &key) {
@@ -389,7 +327,7 @@ impl ShellRuntime {
         let proxy = self.proxy.clone();
         let delay = Duration::from_millis(u64::from(self.state.loading_delay_ms()));
         self.preview.loading_timer = Some(app.set_timeout(delay, move |_| {
-            let _ = proxy.send(RuntimeEvent::PreviewLoadingDue { generation });
+            super::listing::send_must_deliver_ui(&proxy, RuntimeEvent::PreviewLoadingDue { generation });
         }));
     }
 
@@ -508,7 +446,8 @@ impl ShellRuntime {
             .set_code(text)
             .filetype(crate::preview::code_filetype(key.path()))
             .line_numbers(false)
-            .wrap(preview_wrap(wrap));
+            .wrap(preview_wrap(wrap))
+            .finish();
         let numbers = opentui::widget::LineNumbers::new(app, &code);
         numbers.show_line_numbers(self.state.preview_line_numbers());
         numbers.fg(crate::shell::theme_adapter::to_open_color(self.published_theme.text_faint));
@@ -604,13 +543,25 @@ impl ShellRuntime {
     fn preview_body_size(&self) -> (u16, u16) {
         let viewport = self.state.viewport();
         let layout = self.state.layout();
+        let header = self.preview.header_rows.unwrap_or_else(|| self.state.preview_header_rows());
         layout.preview_content_size(
             viewport,
             self.state.terminal_space(),
             self.state.ui_style(),
-            self.state.preview_header_rows(),
+            header,
             self.view.notice_rows(),
         )
+    }
+
+    /// Re-plan a mounted image when its body cell box changed.
+    fn sync_preview_cells(&mut self) {
+        let cells = self.preview_body_size();
+        if cells != self.preview.cells {
+            self.preview.cells = cells;
+            if matches!(self.preview.mounted, Some(Mounted::Image(_))) {
+                self.request_preview_thumbnail();
+            }
+        }
     }
 
     /// Mount preview pixels over the pane surface so a transparent image
@@ -646,22 +597,25 @@ impl ShellRuntime {
         }
         if self.mount_preview_image(pixels) {
             self.preview.thumbnail = Some(key.clone());
+            self.preview.thumbnail_pixels = Some(Arc::clone(pixels));
         }
     }
 
-    /// Re-mount the visible preview thumbnail after the scrim shade or the
-    /// pane surface changed.
+    /// Re-mount the visible preview thumbnail after the scrim shade, the pane
+    /// surface, or the thumbnail fit changed.
     ///
-    /// The pixels come from the unshaded cache; only the mounted copy carries
-    /// the new shade and surface, so changes never rewrite the shared cache.
+    /// The pixels come from the unshaded cache or the last mounted copy, so an
+    /// off or evicted cache still has pixels to remount; only the mounted copy
+    /// carries the new shade and surface.
     pub(super) fn remount_preview_thumbnail(&mut self) {
         let Some(key) = self.preview.thumbnail.clone() else {
             return;
         };
-        let Some(pixels) = self.thumbs.cached_pixels(&key) else {
-            return;
-        };
-        let _ = self.mount_preview_image(&pixels);
+        if let Some(pixels) = self.preview.thumbnail_pixels.clone().or_else(|| self.thumbs.cached_pixels(&key)) {
+            let _ = self.mount_preview_image(&pixels);
+        } else if matches!(self.preview.mounted, Some(Mounted::Image(_))) {
+            self.request_preview_thumbnail();
+        }
     }
 
     /// One preview thumbnail failed; say so instead of leaving a blank slot.
@@ -670,6 +624,7 @@ impl ShellRuntime {
     /// unstamped and a later settle for the same key repaints.
     pub(super) fn preview_thumbnail_failed(&mut self) {
         self.preview.thumbnail = None;
+        self.preview.thumbnail_pixels = None;
         self.mount_preview_notice("No image preview.", None);
     }
 
@@ -693,20 +648,26 @@ impl ShellRuntime {
         }
     }
 
+    /// Show one header paint and track the rows it actually reserved.
+    fn show_preview_info(&mut self, paint: &crate::shell::preview_view::InfoPaint<'_>) {
+        self.preview.header_rows = Some(info_rows(paint));
+        self.view.preview_mut().show_info(paint);
+        self.sync_preview_cells();
+    }
+
     /// Repaint the header lines from the target and the live settings.
     pub(super) fn paint_preview_info(&mut self) {
         use crate::preview::HeaderFacts;
+        use crate::shell::preview_view::InfoPaint;
         let mode = self.state.preview_info();
         if matches!(mode, InfoMode::None) {
-            self.view.preview_mut().show_info(&crate::shell::preview_view::InfoPaint::default());
+            self.show_preview_info(&InfoPaint::default());
             return;
         }
         let Some(path) = self.preview.target.path().map(Path::to_owned) else {
-            self.view.preview_mut().show_info(&crate::shell::preview_view::InfoPaint {
-                name: Some("Preview"),
-                divider: self.state.preview_divider(),
-                ..crate::shell::preview_view::InfoPaint::default()
-            });
+            let paint =
+                InfoPaint { name: Some("Preview"), divider: self.state.preview_divider(), ..InfoPaint::default() };
+            self.show_preview_info(&paint);
             return;
         };
         let facts = HeaderFacts::of(&path);
@@ -732,12 +693,13 @@ impl ShellRuntime {
                 self.state.size_units(),
             )
         });
-        self.view.preview_mut().show_info(&crate::shell::preview_view::InfoPaint {
+        let paint = InfoPaint {
             name: name_line.as_deref(),
             path: path_line.as_deref(),
             details: details_line.as_deref(),
             divider,
-        });
+        };
+        self.show_preview_info(&paint);
     }
 
     /// Route one scroll action to the preview body.
@@ -747,7 +709,7 @@ impl ShellRuntime {
 
     /// Apply the region size and header budget to the mounted preview.
     pub(super) fn layout_preview(&mut self, layout: ShellLayout) {
-        let header = self.state.preview_header_rows();
+        let header = self.preview.header_rows.unwrap_or_else(|| self.state.preview_header_rows());
         let notice = self.view.notice_rows();
         self.view.preview_mut().apply_layout(
             layout,
@@ -757,14 +719,7 @@ impl ShellRuntime {
             header,
             notice,
         );
-        // A changed cell box re-plans a mounted image, and nothing else.
-        let cells = self.preview_body_size();
-        if cells != self.preview.cells {
-            self.preview.cells = cells;
-            if matches!(self.preview.mounted, Some(Mounted::Image(_))) {
-                self.request_preview_thumbnail();
-            }
-        }
+        self.sync_preview_cells();
     }
 }
 
@@ -833,6 +788,22 @@ mod tests {
         assert!(!super::preview_denied(&file, Some(&missing)));
         assert!(!super::preview_denied(&PreviewTarget::Folder(PathBuf::from("/root")), Some(&denied)));
         assert!(!super::preview_denied(&PreviewTarget::None, Some(&denied)));
+    }
+
+    #[test]
+    fn info_rows_count_the_painted_header_fields() {
+        use crate::shell::preview_view::InfoPaint;
+        assert_eq!(super::render::info_rows(&InfoPaint::default()), 0);
+        assert_eq!(super::render::info_rows(&InfoPaint { name: Some("a.txt"), ..InfoPaint::default() }), 1);
+        assert_eq!(
+            super::render::info_rows(&InfoPaint {
+                name: Some("a.txt"),
+                path: Some("/tmp"),
+                details: Some("3 B"),
+                divider: true,
+            }),
+            4
+        );
     }
 
     #[test]

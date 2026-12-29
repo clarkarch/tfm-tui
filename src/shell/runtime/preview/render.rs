@@ -1,8 +1,9 @@
 //! Text and Markdown rendering helpers for the preview body.
 //!
 //! These build the fork widgets from preview content: the wrapped Markdown
-//! source with one code renderer per fence language, the wrap mapping, and the
-//! muted details line under the header. They hold no state.
+//! source with one code renderer per fence language, the wrap mapping, the
+//! actual header row count, and the muted details line under the header. They
+//! hold no state.
 
 use opentui::prelude::App;
 use std::path::Path;
@@ -21,14 +22,13 @@ pub(super) fn markdown_with_wrap(
         });
     for language in fence_languages(text) {
         markdown = markdown.code_block_renderer(&language, move |block| {
-            Some(
-                opentui::widget::Code::new(block.app)
-                    .set_code(block.code)
-                    .filetype(block.language)
-                    .wrap(native)
-                    .focusable(false)
-                    .as_any(),
-            )
+            let code = opentui::widget::Code::new(block.app)
+                .set_code(block.code)
+                .filetype(block.language)
+                .wrap(native)
+                .focusable(false);
+            let code = if block.closed { code.finish() } else { code };
+            Some(code.as_any())
         });
     }
     markdown.set_markdown(text.to_owned())
@@ -61,6 +61,14 @@ pub(super) fn preview_wrap(mode: crate::browser::geometry::WrapMode) -> opentui:
         crate::browser::geometry::WrapMode::Char => opentui::prelude::WrapMode::Char,
         crate::browser::geometry::WrapMode::Word => opentui::prelude::WrapMode::Word,
     }
+}
+
+/// The header rows one paint actually reserves.
+pub(super) fn info_rows(paint: &crate::shell::preview_view::InfoPaint<'_>) -> u16 {
+    u16::from(paint.name.is_some())
+        + u16::from(paint.path.is_some())
+        + u16::from(paint.details.is_some())
+        + u16::from(paint.divider)
 }
 
 /// One muted details line for the header.

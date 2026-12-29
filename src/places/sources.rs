@@ -12,10 +12,11 @@
 //! are skipped until the network slice owns them.
 
 use super::model::{HomePlace, Place, PlaceIcon, PlaceTarget, PlacesData, TrashPlace};
-use crate::fs::location::Location;
+use crate::fs::location::{Location, normalize_lexical};
 use crate::fs::uri::file_uri_to_path;
 use crate::fs::virtual_places::trash_files_dir;
 use crate::sys;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -116,10 +117,11 @@ impl std::error::Error for HomeNotSet {}
 /// Load the local place sources for one environment.
 #[must_use]
 pub fn load(environment: &PlacesEnvironment) -> PlacesData {
-    let home = HomePlace::Known(environment.home().to_owned());
-    let user_dirs = read_user_dirs(environment.config_home(), environment.home());
+    let home_path = normalize_lexical(environment.home());
+    let home = HomePlace::Known(home_path.clone());
+    let user_dirs = read_user_dirs(environment.config_home(), &home_path);
     let bookmarks = read_bookmarks(environment.config_home());
-    let trash_dir = trash_files_dir(environment.data_home());
+    let trash_dir = normalize_lexical(&trash_files_dir(environment.data_home()));
     let trash = if sys::stat::stat(&trash_dir).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
         TrashPlace::Present(trash_dir)
     } else {
@@ -158,7 +160,9 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
     let Some(text) = read_source(&path) else {
         return Vec::new();
     };
-    let mut found: Vec<(&str, &str, PlaceIcon, PathBuf)> = Vec::new();
+    let home = normalize_lexical(home);
+    // A later assignment wins, like the shell script the file is.
+    let mut assigned: BTreeMap<&str, PathBuf> = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -168,27 +172,30 @@ pub fn read_user_dirs(config_home: &Path, home: &Path) -> Vec<Place> {
             continue;
         };
         let key = key.trim();
-        let Some((_, label, icon)) = XDG_PLACES.iter().find(|(candidate, _, _)| *candidate == key) else {
-            continue;
-        };
-        let Some(target) = expand_user_dir(value.trim(), home) else {
-            continue;
-        };
-        // The XDG rule, shared with Nautilus: pointing at $HOME disables the
-        // entry, and only existing directories are places.
-        if target == home || !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
+        if !XDG_PLACES.iter().any(|(candidate, _, _)| *candidate == key) {
             continue;
         }
-        found.push((key, label, *icon, target));
+        if let Some(target) = expand_user_dir(value.trim(), &home) {
+            assigned.insert(key, normalize_lexical(&target));
+        } else {
+            assigned.remove(key);
+        }
     }
-    found.sort_by(|first, second| first.0.cmp(second.0));
-    found
+    assigned
         .into_iter()
-        .map(|(_, label, icon, target)| Place {
-            free_space: None,
-            label: (*label).to_owned(),
-            target: PlaceTarget::Openable(Location::Directory(target)),
-            icon,
+        .filter_map(|(key, target)| {
+            let (_, label, icon) = XDG_PLACES.iter().find(|(candidate, _, _)| *candidate == key)?;
+            // The XDG rule, shared with Nautilus: pointing at $HOME disables the
+            // entry, and only existing directories are places.
+            if target == home || !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
+                return None;
+            }
+            Some(Place {
+                free_space: None,
+                label: (*label).to_owned(),
+                target: PlaceTarget::Openable(Location::Directory(target)),
+                icon: *icon,
+            })
         })
         .collect()
 }
@@ -244,6 +251,7 @@ pub fn read_bookmarks(config_home: &Path) -> Vec<Place> {
         let Ok(target) = file_uri_to_path(uri) else {
             continue;
         };
+        let target = normalize_lexical(&target);
         if !sys::stat::stat(&target).is_ok_and(|stat| sys::stat::is_dir(&stat)) {
             continue;
         }
@@ -426,6 +434,41 @@ mod tests {
     fn a_missing_user_dirs_file_is_an_empty_list() {
         let tree = TempTree::new();
         assert_eq!(read_user_dirs(&tree.config, &tree.home), Vec::new());
+    }
+
+    #[test]
+    fn a_duplicate_xdg_assignment_keeps_the_last_one() {
+        let tree = TempTree::new();
+        tree.dir("Documents");
+        tree.dir("Files");
+        tree.write_config(
+            "user-dirs.dirs",
+            "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\nXDG_DOCUMENTS_DIR=\"$HOME/Files\"\n",
+        );
+
+        let places = read_user_dirs(&tree.config, &tree.home);
+
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Files"))));
+    }
+
+    #[test]
+    fn non_canonical_xdg_and_bookmark_targets_are_normalized() {
+        let tree = TempTree::new();
+        tree.dir("Documents");
+        tree.dir("Music");
+        tree.write_config("user-dirs.dirs", "XDG_DOCUMENTS_DIR=\"$HOME/Documents/../Music\"\n");
+        let places = read_user_dirs(&tree.config, &tree.home);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Music"))));
+
+        tree.write_config(
+            "gtk-3.0/bookmarks",
+            &format!("file://{}/Documents/../Music Bookmarks\n", tree.home.display()),
+        );
+        let bookmarks = read_bookmarks(&tree.config);
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].target, PlaceTarget::Openable(Location::Directory(tree.home.join("Music"))));
     }
 
     #[test]

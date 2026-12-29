@@ -104,6 +104,17 @@ enum Body {
     Loading,
 }
 
+/// The geometry inputs the last layout applied, so header and notice changes
+/// can resize the body without waiting for another layout effect.
+#[derive(Debug, Clone, Copy)]
+struct PreviewLayout {
+    layout: ShellLayout,
+    viewport: ShellViewport,
+    terminal: TerminalSpace,
+    ui_style: crate::config::UiStyle,
+    notice_rows: u16,
+}
+
 /// The mounted preview widgets.
 pub(crate) struct PreviewView {
     root: View,
@@ -127,6 +138,7 @@ pub(crate) struct PreviewView {
     resolved: ResolvedTheme,
     mounted: Body,
     header_rows: u16,
+    layout: Option<PreviewLayout>,
     wrap: WrapMode,
     body_width: u16,
     /// Whether branch connectors take their entry's color.
@@ -201,6 +213,7 @@ impl PreviewView {
             resolved,
             mounted: Body::Empty,
             header_rows: PREVIEW_HEADER_ROWS,
+            layout: None,
             wrap: WrapMode::None,
             body_width: 0,
             tree_connector_color: false,
@@ -237,8 +250,23 @@ impl PreviewView {
             + u16::from(paint.path.is_some())
             + u16::from(paint.details.is_some())
             + u16::from(paint.divider);
+        let changed = rows != self.header_rows;
         self.header_rows = rows;
         self.info.height(rows).visible(rows > 0);
+        if changed && let Some(layout) = self.layout {
+            self.apply_layout_inner(layout);
+        }
+    }
+
+    /// Re-apply the stored layout with a new notice row count.
+    pub(crate) fn set_notice_rows(&mut self, notice_rows: u16) {
+        let Some(mut layout) = self.layout else { return };
+        if layout.notice_rows == notice_rows {
+            return;
+        }
+        layout.notice_rows = notice_rows;
+        self.layout = Some(layout);
+        self.apply_layout_inner(layout);
     }
 
     /// Mount a text body with its gutter widget.
@@ -567,9 +595,18 @@ impl PreviewView {
         viewport: ShellViewport,
         terminal: TerminalSpace,
         ui_style: crate::config::UiStyle,
-        header_rows: u16,
+        _header_rows: u16,
         notice_rows: u16,
     ) {
+        let inputs = PreviewLayout { layout, viewport, terminal, ui_style, notice_rows };
+        self.layout = Some(inputs);
+        self.apply_layout_inner(inputs);
+    }
+
+    /// Size the body from the actual painted header rows and notice rows.
+    fn apply_layout_inner(&mut self, inputs: PreviewLayout) {
+        let PreviewLayout { layout, viewport, terminal, ui_style, notice_rows } = inputs;
+        let header_rows = self.header_rows;
         let (width, height) = layout.preview_content_size(viewport, terminal, ui_style, header_rows, notice_rows);
         let vertical_chrome = match ui_style {
             crate::config::UiStyle::Solid => 0,
@@ -986,6 +1023,38 @@ mod tests {
         assert_eq!(view.name_text(), "report.md");
         assert_eq!(view.header_height(), 2, "the name and the divider");
         assert!(frame.text().contains('─'), "the divider paints as a rule:\n{}", frame.text());
+    }
+
+    #[test]
+    fn the_layout_uses_the_actual_painted_header_rows() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.show_info(&InfoPaint { name: Some("report.md"), ..InfoPaint::default() });
+        assert_eq!(view.header_height(), 1);
+        // The caller's stale budget says two rows; the one painted row wins.
+        lay_out(&mut view, super::PREVIEW_HEADER_ROWS);
+        app.root().add(view.root());
+        let _ = app.render();
+        let body = view.body.rect();
+        let root = view.root().rect();
+        assert_eq!(root.height, body.height + 1.0, "the body loses only the painted header row: {root:?} {body:?}");
+    }
+
+    #[test]
+    fn a_notice_row_change_relayouts_the_preview() {
+        let app = TestApp::new(120, 24);
+        let mut view = build(&app);
+        view.show_info(&InfoPaint { name: Some("report.md"), divider: true, ..InfoPaint::default() });
+        lay_out(&mut view, 2);
+        app.root().add(view.root());
+        let _ = app.render();
+        let before = view.root().rect().height;
+        view.set_notice_rows(0);
+        let _ = app.render();
+        assert_eq!(view.root().rect().height, before + 1.0, "a hidden notice returns one row to the preview");
+        view.set_notice_rows(1);
+        let _ = app.render();
+        assert_eq!(view.root().rect().height, before, "showing the notice takes the row again");
     }
 
     #[test]

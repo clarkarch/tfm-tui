@@ -310,8 +310,7 @@ impl ShellRuntime {
             }
             return;
         }
-        let destination =
-            batches.first().map_or_else(|| data_home.join("Trash").join("files"), |(root, _)| root.files.clone());
+        let destination = shared_trash_destination(&data_home, &batches);
         let history_generation = self.undo_history.fork();
         let replay_epoch = self.undo_history.replay_epoch();
         let batch_id = self.next_batch;
@@ -367,13 +366,19 @@ impl ShellRuntime {
             extract: None,
             failures: Vec::new(),
             warnings: Vec::new(),
+            skipped: std::collections::HashSet::new(),
             stashes: Vec::new(),
             retry: RetryState::Native,
             templates: HashMap::new(),
             retry_pending: Vec::new(),
         };
         for (root, from) in batches {
-            let job = Job::Trash(TrashJob::new(from.clone(), root));
+            let guard = sys::stat::lstat(&from).ok().map_or(crate::ops::Guard::None, |stat| {
+                crate::ops::Guard::Same(crate::fs::identity::FileId::from_stat(&stat))
+            });
+            let mut trash = TrashJob::new(from.clone(), root);
+            trash.guard = guard;
+            let job = Job::Trash(trash);
             let template = job.clone();
             let handle = self.ops.submit(job, Priority::Visible(0));
             control.push(handle.controls());
@@ -487,6 +492,12 @@ impl ShellRuntime {
         entries: Vec<(PathBuf, PathBuf)>,
         staging: Option<PathBuf>,
     ) {
+        if entries.is_empty() {
+            if let Some(staging) = staging {
+                remove_staging(&staging);
+            }
+            return;
+        }
         let prepared =
             entries.into_iter().map(|(from, to)| PreparedEntry { from, to, mode: EntryMode::Exact }).collect();
         let _ = self.submit_batch_inner(
@@ -500,6 +511,25 @@ impl ShellRuntime {
             staging,
             BatchTag::default(),
         );
+    }
+
+    /// Sweep crash-orphaned temp and stage names from every open folder once.
+    pub(in crate::shell::runtime) fn sweep_orphan_temps(&mut self) {
+        let mut directories = Vec::new();
+        for pane in &self.panes {
+            for tab in pane.tabs.iter() {
+                if let Location::Directory(path) = tab.browser().location()
+                    && !directories.contains(path)
+                {
+                    directories.push(path.clone());
+                }
+            }
+        }
+        if directories.is_empty() {
+            return;
+        }
+        let job = crate::ops::SweepTempsJob::new(directories);
+        let _ = self.ops.submit(Job::SweepTemps(job), Priority::Backlog);
     }
 }
 
@@ -588,5 +618,42 @@ impl ShellRuntime {
         let measure = |text: &str| crate::shell::label::width_of(app, text);
         let effects = self.notify.push(ToastDraft::new(Level::Info, label, output), width, height, &measure);
         self.apply_toast_effects(app, effects);
+    }
+}
+/// Name one destination folder only when every trashed path shares one root.
+///
+/// A selection spanning mount points lands in more than one trash root, so
+/// there is no single folder to activate or report; the batch names none.
+fn shared_trash_destination(data_home: &Path, batches: &[(crate::fs::trash::TrashRoot, PathBuf)]) -> PathBuf {
+    let Some((first, _)) = batches.first() else {
+        return data_home.join("Trash").join("files");
+    };
+    if batches.iter().all(|(root, _)| root.files == first.files) { first.files.clone() } else { PathBuf::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_trash_destination;
+    use crate::fs::trash::TrashRoot;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_multi_root_trash_batch_names_no_single_destination() {
+        let data = Path::new("/data");
+        let home = TrashRoot::home(data);
+        let mount = TrashRoot { files: PathBuf::from("/mnt/usb/.Trash-1000/files"), info: PathBuf::new() };
+        assert_eq!(
+            shared_trash_destination(data, &[(home.clone(), PathBuf::from("/a"))]),
+            home.files,
+            "one root is the destination"
+        );
+        assert_eq!(
+            shared_trash_destination(
+                data,
+                &[(home.clone(), PathBuf::from("/a")), (mount, PathBuf::from("/mnt/usb/b"))]
+            ),
+            PathBuf::new(),
+            "two roots share no folder"
+        );
     }
 }

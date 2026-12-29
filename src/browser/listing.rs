@@ -48,9 +48,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rollback {
     location: Location,
-    phase: Phase,
+    pub(super) phase: Phase,
     focus: Focus,
     selection: BTreeSet<PathBuf>,
+    generation: u64,
 }
 
 impl Browser {
@@ -89,6 +90,7 @@ impl Browser {
             phase: self.phase.clone(),
             focus: self.focus.clone(),
             selection: self.selection.clone(),
+            generation: self.generation,
         }
     }
 
@@ -104,6 +106,7 @@ impl Browser {
             // batch must not reopen either.
             Phase::Ready { .. } | Phase::Failed { .. } => return Effect::None,
         };
+        let filtered = self.filtered_paths();
         sort_entries(&mut entries, self.preferences);
         if streamed {
             // The page is sorted and the current entries are sorted, so a
@@ -121,14 +124,16 @@ impl Browser {
             // rebuild of the shared slice; the stats path still patches
             // through `Arc::make_mut` without copying.
             *current = std::sync::Arc::from(combined);
+            self.restore_filtered_paths(filtered);
             self.rebuild_visible();
-            self.keep_visible_focus();
+            self.apply_stream_focus();
         } else {
             let Phase::Loading { focus, .. } = &self.phase else {
                 return Effect::None;
             };
             let focus = focus.clone();
             self.phase = Phase::Streaming { focus: focus.clone(), entries: std::sync::Arc::from(entries) };
+            self.restore_filtered_paths(filtered);
             self.rebuild_visible();
             self.restore_focus(focus);
         }
@@ -188,6 +193,29 @@ impl Browser {
         effect
     }
 
+    /// Apply a requested launch or history target that arrives on a later page.
+    ///
+    /// While no entry is focused yet, a pending `Path` or `PathAndSelect`
+    /// request waits for its target to land in the stream. A user move already
+    /// set a focus, so it is never stolen.
+    fn apply_stream_focus(&mut self) {
+        let (target, select) = match &self.phase {
+            Phase::Streaming { focus: FocusRequest::Path(path), .. } => (path.clone(), false),
+            Phase::Streaming { focus: FocusRequest::PathAndSelect(path), .. } => (path.clone(), true),
+            Phase::Loading { .. } | Phase::Streaming { .. } | Phase::Ready { .. } | Phase::Failed { .. } => {
+                return self.keep_visible_focus();
+            }
+        };
+        if matches!(self.focus, Focus::None) && self.visible_paths().contains(&target.as_path()) {
+            if select {
+                self.selection.clear();
+                self.selection.insert(target.clone());
+            }
+            self.focus = Focus::Entry { path: target, anchor: None };
+        }
+        self.keep_visible_focus();
+    }
+
     /// Keep the focused path when it is still visible, otherwise leave no
     /// focus. A later page never selects a different entry on the user's
     /// behalf.
@@ -235,6 +263,7 @@ impl Browser {
             self.phase = rollback.phase;
             self.focus = rollback.focus;
             self.selection = rollback.selection;
+            self.generation = rollback.generation;
             self.rebuild_visible();
             // The failed load superseded a pending or ranking filter. The
             // restored ready listing still owes its rank, so re-arm it.
@@ -309,12 +338,20 @@ impl Browser {
     }
 
     /// Re-sort the listing a phase owns with the active preferences.
+    ///
+    /// A filtered projection's indices are re-pointed by path across the
+    /// reorder, so the old result set stays on screen until a new rank lands.
     pub(super) fn resort(&mut self) {
-        match &mut self.phase {
+        let filtered = self.filtered_paths();
+        let sorted = match &mut self.phase {
             Phase::Streaming { entries, .. } | Phase::Ready { entries } => {
                 sort_entries(std::sync::Arc::make_mut(entries), self.preferences);
+                true
             }
-            Phase::Loading { .. } | Phase::Failed { .. } => {}
+            Phase::Loading { .. } | Phase::Failed { .. } => false,
+        };
+        if sorted {
+            self.restore_filtered_paths(filtered);
         }
     }
 
@@ -968,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_batch_without_a_visible_focus_leaves_none() {
+    fn a_later_batch_applies_a_launch_selection_when_it_arrives() {
         let (mut browser, effect) = Browser::start_with_selection(
             Location::Directory(PathBuf::from("/dir")),
             prefs(),
@@ -980,7 +1017,26 @@ mod tests {
 
         browser.transition(first_batch(generation, vec![entry("b", EntryKind::File, None)]));
 
-        assert_eq!(browser.focus(), &Focus::None, "a later page never selects a different entry");
+        assert_eq!(focused(&browser), PathBuf::from("b"));
+        assert_eq!(browser.selection().iter().cloned().collect::<Vec<_>>(), vec![PathBuf::from("b")]);
+    }
+
+    #[test]
+    fn a_later_batch_applies_a_streamed_history_selection() {
+        let mut browser = started(vec![entry("a", EntryKind::File, None)]);
+        let Effect::Load { generation, .. } = browser.transition(Event::Navigate {
+            location: Location::Directory(PathBuf::from("/dir")),
+            selected: Some(PathBuf::from("c")),
+        }) else {
+            panic!("navigation loads");
+        };
+        browser.transition(first_batch(generation, vec![entry("b", EntryKind::File, None)]));
+        assert_eq!(browser.focus(), &Focus::None);
+
+        browser.transition(first_batch(generation, vec![entry("c", EntryKind::File, None)]));
+
+        assert_eq!(focused(&browser), PathBuf::from("c"), "the history target focuses when it lands");
+        assert!(browser.selection().is_empty(), "a history focus does not select");
     }
 
     #[test]
@@ -1177,6 +1233,33 @@ mod tests {
         assert_eq!(browser.visible_entries().len(), 1, "hidden filtering applies to a stream");
         browser.transition(Event::ToggleHiddenFiles);
         assert_eq!(browser.visible_entries().len(), 2);
+    }
+
+    #[test]
+    fn a_rollback_restores_the_stream_generation() {
+        let (mut browser, effect) = Browser::start(Location::Directory(PathBuf::from("/dir")), prefs());
+        let first = generation_of(&effect);
+        browser.transition(first_batch(first, vec![entry("a", EntryKind::File, None)]));
+        assert!(matches!(browser.phase(), Phase::Streaming { .. }));
+
+        let Effect::Load { generation: second, .. } = browser
+            .transition(Event::Navigate { location: Location::Directory(PathBuf::from("/other")), selected: None })
+        else {
+            panic!("navigation loads");
+        };
+        browser.transition(Event::ListingFailed {
+            generation: second,
+            error: ListingError::Open { path: PathBuf::from("/other"), source: Errno::ACCESS },
+        });
+
+        assert_eq!(browser.listing_generation(), first, "the restored stream keeps its generation");
+        assert!(matches!(browser.phase(), Phase::Streaming { .. }));
+        browser.transition(Event::ListingBatch {
+            generation: first,
+            entries: vec![entry("b", EntryKind::File, None)],
+            done: true,
+        });
+        assert_eq!(paths(&browser), vec![PathBuf::from("a"), PathBuf::from("b")]);
     }
 
     #[test]

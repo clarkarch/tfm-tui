@@ -37,8 +37,11 @@
 //!   first and retries from the cache.
 //! - At most one persist is queued per key, and the persist backlog is bounded,
 //!   so queued rasters cannot outlive the cache byte cap without limit.
-//! - The source read holds a byte reservation, so resident source buffers stay
-//!   under `SOURCE_BUDGET`, not one per worker.
+//! - The source read holds an exact byte reservation, so resident source
+//!   buffers stay under `SOURCE_BUDGET`, not one per worker; a cancelled waiter
+//!   returns without reserving, and a video reserves its frame cap.
+//! - A panicking CPU decode settles as a normal failure and releases its permit,
+//!   source reservation, and in-flight claim.
 
 use super::cache::ThumbnailCache;
 use super::{
@@ -50,6 +53,7 @@ use crate::work::cpu::CpuPool;
 use crate::work::gate::Gate;
 use crate::work::{Priority, WorkPool};
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -180,14 +184,19 @@ impl InFlight {
     }
 
     /// Block until no worker owns `key`.
+    #[cfg(test)]
     fn wait(&self, key: &ThumbnailKey) {
+        self.wait_until(key, &Live::new(super::SlotToken::new()));
+    }
+
+    /// Block until no worker owns `key` or the waiter is cancelled.
+    fn wait_until(&self, key: &ThumbnailKey, live: &Live) {
         let (lock, released) = &*self.0;
         let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while set.contains(key) {
-            match released.wait(set) {
-                Ok(next) => set = next,
-                Err(poisoned) => set = poisoned.into_inner(),
-            }
+        while set.contains(key) && !live.is_cancelled() {
+            let (next, _) =
+                released.wait_timeout(set, Duration::from_millis(5)).unwrap_or_else(PoisonError::into_inner);
+            set = next;
         }
     }
 }
@@ -233,15 +242,34 @@ impl ByteBudget {
     /// Reserve `bytes`, waiting while that would exceed the bound.
     ///
     /// One request larger than the whole bound is allowed when nothing is
-    /// resident, so a big source cannot deadlock against an empty budget.
+    /// resident, so a big source cannot deadlock against an empty budget. The
+    /// full byte count is tracked, so a large source stays accounted for while
+    /// it is resident.
+    #[cfg(test)]
     fn acquire(self: &Arc<Self>, bytes: u64) -> BytePermit {
-        let bytes = bytes.min(self.bound);
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         while *used > 0 && used.saturating_add(bytes) > self.bound {
             used = self.released.wait(used).unwrap_or_else(PoisonError::into_inner);
         }
         *used = used.saturating_add(bytes);
         BytePermit { budget: Arc::clone(self), bytes }
+    }
+
+    /// Reserve `bytes`, returning `None` when the waiter is cancelled first.
+    fn acquire_live(self: &Arc<Self>, bytes: u64, live: &Live) -> Option<BytePermit> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if *used == 0 || used.saturating_add(bytes) <= self.bound {
+                *used = used.saturating_add(bytes);
+                return Some(BytePermit { budget: Arc::clone(self), bytes });
+            }
+            if live.is_cancelled() {
+                return None;
+            }
+            let (next, _) =
+                self.released.wait_timeout(used, Duration::from_millis(5)).unwrap_or_else(PoisonError::into_inner);
+            used = next;
+        }
     }
 }
 
@@ -534,7 +562,7 @@ fn process_decode(
     // reading and decoding the source twice. The claim is held until the CPU
     // closure settles, and the waiter re-enqueues to retry from the cache.
     let Some(inflight_guard) = inflight.begin(&key) else {
-        inflight.wait(&key);
+        inflight.wait_until(&key, &request.live);
         if !request.live.is_cancelled()
             && let Some(pool) = pool.upgrade()
         {
@@ -547,8 +575,15 @@ fn process_decode(
     // the child gate and the frame cap, not by the decode permit. Only the CPU
     // decode takes a permit, so a slow ffmpeg never starves image decodes.
     // Reserve the source bytes before reading them, so resident buffers stay
-    // under one budget instead of one per worker.
-    let source = source_budget.acquire(size);
+    // under one budget instead of one per worker. A video reserves its frame
+    // cap, not its much larger source file.
+    let reservation = match request.kind {
+        ThumbnailKind::Video => u64::try_from(video::FRAME_MAX).unwrap_or(u64::MAX),
+        ThumbnailKind::Image | ThumbnailKind::Svg => size,
+    };
+    let Some(source) = source_budget.acquire_live(reservation, &request.live) else {
+        return;
+    };
     if request.live.is_cancelled() {
         return;
     }
@@ -585,7 +620,15 @@ fn process_decode(
         if request.live.is_cancelled() {
             return;
         }
-        match decode::decode(&bytes, request.box_pixels).map_err(|error| error.reason().to_owned()) {
+        let decoded = catch_unwind(AssertUnwindSafe(|| decode::decode(&bytes, request.box_pixels)));
+        let result = match decoded {
+            Ok(result) => result.map_err(|error| error.reason().to_owned()),
+            Err(payload) => {
+                crate::log::error("thumbs", &format!("decode panicked: {}", crate::log::panic_message(&*payload)));
+                Err("decode panicked".to_owned())
+            }
+        };
+        match result {
             Ok(pixels) => {
                 if request.live.is_cancelled() {
                     return;
@@ -1408,6 +1451,57 @@ mod tests {
         drop(guard);
         assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok(), "settling the key releases the waiter");
         let _ = worker.join();
+    }
+
+    #[test]
+    fn a_cancelled_waiter_stops_waiting_for_an_in_flight_key() {
+        let inflight = super::InFlight::default();
+        let key = ThumbnailKey::new(
+            PathBuf::from("a.png"),
+            None,
+            10,
+            ThumbnailBox::from_cells(4, 2, 8, 16),
+            ThumbnailKind::Image,
+        );
+        let guard = inflight.begin(&key).expect("the first request claims the key");
+        let live = Live::new(SlotToken::new());
+        let cancelled = live.clone();
+        let waiting = inflight.clone();
+        let waited_key = key.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            waiting.wait_until(&waited_key, &cancelled);
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(Duration::from_millis(20)).is_err(), "the waiter blocks while owned");
+        live.cancel();
+        assert!(
+            receiver.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "cancelling the waiter releases it before the holder settles"
+        );
+        drop(guard);
+        let _ = worker.join();
+    }
+
+    #[test]
+    fn a_cancelled_budget_waiter_returns_without_reserving() {
+        let budget = super::ByteBudget::new(8);
+        let _held = budget.acquire(8);
+        let live = Live::new(SlotToken::new());
+        live.cancel();
+        assert!(budget.acquire_live(1, &live).is_none(), "a cancelled waiter takes no reservation");
+        assert_eq!(*budget.used.lock().expect("the budget locks"), 8, "the held reservation is untouched");
+    }
+
+    #[test]
+    fn a_large_source_is_accounted_at_its_full_size() {
+        let budget = super::ByteBudget::new(8);
+        let _big = budget.acquire(16);
+        assert_eq!(
+            *budget.used.lock().expect("the budget locks"),
+            16,
+            "a source larger than the bound is charged in full while resident"
+        );
     }
 
     #[test]

@@ -132,17 +132,14 @@ fn alt_enter_opens_the_dialog_on_the_focused_file() -> TestResult {
 }
 
 #[test]
-fn alt_enter_without_a_focus_toasts() -> TestResult {
+fn alt_enter_without_a_focus_seeds_the_first_entry() -> TestResult {
     let tree = Tree::new("none")?;
     let app = TestApp::new(100, 30);
     let _shell = build(&app, &tree);
     assert!(wait(&app, "alpha.txt"), "the listing settles");
     app.press("alt+enter");
-    let noticed = app.wait_until(Duration::from_secs(5), || {
-        app.advance(Duration::from_millis(20));
-        app.render().text().contains("Select a file or folder first.")
-    });
-    assert!(noticed, "the toast shows:\n{}", app.render().text());
+    assert!(wait(&app, "Properties"), "Properties seeds the first entry and opens:\n{}", app.render().text());
+    assert!(wait(&app, "modified"), "the seeded entry's facts land:\n{}", app.render().text());
     Ok(())
 }
 

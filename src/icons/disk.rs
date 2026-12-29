@@ -30,10 +30,10 @@ pub const ICON_DISK_BUDGET: u64 = 8 * 1024 * 1024;
 pub const ICON_ENTRY_MAX: usize = 1 << 20;
 
 /// The disk layout version, folded into the name and stored in the body.
-const DISK_VERSION: u32 = 2;
+const DISK_VERSION: u32 = 3;
 
 /// The layout marker the key hash starts with.
-pub(super) const ICON_DISK_LAYOUT: &[u8] = &[1, 0, 0, 0];
+pub(super) const ICON_DISK_LAYOUT: &[u8] = &[2, 0, 0, 0];
 
 /// The on-disk magic.
 const MAGIC: &[u8; 4] = b"TFMI";
@@ -176,7 +176,7 @@ fn fingerprint(key: &RasterKey) -> u64 {
     hash.feed(key.pixel_box().height().to_le_bytes().as_slice());
     hash.feed(key.pixel_box().width().to_le_bytes().as_slice());
     hash.feed(key.renderer_version().to_le_bytes().as_slice());
-    hash.feed(key.recipe().to_string().as_bytes());
+    key.recipe().feed_hash(&mut hash);
     hash.finish()
 }
 
@@ -254,7 +254,19 @@ mod tests {
     #[test]
     fn a_fixed_key_hashes_to_a_fixed_name() {
         let key = key("rs", 8, 16);
-        assert_eq!(IconDiskTier::file_name(&key), "fee31c421832f1eb.tfi");
+        assert_eq!(IconDiskTier::file_name(&key), "f92b42f25187d7f8.tfi");
+    }
+
+    #[test]
+    fn distinct_recipe_identities_hash_to_distinct_names() {
+        let first = key("rs", 8, 16);
+        let other_category = RasterKey::new(
+            &IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Generic },
+            PixelBox::new(8, 16).expect("the box is valid"),
+            "font-1",
+            2,
+        );
+        assert_ne!(IconDiskTier::file_name(&first), IconDiskTier::file_name(&other_category));
     }
 
     #[test]
@@ -338,7 +350,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         // Each body is 24 + 64 bytes; keep only the newest under a tiny budget.
-        let _store = DiskStore::open(root.path.clone(), 100, "tfi").expect("the store opens");
+        let _store = DiskStore::open(root.path.clone(), crate::cache::disk::ENTRY_OVERHEAD + 88, "tfi")
+            .expect("the store opens");
         let remaining = std::fs::read_dir(tier.root()).expect("the directory reads").flatten().count();
         assert_eq!(remaining, 1, "only the newest entry stays");
         let (newest, _) = entries.get(2).expect("the newest entry exists");

@@ -242,9 +242,13 @@ impl ShellState {
         self.context_page.as_ref()
     }
 
-    /// Replace the context document after an editor save.
+    /// Replace the context document after an editor save or deletion, and
+    /// repair any page focus the new document no longer projects.
     pub(crate) fn set_context_document(&mut self, document: crate::config::ContextMenuSettings) {
         self.context_menu = document;
+        if let Some(page) = &mut self.context_page {
+            page.repair_focus(&self.context_menu);
+        }
     }
 
     /// Restore the right-click document and drop the open editor page.

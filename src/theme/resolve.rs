@@ -77,6 +77,12 @@ impl TerminalThemeInput {
         })
     }
 
+    /// The appearance explicitly reported by the terminal, before inference.
+    #[must_use]
+    pub(crate) const fn explicit_mode(&self) -> Option<ResolvedMode> {
+        self.mode
+    }
+
     /// The terminal's 16 ANSI colors.
     #[must_use]
     pub const fn ansi(&self) -> &[Option<Color>; 16] {
@@ -536,6 +542,22 @@ mod tests {
 
         let light = resolve(&settings("github", ThemeMode::Light), &terminal).expect("light theme should resolve");
         assert_eq!(light.mode(), ResolvedMode::Light);
+    }
+
+    #[test]
+    fn system_mode_infers_appearance_from_the_background_when_no_mode_was_reported() {
+        let light = TerminalThemeInput::new().with_background(Color::from_rgb(250, 250, 250));
+        assert_eq!(light.explicit_mode(), None);
+        assert_eq!(light.mode(), Some(ResolvedMode::Light));
+        let resolution = resolve(&settings("system", ThemeMode::System), &light).expect("background derives a theme");
+        assert_eq!(resolution.mode(), ResolvedMode::Light);
+        assert!(resolution.theme().surface_base.relative_luminance() >= 0.5);
+
+        let dark = TerminalThemeInput::new().with_background(Color::from_rgb(10, 10, 10));
+        assert_eq!(
+            resolve(&settings("system", ThemeMode::System), &dark).expect("dark derives").mode(),
+            ResolvedMode::Dark
+        );
     }
 
     #[test]

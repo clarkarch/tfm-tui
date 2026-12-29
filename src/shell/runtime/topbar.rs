@@ -197,12 +197,8 @@ impl ShellRuntime {
             return;
         }
         // Any other toolbar control closes before the box opens.
-        for effect in self.state.transition(ShellEvent::CloseToolbar) {
-            self.apply_effect(cx.app(), effect);
-        }
-        for effect in self.state.transition(ShellEvent::FocusRegion(WorkspaceRegion::Files)) {
-            self.apply_effect(cx.app(), effect);
-        }
+        self.apply_state_event(cx, ShellEvent::CloseToolbar);
+        self.apply_state_event(cx, ShellEvent::FocusRegion(WorkspaceRegion::Files));
         let recursive = self.state.recursive_search();
         self.open_search(cx, String::new(), recursive);
     }

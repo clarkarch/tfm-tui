@@ -441,7 +441,7 @@ impl ShellState {
     ///
     /// A change may close a gate and hide the focused row. The first visible
     /// row takes over; an open field with no rows left reports no results.
-    fn revalidate_settings_focus(&mut self) {
+    pub(super) fn revalidate_settings_focus(&mut self) {
         let context = self.settings_context();
         let ShellMode::Menu { view, settings, .. } = &mut self.mode else {
             return;
@@ -457,7 +457,7 @@ impl ShellState {
             .filter(|selected| rows.iter().any(|row| row.id == *selected))
             .or_else(|| rows.first().map(|row| row.id));
         match selected {
-            Some(row) => focus.focus_column(SettingsColumn::row(row)),
+            Some(row) => focus.set_selected(row),
             None => {
                 if let SettingsFocus::Open { cursor, .. } = focus {
                     *cursor = SettingsCursor::NoResults;

@@ -36,6 +36,7 @@ use std::rc::Rc;
 
 /// The three mounted edge handles.
 pub(super) struct ResizeHandles {
+    proxy: AppProxy,
     sidebar: View,
     preview: View,
     terminal: View,
@@ -90,6 +91,7 @@ impl ResizeHandles {
             Rc::clone(&terminal_tinted),
         );
         Self {
+            proxy: proxy.clone(),
             sidebar,
             preview,
             terminal,
@@ -145,15 +147,46 @@ impl ResizeHandles {
     /// Apply the master gate and every layout allowance to the three handles.
     fn sync_visibility(&self) {
         let enabled = self.enabled.get();
-        self.sidebar.visible(enabled && self.sidebar_allowed.get());
-        self.preview.visible(enabled && self.preview_allowed.get());
+        let sidebar_visible = enabled && self.sidebar_allowed.get();
+        let preview_visible = enabled && self.preview_allowed.get();
+        self.sidebar.visible(sidebar_visible);
+        self.preview.visible(preview_visible);
         self.terminal.visible(enabled);
+        if !sidebar_visible {
+            self.unhover(ResizeEdge::Sidebar);
+        }
+        if !preview_visible {
+            self.unhover(ResizeEdge::Preview);
+        }
+        if !enabled {
+            self.unhover(ResizeEdge::Terminal);
+        }
+    }
+
+    /// The edge currently painted as hovered, for a mounted test.
+    #[cfg(test)]
+    pub(crate) fn hovered_edge(&self) -> Option<ResizeEdge> {
+        self.hovered.get()
     }
 
     /// Apply the master `resize-edges` gate.
     pub(super) fn set_enabled(&self, enabled: bool) {
         self.enabled.set(enabled);
         self.sync_visibility();
+    }
+
+    /// Clear one edge's hover paint when its handle becomes hidden.
+    fn unhover(&self, edge: ResizeEdge) {
+        if self.hovered.get() != Some(edge) {
+            return;
+        }
+        self.hovered.set(None);
+        self.handle(edge).bg(Color::TRANSPARENT);
+        if edge == ResizeEdge::Terminal {
+            self.terminal_tint.bg(Color::TRANSPARENT);
+            self.terminal_tinted.set(false);
+            let _ = self.proxy.send(RuntimeEvent::TerminalGripHover);
+        }
     }
 
     /// Recolor the active tint and repaint a hovered handle.
@@ -238,6 +271,7 @@ impl ShellView {
 
     /// Place every handle on its region edge.
     pub(super) fn apply_resize_layout(&self, layout: ShellLayout, viewport: ShellViewport, split: bool) {
+        self.last_layout.set(Some((layout, viewport, split)));
         let notice = u16::from(self.notice.is_shown());
         let terminal_open = self.terminal.is_visible();
         let drawer_rows = if terminal_open && !self.terminal_inside { layout.terminal_height() } else { 0 };
@@ -312,11 +346,45 @@ fn grip_extent(left: u16, width: u16, border: u16) -> (u16, u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::grip_extent;
+    use super::{ResizeHandles, grip_extent};
+    use crate::shell::resize::ResizeEdge;
+    use opentui::prelude::{AppProxy, Container, Edge, MouseEventKind, View, Widget};
+    use opentui::testing::TestApp;
 
     #[test]
     fn the_grip_stays_inside_an_outline_border() {
         assert_eq!(grip_extent(10, 40, 0), (10, 40), "Solid has no border to clear");
         assert_eq!(grip_extent(10, 40, 1), (11, 39), "Outline moves the grip one cell right");
+    }
+
+    #[test]
+    fn hiding_the_handles_clears_their_hover_paint() {
+        let app = TestApp::new(40, 10);
+        let proxy: AppProxy = app.proxy();
+        let close_tint = View::new(&app).absolute().position(Edge::Left, 0u32).position(Edge::Top, 0u32).size(4, 1);
+        let root = app.root();
+        root.add(&close_tint);
+        let handles = ResizeHandles::new(&app, &proxy, &close_tint);
+        handles.attach_workspace(&root);
+        root.add(&handles.terminal);
+        handles.place(ResizeEdge::Terminal, 0, 0, 4, 1, true);
+        handles.sync_visibility();
+        let _ = app.render();
+
+        app.mouse(MouseEventKind::Moved, 1, 0);
+        let _ = app.render();
+        assert_eq!(handles.hovered_edge(), Some(ResizeEdge::Terminal));
+        assert!(handles.terminal_tinted());
+
+        handles.set_enabled(false);
+        assert_eq!(handles.hovered_edge(), None, "the hidden handle drops its hover");
+        assert!(!handles.terminal_tinted(), "the close underlay loses the tint");
+        handles.set_enabled(true);
+        assert_eq!(handles.hovered_edge(), None, "showing it again does not restore a stale hover");
+        handles.place(ResizeEdge::Terminal, 0, 0, 4, 1, true);
+        handles.sync_visibility();
+        assert_eq!(handles.hovered_edge(), None);
+        handles.set_enabled(false);
+        assert!(!handles.terminal.is_visible());
     }
 }

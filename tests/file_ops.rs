@@ -159,23 +159,26 @@ fn empty_trash_partially_fails_and_keeps_the_survivor_info() {
     let tree = Tree::new("empty-partial").expect("tree");
     let locked = seed_root(&tree, "locked", &[]);
     let other = seed_root(&tree, "other", &["gone"]);
-    fs::create_dir(locked.files.join("keep")).expect("locked dir");
-    fs::write(locked.files.join("keep/child"), b"x").expect("child");
+    let keep = locked.files.join("keep");
+    fs::create_dir(&keep).expect("locked dir");
+    fs::write(keep.join("child"), b"x").expect("child");
     fs::write(locked.info.join("keep.trashinfo"), tfm::fs::trash::info_body(&tree.join("keep"))).expect("info");
-    fs::set_permissions(locked.files.join("keep"), fs::Permissions::from_mode(0o500)).expect("chmod");
+    fs::set_permissions(&keep, fs::Permissions::from_mode(0o500)).expect("chmod");
 
     let (engine, receiver) = engine();
     let job = EmptyTrashJob::new(vec![locked.clone(), other.clone()]);
     let _ = engine.submit(Job::EmptyTrash(job), Priority::Visible(0));
     let outcome = settle(&receiver);
-    fs::set_permissions(locked.files.join("keep"), fs::Permissions::from_mode(0o700)).expect("chmod back");
     if nix_is_root() {
         assert_eq!(outcome, Outcome::Done);
-        return;
+        assert!(!keep.exists(), "root removes the child from the locked directory");
+        assert!(!locked.info.join("keep.trashinfo").exists(), "the info clears with the removed entry");
+    } else {
+        fs::set_permissions(&keep, fs::Permissions::from_mode(0o700)).expect("chmod back");
+        assert!(matches!(outcome, Outcome::Partial(_)), "{outcome:?}");
+        assert!(keep.is_dir(), "the survivor stays");
+        assert!(locked.info.join("keep.trashinfo").is_file(), "its info stays restorable");
     }
-    assert!(matches!(outcome, Outcome::Partial(_)), "{outcome:?}");
-    assert!(locked.files.join("keep").is_dir(), "the survivor stays");
-    assert!(locked.info.join("keep.trashinfo").is_file(), "its info stays restorable");
     assert_eq!(fs::read_dir(&other.files).expect("files").count(), 0);
 }
 

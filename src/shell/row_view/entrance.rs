@@ -116,6 +116,8 @@ pub(super) struct RowEntrance {
     pending_leaving: Option<Vec<u32>>,
     /// The leaving span in frame order.
     leaving: Vec<u32>,
+    /// Whether a frozen replacement deferred a pool reshape.
+    shape_pending: bool,
 }
 
 impl Default for RowEntrance {
@@ -138,6 +140,7 @@ impl RowEntrance {
             entering: Vec::new(),
             pending_leaving: None,
             leaving: Vec::new(),
+            shape_pending: false,
         }
     }
 }
@@ -188,7 +191,11 @@ impl Rows {
     /// old document would blank the file area until release.
     #[allow(clippy::fn_params_excessive_bools, reason = "two independent facts from the sync pass")]
     pub(super) fn apply_shape_guard(&mut self, shape_changed: bool, pending_replacement: bool) {
-        if shape_changed && !pending_replacement {
+        if shape_changed {
+            self.entrance.shape_pending = true;
+        }
+        if self.entrance.shape_pending && !pending_replacement {
+            self.entrance.shape_pending = false;
             // A reshape clears the pool and canvas. Settle first so the guard
             // never unmounts Leaving slots mid-entrance.
             if self.entrance_running() {
@@ -819,6 +826,17 @@ mod tests {
             rows.settle_entrance();
         }
         assert!(!view.is_transitioning(), "the same input works after settle");
+    }
+
+    #[test]
+    fn a_deferred_shape_change_stays_pending_after_release() {
+        let (_app, view) = harness(4, true);
+        let mut rows = view.rows.borrow_mut();
+        let root = rows.pool.first().expect("a slot").root.clone();
+        rows.apply_shape_guard(true, true);
+        assert!(root.is_visible(), "the frozen pool keeps its rows");
+        rows.apply_shape_guard(false, false);
+        assert!(!root.is_visible(), "the deferred reshape runs when the release reports the same shape");
     }
 
     #[test]

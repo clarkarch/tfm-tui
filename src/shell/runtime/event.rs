@@ -82,6 +82,8 @@ pub(crate) enum RuntimeEvent {
     FolderPoll {
         /// The pane that owns the watch.
         side: PaneSide,
+        /// The pane identity that owns the watch.
+        pane_generation: u64,
         /// The arm generation.
         generation: u64,
     },
@@ -89,6 +91,8 @@ pub(crate) enum RuntimeEvent {
     FolderChangedDue {
         /// The pane that owns the watch.
         side: PaneSide,
+        /// The pane identity that owns the watch.
+        pane_generation: u64,
         /// The arm generation.
         generation: u64,
         /// The strongest change gathered.
@@ -475,11 +479,15 @@ pub(crate) enum RuntimeEvent {
     SpinnerTick {
         /// The pane whose spinner is running.
         side: PaneSide,
+        /// The pane identity that owns the spinner.
+        pane_generation: u64,
     },
     /// A debounced search came due.
     SearchDue {
         /// The pane that owns the search.
         side: PaneSide,
+        /// The pane identity that owns the search.
+        pane_generation: u64,
         /// The pane epoch that owns the search.
         epoch: u64,
         /// The stamped generation.
@@ -548,6 +556,8 @@ pub(crate) enum RuntimeEvent {
     ListingBatch {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The stamped listing generation.
@@ -561,6 +571,8 @@ pub(crate) enum RuntimeEvent {
     ListingFailed {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The stamped listing generation.
@@ -572,6 +584,8 @@ pub(crate) enum RuntimeEvent {
     LoadingPlaceholderDue {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The stamped listing generation.
@@ -687,6 +701,8 @@ pub(crate) enum RuntimeEvent {
     StatsDue {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The stamped listing generation.
@@ -696,6 +712,8 @@ pub(crate) enum RuntimeEvent {
     StatsSettled {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The stamped listing generation.

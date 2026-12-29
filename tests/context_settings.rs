@@ -6,7 +6,6 @@ use opentui::testing::TestApp;
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -757,8 +756,10 @@ fn the_arrows_sit_immediately_left_of_remove() -> TestResult {
     let tree = Tree::new("arrow-place")?;
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
-    let screen = app.render().text();
-    let entry = screen.lines().find(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
+    let frame = app.render();
+    let screen = frame.text();
+    let row = screen.lines().position(|line| line.contains("Copy") && line.contains("Remove")).expect("an entry row");
+    let entry = frame.row(u32::try_from(row).expect("row"));
     assert!(entry.contains("↑↓ Remove"), "both arrows sit against Remove: {entry}");
     let remove_x = entry[..entry.find("Remove").expect("the Remove cell")].chars().count() + "Remove".len();
     let gap = entry.chars().skip(remove_x).take_while(|character| *character == ' ').count();
@@ -1151,20 +1152,20 @@ fn the_enable_switch_flips_and_saves() -> TestResult {
 
 #[test]
 fn a_failed_save_is_reported_on_the_page() -> TestResult {
-    let tree = Tree::new("save-fail")?;
+    let mut tree = Tree::new("save-fail")?;
+    // Make config.toml's parent a regular file so the save fails with ENOTDIR
+    // for root and non-root alike, instead of relying on mode bits.
+    let blocked_parent = tree.home.join("blocked-config-parent");
+    fs::write(&blocked_parent, b"")?;
+    tree.config = blocked_parent.join("config.toml");
     let app = TestApp::new(120, 30);
     let _shell = open_page(&app, &tree);
     click_text(&app, "Extras");
-    // The writer creates its temporary file next to config.toml, so an
-    // unwritable home is a save that cannot land.
-    let config_dir = tree.home.clone();
-    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o500))?;
     click_row_arrow(&app, "Enable right-click menus", '‹');
     let noticed = app.wait_until(Duration::from_secs(5), || {
         app.advance(Duration::from_millis(20));
         app.render().text().contains("Settings not saved")
     });
-    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o700))?;
     assert!(noticed, "the failed save is visible:\n{}", app.render().text());
     Ok(())
 }

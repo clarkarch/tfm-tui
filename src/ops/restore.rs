@@ -21,7 +21,7 @@ pub(super) fn run(
     let original = info.original().map_err(|()| Fault::message("The Trash record is damaged."))?;
     let (parent_path, name) = split(&original)?;
     let root = dir::open_dir(Path::new("/"))?;
-    dir::create_dir_all_at(&root, &parent_path)?;
+    dir::create_dir_all_at_following(&root, &parent_path)?;
     let _parent = dir::open_dir(&parent_path)?;
     let metadata = stat::stat_at(&files, &job.files_name)?;
     let mut move_job =
@@ -35,7 +35,14 @@ pub(super) fn run(
         super::refuse_descendant(&job.root.files.join(&job.files_name), &target)?;
     }
     super::r#move::run(sink, devices, controls, &move_job)?;
-    trash::remove_info(&job.root, job.files_name.as_os_str())?;
+    // The payload already landed; a stale info cleanup is a warning, not a
+    // failed restore.
+    if let Err(error) = trash::remove_info(&job.root, job.files_name.as_os_str())
+        && error != rustix::io::Errno::NOENT
+    {
+        (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
+        return Err(Fault::partial(format!("Restored {}, but its Trash info stayed: {error}", original.display())));
+    }
     (sink)(OpEvent::Progress { id: job.id, copied: 1, total: 1, unit: ProgressUnit::Members });
     Ok(())
 }

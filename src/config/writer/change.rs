@@ -464,6 +464,25 @@ impl ConfigChange {
         }
     }
 
+    /// Whether the change affects how an existing preview renders.
+    #[must_use]
+    pub(crate) const fn is_preview_rendering(&self) -> bool {
+        matches!(
+            self,
+            Self::PreviewWrap(_)
+                | Self::PreviewLineNumbers(_)
+                | Self::PreviewMarkdownStyle(_)
+                | Self::PreviewInfo(_)
+                | Self::PreviewInfoDetails(_)
+                | Self::PreviewDivider(_)
+                | Self::PreviewEntryStyle(_)
+                | Self::PreviewFolderSummary(_)
+                | Self::PreviewTreeStyle(_)
+                | Self::PreviewTreeConnectorColor(_)
+                | Self::PreviewFolderIcons(_)
+        )
+    }
+
     #[allow(clippy::too_many_lines, reason = "one exhaustive value map keeps every config change in one place")]
     pub(super) fn toml_value(&self) -> Value {
         if let Some(text) = self.status_string() {

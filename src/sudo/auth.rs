@@ -91,6 +91,8 @@ pub enum Waiter {
     Relist {
         /// The pane that owns the load.
         side: PaneSide,
+        /// The pane identity that owns the load.
+        pane_generation: u64,
         /// The pane epoch that owns the load.
         epoch: u64,
         /// The screening listing generation.

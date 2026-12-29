@@ -200,6 +200,24 @@ const PAGE: usize = 64;
 /// Longest a streamed page waits before it is emitted.
 const PAGE_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Drain entries already parsed into the stream before a failed `getdents`.
+///
+/// `DirectoryStream` keeps the entries it parsed before the error in its own
+/// pending queue. Calling `next_page` again drains that queue without reading
+/// past it; a second call covers the case where the first error also filled
+/// the queue before returning. `usize::MAX` is safe because the stream reserves
+/// only the pending length.
+fn recover_pending_entries(stream: &mut dir::DirectoryStream) -> Vec<dir::DirEntryName> {
+    let mut recovered = Vec::new();
+    let mut probe = Vec::new();
+    if stream.next_page(usize::MAX, &mut probe).is_ok() {
+        recovered.extend(probe);
+        return recovered;
+    }
+    let _ = stream.next_page(usize::MAX, &mut recovered);
+    recovered
+}
+
 /// One metadata patch for a listed path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatUpdate {
@@ -281,6 +299,8 @@ pub fn scan_streamed(
         let exhausted = match stream.next_page(PAGE, &mut batch) {
             Ok(exhausted) => exhausted,
             Err(source) => {
+                let pending = recover_pending_entries(&mut stream);
+                page.extend(pending.into_iter().map(|entry| build_name_entry(&directory, path, entry)));
                 emit(std::mem::take(&mut page), true);
                 return Err(ListingError::Read { path: path.to_owned(), source });
             }
@@ -334,6 +354,8 @@ pub fn scan_streamed_with_stats(
         let exhausted = match stream.next_page(PAGE, &mut batch) {
             Ok(exhausted) => exhausted,
             Err(source) => {
+                let pending = recover_pending_entries(&mut stream);
+                page.extend(pending.into_iter().map(|entry| build_name_entry(&directory, path, entry)));
                 stat_names(&directory, &mut page);
                 emit(std::mem::take(&mut page), true);
                 return Err(ListingError::Read { path: path.to_owned(), source });
@@ -518,26 +540,34 @@ struct StatPatch {
     kind: Option<EntryKind>,
 }
 
+/// Whether one stat's mode has any execute bit.
+fn has_execute_bit(metadata: &Stat) -> bool {
+    metadata.st_mode & 0o111 != 0
+}
+
 /// Stat one bare name over an open directory.
 fn stat_one(directory: &OwnedFd, name: &Path) -> StatPatch {
     match stat::stat_at(directory, name) {
         Ok(metadata) => {
             let file_type = FileType::from_raw_mode(metadata.st_mode);
-            let kind = match file_type {
-                FileType::Symlink => Some(EntryKind::Symlink(symlink_target(directory, name))),
-                _ => None,
+            // A link's own lstat mode is 0777, so both the target kind and the
+            // execute bit must come from following it.
+            let (kind, executable) = if file_type == FileType::Symlink {
+                match stat::stat_at_following(directory, name) {
+                    Ok(target) => (
+                        Some(EntryKind::Symlink(symlink_kind_of(FileType::from_raw_mode(target.st_mode)))),
+                        has_execute_bit(&target),
+                    ),
+                    Err(_) => (Some(EntryKind::Symlink(SymlinkKind::Missing)), false),
+                }
+            } else {
+                (None, has_execute_bit(&metadata))
             };
             let access = match file_type {
                 FileType::Directory | FileType::Symlink => EntryAccess::from_probe(stat::writable_at(directory, name)),
                 _ => EntryAccess::Unknown,
             };
-            StatPatch {
-                access,
-                executable: metadata.st_mode & 0o111 != 0,
-                size: size_of(&metadata),
-                modified: stat::modified_time(&metadata),
-                kind,
-            }
+            StatPatch { access, executable, size: size_of(&metadata), modified: stat::modified_time(&metadata), kind }
         }
         Err(_) => StatPatch {
             access: EntryAccess::from_probe(stat::writable_at(directory, name)),
@@ -630,13 +660,13 @@ fn symlink_kind(directory: &OwnedFd, name: &Path) -> (SymlinkKind, EntryAccess) 
     (kind, EntryAccess::from_probe(stat::writable_at(directory, name)))
 }
 
-fn symlink_kind_at_path(path: &Path) -> (SymlinkKind, EntryAccess) {
+fn symlink_kind_at_path(path: &Path) -> (SymlinkKind, EntryAccess, bool) {
     match stat::stat(path) {
         Ok(metadata) => {
             let access = EntryAccess::from_probe(stat::writable(path));
-            (symlink_kind_of(FileType::from_raw_mode(metadata.st_mode)), access)
+            (symlink_kind_of(FileType::from_raw_mode(metadata.st_mode)), access, has_execute_bit(&metadata))
         }
-        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown),
+        Err(_) => (SymlinkKind::Missing, EntryAccess::Unknown, false),
     }
 }
 
@@ -652,15 +682,18 @@ fn size_of(metadata: &Stat) -> Option<u64> {
 #[must_use]
 pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry> {
     let metadata = stat::lstat(path).ok()?;
-    let (kind, access) = match FileType::from_raw_mode(metadata.st_mode) {
-        FileType::Directory => (EntryKind::Directory, EntryAccess::from_probe(stat::writable(path))),
-        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown),
+    let file_type = FileType::from_raw_mode(metadata.st_mode);
+    let (kind, access, executable) = match file_type {
+        FileType::Directory => {
+            (EntryKind::Directory, EntryAccess::from_probe(stat::writable(path)), has_execute_bit(&metadata))
+        }
+        FileType::RegularFile => (EntryKind::File, EntryAccess::Unknown, has_execute_bit(&metadata)),
         FileType::Symlink => {
-            let (kind, access) = symlink_kind_at_path(path);
-            (EntryKind::Symlink(kind), access)
+            let (kind, access, executable) = symlink_kind_at_path(path);
+            (EntryKind::Symlink(kind), access, executable)
         }
         FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice | FileType::Unknown => {
-            (EntryKind::Other, EntryAccess::Unknown)
+            (EntryKind::Other, EntryAccess::Unknown, has_execute_bit(&metadata))
         }
     };
     let name = path.file_name().map_or_else(|| path.as_os_str().to_owned(), OsStr::to_owned);
@@ -671,7 +704,7 @@ pub fn virtual_entry(path: &Path, modified: Option<SystemTime>) -> Option<Entry>
         access,
         size: size_of(&metadata),
         modified: modified.or_else(|| stat::modified_time(&metadata)),
-        executable: metadata.st_mode & 0o111 != 0,
+        executable,
     })
 }
 
@@ -900,6 +933,47 @@ mod tests {
     }
 
     #[test]
+    fn a_symlink_executable_bit_comes_from_its_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let program = tree.path("program");
+        let plain = tree.path("plain");
+        fs::write(&program, b"x").expect("the program should be written");
+        fs::write(&plain, b"x").expect("the plain file should be written");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the program mode");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("the plain mode");
+        std::os::unix::fs::symlink("program", tree.path("link-program")).expect("the executable link");
+        std::os::unix::fs::symlink("plain", tree.path("link-plain")).expect("the plain link");
+        std::os::unix::fs::symlink("missing", tree.path("link-broken")).expect("the broken link");
+
+        let entries = read_directory(&tree.root).expect("the directory should list");
+        let executable = |name: &str| {
+            entries.iter().find(|entry| entry.name.to_str() == Some(name)).expect("the entry is kept").executable
+        };
+
+        assert!(executable("link-program"), "the target mode marks the link executable");
+        assert!(!executable("link-plain"), "the link's own 0777 mode must not win");
+        assert!(!executable("link-broken"), "a broken link has no executable target");
+    }
+
+    #[test]
+    fn a_virtual_symlink_entry_reads_the_target_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TempTree::new();
+        let program = tree.path("program");
+        fs::write(&program, b"x").expect("the program should be written");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the mode should be set");
+        let link = tree.path("link");
+        std::os::unix::fs::symlink("program", &link).expect("the symlink should be created");
+
+        let entry = super::virtual_entry(&link, None).expect("the entry builds");
+
+        assert!(entry.executable, "the link reports its target's mode, not its own");
+    }
+
+    #[test]
     fn a_stat_pass_marks_a_writable_directory_writable() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -926,7 +1000,9 @@ mod tests {
         let entries = read_directory(&tree.root).expect("the directory should list");
         let entry = entries.iter().find(|entry| entry.name.to_str() == Some("locked")).expect("the folder is listed");
 
-        assert_eq!(entry.access, EntryAccess::ReadOnly);
+        let expected =
+            if rustix::process::getuid().as_raw() == 0 { EntryAccess::Writable } else { EntryAccess::ReadOnly };
+        assert_eq!(entry.access, expected, "root passes the effective access probe despite 0555");
     }
 
     #[test]
@@ -942,7 +1018,9 @@ mod tests {
 
         let mut entries = read_directory(&tree.root).expect("the directory should list");
         let index = entries.iter().position(|entry| entry.name.to_str() == Some("link")).expect("the link is listed");
-        assert_eq!(entries[index].access, EntryAccess::ReadOnly);
+        let expected =
+            if rustix::process::getuid().as_raw() == 0 { EntryAccess::Writable } else { EntryAccess::ReadOnly };
+        assert_eq!(entries[index].access, expected, "the link reports its target's effective access");
         let broken =
             entries.iter().find(|entry| entry.name.to_str() == Some("broken")).expect("the broken link is listed");
         assert_eq!(broken.access, EntryAccess::Unknown, "a broken link has no target access");
@@ -950,7 +1028,7 @@ mod tests {
         let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
         super::stat_names(&directory, &mut entries);
 
-        assert_eq!(entries[index].access, EntryAccess::ReadOnly, "the later pass writes the same target answer");
+        assert_eq!(entries[index].access, expected, "the later pass writes the same target answer");
     }
 
     #[test]
@@ -967,8 +1045,17 @@ mod tests {
 
         let updates = super::stat_entries(&directory, &names);
 
-        assert_eq!(updates[0].access, EntryAccess::ReadOnly, "EACCES reads locked, not unknown");
-        assert_eq!(updates[0].size, None, "the stat still failed");
+        if rustix::process::getuid().as_raw() != 0 {
+            assert_eq!(updates[0].access, EntryAccess::ReadOnly, "EACCES reads locked, not unknown");
+            assert_eq!(updates[0].size, None, "the stat still failed");
+        } else {
+            assert_eq!(
+                updates[0].access,
+                EntryAccess::Unknown,
+                "root stats the regular file despite the locked folder"
+            );
+            assert_eq!(updates[0].size, Some(1), "root needs no search bit to stat the inner file");
+        }
     }
 
     #[test]
@@ -1212,6 +1299,23 @@ mod tests {
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].0, Vec::new());
         assert!(pages[0].1);
+    }
+
+    #[test]
+    fn pending_entries_left_after_a_partial_page_are_recovered() {
+        let tree = TempTree::new();
+        for name in ["one", "two", "three"] {
+            fs::write(tree.path(name), b"x").expect("the file should be written");
+        }
+        let directory = crate::sys::dir::open_dir(&tree.root).expect("the directory should open");
+        let mut stream = crate::sys::dir::DirectoryStream::from_fd(directory);
+        let mut first = Vec::new();
+        let _ = stream.next_page(1, &mut first).expect("the first page reads");
+        assert_eq!(first.len(), 1);
+
+        let recovered = super::recover_pending_entries(&mut stream);
+
+        assert_eq!(first.len() + recovered.len(), 3, "the rest of the parsed entries are not dropped");
     }
 
     #[test]

@@ -836,17 +836,29 @@ fn undo_a_replace_restores_the_victim() -> TestResult {
     fs::create_dir(tree.0.join("sub"))?;
     fs::write(tree.0.join("sub/alpha.txt"), b"victim")?;
     let app = TestApp::new(120, 30);
-    let _shell = build(&app, &tree);
+    let shell = build(&app, &tree);
     app.press("down");
     app.press("down");
     app.press("ctrl+c");
     app.press("ctrl+l");
     app.type_text(&tree.0.join("sub").display().to_string());
+    let settled = shell.settled_count();
     app.press("enter");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("alpha.txt")));
+    assert!(
+        app.wait_until(Duration::from_secs(5), || {
+            shell.settled_count() > settled
+                && app.render().text().lines().next().is_some_and(|line| line.contains("> sub"))
+        }),
+        "the path commit navigates into sub:\n{}",
+        app.render().text()
+    );
     app.press("down");
     app.press("ctrl+v");
-    assert!(app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")));
+    assert!(
+        app.wait_until(Duration::from_secs(5), || app.render().text().contains("Keep Both")),
+        "the paste raises the collision:\n{}",
+        app.render().text()
+    );
     app.press("up");
     app.press("enter");
     assert!(

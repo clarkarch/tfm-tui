@@ -400,8 +400,8 @@ impl ContextPage {
     }
 
     fn entries<'a>(&'a self, document: &'a ContextMenuSettings) -> &'a [MenuEntry] {
-        match self.submenu.and_then(|id| document.submenu(id)) {
-            Some(submenu) => &submenu.entries,
+        match self.submenu {
+            Some(id) => document.submenu(id).map_or(&[], |submenu| submenu.entries.as_slice()),
             None => document.layout().surface(self.surface),
         }
     }
@@ -422,7 +422,7 @@ impl ContextPage {
 
     /// Moves focus to a row the projection still contains after a structural
     /// edit, so the next key never acts on a shifted index.
-    fn repair_focus(&mut self, document: &ContextMenuSettings) {
+    pub fn repair_focus(&mut self, document: &ContextMenuSettings) {
         let rows = self.rows(document);
         if self.focus.is_some_and(|focus| rows.contains(&focus)) {
             return;
@@ -436,22 +436,21 @@ impl ContextPage {
         let entries = self.entries(document);
         let present: Vec<MenuCommand> = entries.iter().filter_map(|entry| entry.command()).collect();
         let mut choices = Vec::new();
+        for command in BuiltinCommand::ALL {
+            if !command.available() || !command.applies_to(self.surface) {
+                continue;
+            }
+            if present.contains(&MenuCommand::Builtin(command)) {
+                continue;
+            }
+            choices.push(InsertChoice::Builtin(command));
+        }
+        for command in document.commands() {
+            if command.surfaces.contains(&self.surface) && !present.contains(&MenuCommand::Custom(command.session)) {
+                choices.push(InsertChoice::Custom(command.session));
+            }
+        }
         if self.submenu.is_none() {
-            for command in BuiltinCommand::ALL {
-                if !command.available() || !command.applies_to(self.surface) {
-                    continue;
-                }
-                if present.contains(&MenuCommand::Builtin(command)) {
-                    continue;
-                }
-                choices.push(InsertChoice::Builtin(command));
-            }
-            for command in document.commands() {
-                if command.surfaces.contains(&self.surface) && !present.contains(&MenuCommand::Custom(command.session))
-                {
-                    choices.push(InsertChoice::Custom(command.session));
-                }
-            }
             for submenu in document.submenus() {
                 if submenu.surfaces.contains(&self.surface)
                     && !entries.iter().any(|entry| entry == &MenuEntry::Submenu(submenu.session))
@@ -474,9 +473,7 @@ impl ContextPage {
         });
         // These rows repeat, so they never leave Available. They sit below the
         // item rows instead of taking the top slots.
-        if self.submenu.is_none() {
-            choices.push(InsertChoice::CustomCommand);
-        }
+        choices.push(InsertChoice::CustomCommand);
         choices.push(InsertChoice::Divider);
         choices.push(InsertChoice::Blank);
         choices
@@ -604,12 +601,14 @@ impl ContextPage {
 
     /// Resets one surface.
     pub fn reset_surface(&mut self, document: &mut ContextMenuSettings) -> PageChange {
-        if let Some(id) = self.submenu
-            && let Some(index) = document.submenus().iter().position(|submenu| submenu.session == id)
-        {
-            document.submenus_mut()[index].entries.clear();
+        if let Some(id) = self.submenu {
+            if let Some(index) = document.submenus().iter().position(|submenu| submenu.session == id) {
+                document.submenus_mut()[index].entries.clear();
+                self.repair_focus(document);
+                return PageChange { document: document.clone(), notice: Some("Submenu cleared.".to_owned()) };
+            }
             self.repair_focus(document);
-            return PageChange { document: document.clone(), notice: Some("Submenu cleared.".to_owned()) };
+            return PageChange { document: document.clone(), notice: None };
         }
         document.reset_surface(self.surface);
         self.repair_focus(document);
@@ -687,7 +686,7 @@ impl ContextPage {
             ContextRow::Slot(_) => ("Insert Here".to_owned(), "Open the list of rows to add.".to_owned()),
             ContextRow::ReorderTitle => (
                 if self.submenu.is_some() { "Submenu".to_owned() } else { "Right-click menu".to_owned() },
-                "The active rows. Space removes a row; ↑/↓ moves it.".to_owned(),
+                "The active rows. Space removes a row; Shift+↑/↓ moves it.".to_owned(),
             ),
             ContextRow::Insert(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Available(InsertChoice::CustomCommand) => {
@@ -699,7 +698,7 @@ impl ContextPage {
             ),
             ContextRow::Available(choice) => (label_of_choice(choice, document), "Insert this row.".to_owned()),
             ContextRow::Entry { entry, .. } => {
-                (label_of(entry, document, "Divider"), "Space removes this row; ↑/↓ moves it.".to_owned())
+                (label_of(entry, document, "Divider"), "Space removes this row; Shift+↑/↓ moves it.".to_owned())
             }
             ContextRow::SubmenuLabel => (
                 self.submenu
@@ -711,7 +710,14 @@ impl ContextPage {
             ContextRow::GapBeforeAvailable | ContextRow::GapBeforeReset | ContextRow::GapBeforeResetAll => {
                 ("Gap".to_owned(), "A blank separator. It never takes focus.".to_owned())
             }
-            ContextRow::Reset => ("Reset This Menu".to_owned(), "Restore this surface's default rows.".to_owned()),
+            ContextRow::Reset => {
+                let help = if self.submenu.is_some() {
+                    "Clear every row in this submenu."
+                } else {
+                    "Restore this surface's default rows."
+                };
+                ("Reset This Menu".to_owned(), help.to_owned())
+            }
             ContextRow::ResetAll => {
                 ("Reset All Menus…".to_owned(), "Restore every menu and remove every custom command.".to_owned())
             }
@@ -1229,5 +1235,55 @@ mod footer_tests {
             row,
             ContextRow::Available(super::InsertChoice::Builtin(crate::config::BuiltinCommand::NewFile))
         )));
+    }
+    #[test]
+    fn a_submenu_page_offers_commands_and_repeatable_rows() {
+        let page = ContextPage::new();
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("x".to_owned(), "X".to_owned());
+        submenu.entries = vec![crate::config::MenuEntry::builtin(crate::config::context_menu::BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        let mut page = page;
+        page.enter_submenu(id);
+        let choices = page.available(&document);
+        assert!(!choices.contains(&super::InsertChoice::Builtin(crate::config::context_menu::BuiltinCommand::Open)));
+        assert!(choices.contains(&super::InsertChoice::Builtin(crate::config::context_menu::BuiltinCommand::Copy)));
+        assert!(choices.contains(&super::InsertChoice::CustomCommand));
+        assert!(choices.contains(&super::InsertChoice::Divider));
+        assert!(choices.contains(&super::InsertChoice::Blank));
+        let menu = page.insert_menu(&document);
+        assert!(!menu.contains(&super::InsertChoice::Submenu));
+    }
+
+    #[test]
+    fn a_stale_submenu_page_never_shows_or_resets_the_main_surface() {
+        let mut document = ContextMenuSettings::default();
+        let mut submenu = crate::config::context_menu::Submenu::new("stale".to_owned(), "Stale".to_owned());
+        submenu.entries = vec![crate::config::MenuEntry::builtin(crate::config::context_menu::BuiltinCommand::Open)];
+        let id = submenu.session;
+        document.add_submenu(submenu);
+        let mut page = ContextPage::new();
+        page.enter_submenu(id);
+        let index = document.submenus().iter().position(|submenu| submenu.session == id).expect("submenu");
+        document.submenus_mut()[index].session = crate::config::context_menu::SubmenuId::stray();
+        let rows = page.rows(&document);
+        assert!(rows.iter().all(|row| !matches!(row, ContextRow::Entry { .. })), "no main-surface entries project");
+        let before = document.layout().surface(crate::config::MenuSurface::Files).to_vec();
+        page.reset_surface(&mut document);
+        assert_eq!(
+            document.layout().surface(crate::config::MenuSurface::Files),
+            before,
+            "the main layout is untouched"
+        );
+    }
+
+    #[test]
+    fn the_entry_footer_names_the_reorder_keys() {
+        let mut page = ContextPage::new();
+        let document = ContextMenuSettings::default();
+        let entry = document.layout().surface(crate::config::MenuSurface::Files)[0];
+        page.set_focus(Some(ContextRow::Entry { index: 0, entry }));
+        assert!(page.footer(&document).help.contains("Shift+↑/↓"));
     }
 }

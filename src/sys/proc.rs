@@ -197,6 +197,146 @@ pub fn set_nonblock<Fd: AsFd>(fd: &Fd) -> Result<(), Errno> {
     fcntl_setfl(fd, flags | OFlags::NONBLOCK)
 }
 
+/// One child's captured streams and settlement.
+#[derive(Debug)]
+pub struct ChildOutput {
+    /// The exit status, or `None` when the deadline killed the child.
+    pub status: Option<ExitStatus>,
+    /// Captured stdout bytes, capped at the caller's limit.
+    pub stdout: Vec<u8>,
+    /// Captured stderr bytes, capped at the caller's limit.
+    pub stderr: Vec<u8>,
+    /// Whether the deadline expired.
+    pub timed_out: bool,
+}
+
+/// Reads a spawned child's piped stdout and stderr until exit or `deadline`.
+///
+/// The child should own its process group so a deadline kill reaches its
+/// children. Draining keeps reading both pipes while the child runs, so a
+/// chatty child cannot block on a full pipe, and each stream keeps at most
+/// `cap` bytes while the rest is drained.
+///
+/// # Errors
+///
+/// [`ProcError::Io`] when the child has no piped stream, or the error of the
+/// failing poll, read, or wait.
+pub fn collect_output(child: &mut Child, deadline: Duration, cap: usize) -> Result<ChildOutput, ProcError> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_open = stdout.is_some();
+    let err_open = stderr.is_some();
+    if let Some(pipe) = &stdout {
+        set_nonblock(pipe)?;
+    }
+    if let Some(pipe) = &stderr {
+        set_nonblock(pipe)?;
+    }
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut out_done = !out_open;
+    let mut err_done = !err_open;
+    let started = Instant::now();
+    let mut timed_out = false;
+    while !out_done || !err_done {
+        let elapsed = started.elapsed();
+        if elapsed >= deadline {
+            timed_out = true;
+            break;
+        }
+        let remaining = deadline.saturating_sub(elapsed);
+        let timespec = Timespec::try_from(remaining).map_err(|_| ProcError::Syscall(Errno::INVAL))?;
+        let mut out_ready = false;
+        let mut err_ready = false;
+        {
+            let mut descriptors: Vec<PollFd<'_>> = Vec::new();
+            if !out_done && let Some(pipe) = &stdout {
+                descriptors.push(PollFd::new(pipe, PollFlags::IN));
+            }
+            if !err_done && let Some(pipe) = &stderr {
+                descriptors.push(PollFd::new(pipe, PollFlags::IN));
+            }
+            let polled = match poll(&mut descriptors, Some(&timespec)) {
+                Ok(count) => count,
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(ProcError::Syscall(error)),
+            };
+            if polled == 0 {
+                timed_out = true;
+                break;
+            }
+            let ready = |index: usize| {
+                descriptors.get(index).map(PollFd::revents).is_some_and(|flags| {
+                    flags.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+                })
+            };
+            if !out_done && stdout.is_some() {
+                out_ready = ready(0);
+                if !err_done && stderr.is_some() {
+                    err_ready = ready(1);
+                }
+            } else if !err_done && stderr.is_some() {
+                err_ready = ready(0);
+            }
+        }
+        if out_ready && let Some(pipe) = &stdout {
+            out_done = read_pipe_into(pipe, &mut out, cap)?;
+        }
+        if err_ready && let Some(pipe) = &stderr {
+            err_done = read_pipe_into(pipe, &mut err, cap)?;
+        }
+    }
+    let status = if timed_out {
+        stop_child_group(child)?;
+        None
+    } else {
+        let mut status = None;
+        loop {
+            if let Some(exit) = child.try_wait()? {
+                status = Some(exit);
+                break;
+            }
+            if started.elapsed() >= deadline {
+                timed_out = true;
+                stop_child_group(child)?;
+                break;
+            }
+            time::sleep(Duration::from_millis(2))?;
+        }
+        status
+    };
+    Ok(ChildOutput { status, stdout: out, stderr: err, timed_out })
+}
+
+/// Kills a child's process group and reaps the child itself.
+fn stop_child_group(child: &mut Child) -> Result<(), ProcError> {
+    let _ = kill_group(child.id());
+    let _ = kill_and_wait(child)?;
+    Ok(())
+}
+
+/// Reads available bytes from a nonblocking pipe, discarding past `cap`.
+fn read_pipe_into<Fd: AsFd>(pipe: &Fd, out: &mut Vec<u8>, cap: usize) -> Result<bool, ProcError> {
+    let mut chunk = [0_u8; READ_CHUNK];
+    loop {
+        match read(pipe, chunk.as_mut_slice()) {
+            Ok(0) => return Ok(true),
+            Ok(count) => {
+                let room = cap.saturating_sub(out.len());
+                if room > 0 {
+                    let keep = room.min(count);
+                    if let Some(bytes) = chunk.get(..keep) {
+                        out.extend_from_slice(bytes);
+                    }
+                }
+            }
+            Err(Errno::INTR) => {}
+            Err(error) if error == Errno::WOULDBLOCK || error == Errno::AGAIN => return Ok(false),
+            Err(error) => return Err(ProcError::Syscall(error)),
+        }
+    }
+}
+
 /// Waits until `fd` is readable or `timeout` elapses.
 ///
 /// A signal restarts the wait, so the remaining time is recomputed, not reused.
@@ -366,6 +506,16 @@ mod tests {
         let status = read_status_bytes().expect("the status should read");
         assert!(status.windows(5).any(|window| window == b"Name:"));
         assert!(status.len() <= super::STATUS_READ_MAX);
+    }
+
+    #[test]
+    fn collected_output_is_capped_and_drained_while_the_child_runs() {
+        let mut child = spawn_piped(Path::new("sh"), &[OsStr::new("-c"), OsStr::new("printf %04000d 0")])
+            .expect("the child should spawn");
+        let output = super::collect_output(&mut child, Duration::from_secs(5), 16).expect("the capture works");
+        assert_eq!(output.stdout.len(), 16);
+        assert!(output.status.is_some_and(|status| status.success()));
+        assert!(!output.timed_out);
     }
 
     #[test]

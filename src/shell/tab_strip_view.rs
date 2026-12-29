@@ -26,8 +26,8 @@
 //!
 //! - Chips shrink from [`TAB_CHIP_MAX_W`] down to [`TAB_CHIP_MIN_W`]; below
 //!   that the strip keeps a window that always contains the active chip.
-//! - The close slot sits after the label and reserves two cells whether the
-//!   icon is shown or not, so revealing it never shifts the following chips.
+//! - The close slot leads the chip and reserves two cells whether the icon is
+//!   shown or not, so revealing it never shifts the label or following chips.
 //! - The close and plus controls present their semantic roles through the icon
 //!   runtime in the standard two-cell slot, flattening onto the surface they
 //!   sit on; the plus is centered in the new-tab button.
@@ -54,7 +54,7 @@ use crate::icons::view::IconView;
 use crate::shell::label;
 use crate::theme::ResolvedTheme;
 use opentui::prelude::{
-    Align, App, AppProxy, Container, Edge, Justify, MouseButton, MouseEventKind, MousePointer, Text, View, Widget,
+    Align, App, AppProxy, Container, Justify, MouseButton, MouseEventKind, MousePointer, Text, View, Widget,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -132,16 +132,26 @@ pub(crate) fn tab_strip_layout(avail: u16, count: usize, active: usize) -> TabSt
     }
     let tabs = u16::try_from(count).unwrap_or(u16::MAX);
     let per = avail.saturating_sub(TAB_NEW_BTN_W).saturating_sub(tabs) / tabs.max(1);
-    let width = per.clamp(TAB_CHIP_MIN_W, TAB_CHIP_MAX_W);
-    let total = width.saturating_mul(tabs).saturating_add(tabs).saturating_add(TAB_NEW_BTN_W);
-    if total <= avail || width > TAB_CHIP_MIN_W {
+    if per >= TAB_CHIP_MIN_W {
+        let width = per.min(TAB_CHIP_MAX_W);
         return TabStripLayout { widths: vec![width; count], start: 0, end: count };
     }
     // At the minimum, one gap per chip plus the plus button bounds the window.
-    let fit = usize::from(avail.saturating_sub(TAB_NEW_BTN_W) / (TAB_CHIP_MIN_W + 1)).max(1).min(count);
-    let start =
-        if active < fit { 0 } else { active.saturating_add(1).saturating_sub(fit).min(count.saturating_sub(fit)) };
-    TabStripLayout { widths: vec![TAB_CHIP_MIN_W; count], start, end: start.saturating_add(fit) }
+    let cap = avail.saturating_sub(TAB_NEW_BTN_W);
+    let mut fit = usize::from(cap / (TAB_CHIP_MIN_W + 1)).max(1).min(count);
+    if cap == 0 {
+        fit = 0;
+    }
+    let width =
+        if fit == 0 { 0 } else { (cap / u16::try_from(fit).unwrap_or(u16::MAX)).saturating_sub(1).min(TAB_CHIP_MIN_W) };
+    let start = if fit == 0 {
+        active.min(count)
+    } else if active < fit {
+        0
+    } else {
+        active.saturating_add(1).saturating_sub(fit).min(count.saturating_sub(fit))
+    };
+    TabStripLayout { widths: vec![width; count], start, end: start.saturating_add(fit) }
 }
 
 /// The live strip projection.
@@ -436,14 +446,14 @@ impl TabStripView {
 
     /// Mount one chip: close slot, label, and its pointer wiring.
     fn mount_chip(&mut self, paint: &TabStripPaint<'_>, id: u64, index: usize, title: &str, width: u16, count: usize) {
-        let title_width = width.saturating_sub(CHIP_PAD).saturating_sub(CLOSE_SLOT_W);
+        let title_width = width.saturating_sub(CLOSE_SLOT_W).saturating_sub(CHIP_PAD);
         let label = Text::new(paint.app, label::truncate_right(paint.app, title, title_width))
             .truncate(true)
             .max_width(title_width)
             .grow(1.0)
             .selectable(false);
-        // The close slot comes last and always reserves its two cells, so
-        // revealing it never shifts the label or the chips after it.
+        // The close control leads the chip and always reserves its two cells,
+        // so revealing it never shifts the label or the chips after it.
         let close = IconView::new(paint.app, CLOSE_ICON_SLOT.width(), CLOSE_ICON_SLOT.height());
         close.slot().visible(false);
         let close_wrap = View::new(paint.app)
@@ -453,13 +463,9 @@ impl TabStripView {
             .justify(Justify::Center)
             .align_items(Align::Center);
         close_wrap.child(close.slot());
-        let chip = View::new(paint.app)
-            .row()
-            .height(1)
-            .width(width)
-            .padding_edge(Edge::Left, CHIP_PAD)
-            .mouse_pointer(MousePointer::POINTER);
-        chip.child(&label).child(&close_wrap);
+        let chip = View::new(paint.app).row().height(1).width(width).mouse_pointer(MousePointer::POINTER);
+        let gap = View::new(paint.app).width(CHIP_PAD).height(1);
+        chip.child(&close_wrap).child(&gap).child(&label);
 
         let target = Rc::new(Cell::new(ChipTarget::Tab(index)));
         let close_shown = Rc::new(Cell::new(false));
@@ -686,8 +692,8 @@ fn wire_chip_pointer(chip: &View, close_wrap: &View, wire: ChipWire) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHIP_PAD, CLOSE_SLOT_W, DragState, TAB_CHIP_MAX_W, TAB_CHIP_MIN_W, TabInput, TabStripModel, TabStripPaint,
-        TabStripView, tab_strip_layout,
+        CHIP_PAD, CLOSE_SLOT_W, DragState, TAB_CHIP_MAX_W, TAB_CHIP_MIN_W, TAB_NEW_BTN_W, TabInput, TabStripModel,
+        TabStripPaint, TabStripView, tab_strip_layout,
     };
     use crate::icons::IconSettings;
     use crate::icons::runtime::IconRuntime;
@@ -982,6 +988,27 @@ mod tests {
     }
 
     #[test]
+    fn narrow_strips_never_overflow_the_available_width() {
+        for avail in 4..=40u16 {
+            for count in 1..=5usize {
+                for active in 0..count {
+                    let layout = tab_strip_layout(avail, count, active);
+                    let shown = layout.end.saturating_sub(layout.start);
+                    let width = layout.widths.get(layout.start).copied().unwrap_or(0);
+                    let total = width
+                        .saturating_mul(u16::try_from(shown).unwrap_or(u16::MAX))
+                        .saturating_add(u16::try_from(shown).unwrap_or(u16::MAX))
+                        .saturating_add(TAB_NEW_BTN_W);
+                    assert!(total <= avail, "avail {avail}, count {count}, active {active}: {layout:?}");
+                    if shown > 0 {
+                        assert!(layout.start <= active && active < layout.end, "the active chip stays visible");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_empty_strip_has_no_window() {
         let layout = tab_strip_layout(80, 0, 0);
         assert_eq!(layout.widths, Vec::<u16>::new());
@@ -989,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn the_close_slot_sits_after_the_label_and_keeps_its_two_cells() {
+    fn the_close_slot_leads_the_chip_and_keeps_its_two_cells() {
         let app = TestApp::new(80, 10);
         let (strip, _) = mounted_strip(&app, Some(0));
 
@@ -1000,12 +1027,8 @@ mod tests {
         assert_eq!(f64::from(chip_rect.width), f64::from(TAB_CHIP_MAX_W));
         assert_eq!(f64::from(close_rect.width), f64::from(CLOSE_SLOT_W), "the close slot keeps its reserved width");
         assert!(
-            label_rect.screen_x >= chip_rect.screen_x + 1.0,
-            "the label follows the chip pad: {label_rect:?} in {chip_rect:?}"
-        );
-        assert!(
-            close_rect.screen_x >= label_rect.screen_x + f64::from(label_rect.width),
-            "the close slot starts after the label: {close_rect:?} vs {label_rect:?}"
+            label_rect.screen_x >= close_rect.screen_x + f64::from(close_rect.width),
+            "the label follows the close slot: {label_rect:?} vs {close_rect:?}"
         );
         assert!(
             close_rect.screen_x + f64::from(close_rect.width) <= chip_rect.screen_x + f64::from(chip_rect.width),
@@ -1016,23 +1039,23 @@ mod tests {
     }
 
     #[test]
-    fn the_close_slot_is_flush_with_the_chip_right_edge() {
+    fn the_close_slot_is_flush_with_the_chip_left_edge() {
         for title in ["x", "a very long tab title that must truncate"] {
             let app = TestApp::new(80, 10);
             let (strip, _) = mounted_strip_titled(&app, &[title, "other"], Some(0));
             let chip = strip.chips.first().expect("the first chip mounts");
             let chip_rect = chip.root.rect();
             let close_rect = chip.close.slot().rect();
-            let chip_right = chip_rect.screen_x + f64::from(chip_rect.width);
-            let close_right = close_rect.screen_x + f64::from(close_rect.width);
+            let close_left = close_rect.screen_x;
+            let chip_left = chip_rect.screen_x;
             assert!(
-                (close_right - chip_right).abs() < 0.001,
-                "the close slot is flush for {title:?}: {close_rect:?} vs {chip_rect:?}"
+                (close_left - chip_left).abs() < 0.001,
+                "the close slot sits at the chip's left content edge for {title:?}: {close_rect:?} vs {chip_rect:?}"
             );
             assert_eq!(
                 chip.label.rect().screen_x,
-                chip_rect.screen_x + 1.0,
-                "the label stays left-aligned after the chip pad for {title:?}"
+                close_rect.screen_x + f64::from(close_rect.width) + f64::from(CHIP_PAD),
+                "one gap separates the close slot and label for {title:?}"
             );
         }
     }
@@ -1142,8 +1165,9 @@ mod tests {
         let app = TestApp::new(80, 10);
         let inputs = collect_inputs(&app);
         let (strip, _) = mounted_strip(&app, None);
-        let rect = strip.chips.first().expect("the first chip mounts").root.rect();
-        let x = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(CHIP_PAD);
+        let chip = strip.chips.first().expect("the first chip mounts");
+        let rect = chip.root.rect();
+        let x = crate::shell::layout::screen_cell(chip.label.rect().screen_x);
         let y = crate::shell::layout::screen_cell(rect.screen_y);
 
         // Thirteen cells stays inside a 24-wide chip but crosses half a stride,
@@ -1224,8 +1248,9 @@ mod tests {
         });
         let (mut strip, _) = mounted_strip(&app, None);
         strip.rebind_side(PaneSide::Second);
-        let rect = strip.chips.first().expect("the first chip mounts").root.rect();
-        let x = crate::shell::layout::screen_cell(rect.screen_x).saturating_add(CHIP_PAD);
+        let chip = strip.chips.first().expect("the first chip mounts");
+        let rect = chip.root.rect();
+        let x = crate::shell::layout::screen_cell(chip.label.rect().screen_x);
         let y = crate::shell::layout::screen_cell(rect.screen_y);
 
         app.click(x, y);

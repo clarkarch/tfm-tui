@@ -13,9 +13,9 @@
 //! - An external lister runs once per archive, never once per member.
 
 use super::external::ExternalTarSource;
-use super::format::{ArchiveFormat, detect_by_magic, detect_by_suffix, is_exotic_tar};
+use super::format::{ArchiveFormat, detect_by_magic, detect_by_suffix, is_exotic_tar, looks_like_tar};
 use super::index::MemberKind;
-use super::member::MemberData;
+use super::member::{MemberData, MemberLink, zip_link};
 use crate::sys;
 use std::ffi::OsString;
 use std::fmt;
@@ -23,10 +23,17 @@ use std::io::{Cursor, Read};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The most header bytes one sniff reads.
-const SNIFF_BYTES: usize = 512;
+pub(super) const SNIFF_BYTES: usize = 512;
+
+/// The most decompressed bytes one listing pass may consume while skipping
+/// member data in a compressed tar stream.
+pub const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The longest one listing pass may spend decoding member headers.
+pub const MAX_LIST_TIME: Duration = Duration::from_secs(30);
 
 /// Why an archive could not be listed.
 #[derive(Debug)]
@@ -110,12 +117,16 @@ pub struct RawMember {
     pub modified: Option<SystemTime>,
     /// The Unix mode, when the format provides it.
     pub mode: Option<u32>,
+    /// The link kind, when the header records one.
+    pub link: Option<MemberLink>,
+    /// The raw link target, when the header records one.
+    pub link_target: Option<OsString>,
 }
 
 /// One container's member table.
 ///
-/// Every source can also stream member data through [`MemberData`]; the
-/// external lister reports `Unsupported` there.
+/// Every source can also stream member data through [`MemberData`], including
+/// the external exotic-tar filter.
 pub trait MemberSource: MemberData {
     /// Hand every member to `sink`, checking `cancel` between members.
     ///
@@ -141,6 +152,11 @@ pub trait MemberSource: MemberData {
 /// Return [`ArchiveError`] when the file cannot be opened, the format has no
 /// reader, or the container is malformed.
 pub fn open_archive(path: &Path) -> Result<Box<dyn MemberSource>, ArchiveError> {
+    // Resolve a symlinked archive first, so both its suffix and its bytes name
+    // the real file. A failed canonicalize keeps the spelling for the open
+    // error below.
+    let resolved = sys::path::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     // The suffix decides without opening the file; only an unknown suffix
     // sniffs, and its open failure is then the real error.
     let format = match detect_by_suffix(path) {
@@ -183,7 +199,7 @@ fn open_file(path: &Path) -> Result<sys::file::File, ArchiveError> {
 }
 
 /// Read the first header bytes of a file, leaving the file untouched.
-fn sniff(path: &Path) -> Result<Vec<u8>, ArchiveError> {
+pub(super) fn sniff(path: &Path) -> Result<Vec<u8>, ArchiveError> {
     let mut file = open_file(path)?;
     let mut header = vec![0_u8; SNIFF_BYTES];
     let mut filled = 0;
@@ -202,33 +218,118 @@ fn sniff(path: &Path) -> Result<Vec<u8>, ArchiveError> {
     Ok(header)
 }
 
-/// Whether one 512-byte block looks like a tar header.
-fn looks_like_tar(header: &[u8]) -> bool {
-    if header.len() < SNIFF_BYTES {
-        return false;
+/// Limits one tar walk applies while reading its stream.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ListLimits {
+    /// The most stream bytes one walk may consume.
+    pub(super) bytes: u64,
+    /// The longest one walk may run.
+    pub(super) time: Duration,
+}
+
+impl ListLimits {
+    /// Limits for a header-only listing, including skipped member data.
+    pub(super) const fn listing() -> Self {
+        Self { bytes: MAX_LIST_BYTES, time: MAX_LIST_TIME }
     }
-    // An empty tar is one or more all-zero blocks.
-    if header.iter().all(|byte| *byte == 0) {
-        return true;
+
+    /// Limits for streaming member data: only cancellation and the wrapper's
+    /// read cap apply, leaving the extraction byte cap to the sink.
+    pub(super) const fn streaming() -> Self {
+        Self { bytes: u64::MAX, time: Duration::MAX }
     }
-    if header.get(257..262) == Some(b"ustar") {
-        return true;
+}
+
+/// A reader adapter that enforces cancellation, a byte cap, and a time cap.
+struct LimitedReader<'a> {
+    inner: &'a mut dyn Read,
+    cancel: &'a AtomicBool,
+    limits: ListLimits,
+    started: Instant,
+    read: u64,
+    failure: &'a mut Option<ArchiveError>,
+}
+
+impl<'a> LimitedReader<'a> {
+    fn new(
+        inner: &'a mut dyn Read,
+        cancel: &'a AtomicBool,
+        limits: ListLimits,
+        failure: &'a mut Option<ArchiveError>,
+    ) -> Self {
+        Self { inner, cancel, limits, started: Instant::now(), read: 0, failure }
     }
-    let Some(stored) = header.get(148..156) else {
-        return false;
+
+    fn fail(&mut self, error: ArchiveError) -> std::io::Error {
+        *self.failure = Some(error);
+        std::io::Error::other("archive stream limit")
+    }
+}
+
+impl Read for LimitedReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(self.fail(ArchiveError::Cancelled));
+        }
+        if self.started.elapsed() > self.limits.time {
+            return Err(self.fail(ArchiveError::TooLarge));
+        }
+        match self.inner.read(buffer) {
+            Ok(0) => Ok(0),
+            Ok(read) => {
+                self.read = self.read.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+                if self.read > self.limits.bytes {
+                    return Err(self.fail(ArchiveError::TooLarge));
+                }
+                Ok(read)
+            }
+            Err(error) => {
+                let mapped = if self.cancel.load(Ordering::Relaxed) {
+                    Some(ArchiveError::Cancelled)
+                } else if error.kind() == std::io::ErrorKind::TimedOut || self.started.elapsed() > self.limits.time {
+                    Some(ArchiveError::TooLarge)
+                } else {
+                    None
+                };
+                if let Some(mapped) = mapped {
+                    *self.failure = Some(mapped);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Wrap one tar stream with a limited reader and turn its typed failure back
+/// into the archive error instead of the tar crate's generic I/O error.
+pub(super) fn with_tar<R>(
+    reader: &mut dyn Read,
+    cancel: &AtomicBool,
+    limits: ListLimits,
+    walk: impl FnOnce(&mut CheckedTar<'_>) -> Result<R, ArchiveError>,
+) -> Result<R, ArchiveError> {
+    let mut failure = None;
+    let result = {
+        let mut limited = LimitedReader::new(reader, cancel, limits, &mut failure);
+        match checked_tar(&mut limited) {
+            Ok(mut archive) => walk(&mut archive),
+            Err(error) => Err(error),
+        }
     };
-    let Ok(stored) = std::str::from_utf8(stored) else {
-        return false;
-    };
-    let Ok(stored) = u64::from_str_radix(stored.trim_matches(|c: char| c == ' ' || c == '\0'), 8) else {
-        return false;
-    };
-    let sum: u64 = header
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| if (148..156).contains(&index) { u64::from(b' ') } else { u64::from(*byte) })
-        .sum();
-    sum == stored
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result
+}
+
+/// Read the header bytes used for format sniffing.
+pub(super) fn header_sniff(path: &Path) -> Option<Vec<u8>> {
+    sniff(path).ok()
+}
+
+/// Normalize the backslashes a cross-platform zip may store as separators.
+pub(super) fn normalize_backslash(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().map(|byte| if *byte == b'\\' { b'/' } else { *byte }).collect()
 }
 
 /// A tar over any decoder chain.
@@ -263,24 +364,32 @@ pub(super) fn checked_tar(reader: &mut dyn Read) -> Result<CheckedTar<'_>, Archi
     Ok(tar::Archive::new(Cursor::new(first).chain(reader)))
 }
 
-impl MemberSource for TarSource {
-    fn for_each_member(
-        &mut self,
-        cancel: &AtomicBool,
-        sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
-    ) -> Result<(), ArchiveError> {
-        let mut archive = checked_tar(&mut self.reader)?;
+/// Walk one tar stream's header table, checking cancellation and the caps.
+pub(super) fn list_tar(
+    reader: &mut dyn Read,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
+) -> Result<(), ArchiveError> {
+    with_tar(reader, cancel, ListLimits::listing(), |archive| {
         let entries = archive.entries().map_err(|_| ArchiveError::Corrupt)?;
         for entry in entries {
             if cancel.load(Ordering::Relaxed) {
                 return Err(ArchiveError::Cancelled);
             }
             let entry = entry.map_err(|_| ArchiveError::Corrupt)?;
+            let target = entry.link_name_bytes().map(std::borrow::Cow::into_owned);
             let header = entry.header();
             let entry_type = header.entry_type();
+            let link = if entry_type.is_symlink() {
+                Some(MemberLink::Symlink)
+            } else if entry_type.is_hard_link() {
+                Some(MemberLink::Hardlink)
+            } else {
+                None
+            };
             let kind = if entry_type.is_dir() {
                 MemberKind::Directory
-            } else if entry_type.is_symlink() || entry_type.is_hard_link() {
+            } else if link.is_some() {
                 MemberKind::Symlink
             } else if entry_type.is_file() {
                 MemberKind::File
@@ -291,9 +400,19 @@ impl MemberSource for TarSource {
             let size = header.size().ok();
             let modified = header.mtime().ok().map(|seconds| epoch_plus(seconds, 0));
             let mode = header.mode().ok();
-            sink(RawMember { name, kind, size, modified, mode })?;
+            sink(RawMember { name, kind, size, modified, mode, link, link_target: target.map(OsString::from_vec) })?;
         }
         Ok(())
+    })
+}
+
+impl MemberSource for TarSource {
+    fn for_each_member(
+        &mut self,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(RawMember) -> Result<(), ArchiveError>,
+    ) -> Result<(), ArchiveError> {
+        list_tar(&mut *self.reader, cancel, sink)
     }
 }
 
@@ -315,13 +434,21 @@ impl MemberSource for ZipSource {
                 return Err(ArchiveError::Cancelled);
             }
             let entry = archive.by_index_raw(index).map_err(|error| zip_error(&error))?;
-            let name = OsString::from_vec(entry.name_raw().to_vec());
-            let kind = if entry.is_dir() { MemberKind::Directory } else { MemberKind::File };
+            let name = OsString::from_vec(normalize_backslash(entry.name_raw()));
+            let is_dir = entry.is_dir();
+            let mode = entry.unix_mode();
+            let link = (!is_dir && zip_link(mode).is_some()).then_some(MemberLink::Symlink);
+            let kind = if is_dir {
+                MemberKind::Directory
+            } else if link.is_some() {
+                MemberKind::Symlink
+            } else {
+                MemberKind::File
+            };
             let size = Some(entry.size());
             let modified = entry.last_modified().and_then(dos_time);
-            let mode = entry.unix_mode();
             drop(entry);
-            sink(RawMember { name, kind, size, modified, mode })?;
+            sink(RawMember { name, kind, size, modified, mode, link, link_target: None })?;
         }
         Ok(())
     }
@@ -353,8 +480,9 @@ impl MemberSource for SevenZSource {
                 MemberKind::Other
             };
             let size = entry.has_stream().then(|| entry.size());
-            let modified = nt_time(u64::from(entry.last_modified_date()));
-            sink(RawMember { name, kind, size, modified, mode: None })?;
+            let modified =
+                entry.has_last_modified_date.then(|| nt_time(u64::from(entry.last_modified_date()))).flatten();
+            sink(RawMember { name, kind, size, modified, mode: None, link: None, link_target: None })?;
         }
         Ok(())
     }
@@ -380,25 +508,28 @@ impl MemberSource for RarSource {
                 return Err(ArchiveError::Encrypted);
             }
             let name = OsString::from(entry.name.as_str());
-            let kind = match entry.kind {
-                rar_reader::EntryKind::Directory => MemberKind::Directory,
-                rar_reader::EntryKind::File => MemberKind::File,
-                rar_reader::EntryKind::Symlink { .. } => MemberKind::Symlink,
-                _ => MemberKind::Other,
-            };
+            let (kind, link, target) = rar_member_fields(entry);
             let size = (kind == MemberKind::File).then_some(entry.size);
-            let modified = entry.modified.and_then(|time| {
-                let seconds = time.unix_seconds();
-                if seconds < 0 {
-                    epoch_minus(seconds.unsigned_abs())
-                } else {
-                    Some(epoch_plus(seconds.unsigned_abs(), 0))
-                }
-            });
+            let modified = entry.modified.and_then(rar_time);
             let mode = matches!(entry.host_os, rar_reader::HostOs::Unix).then_some(entry.attributes);
-            sink(RawMember { name, kind, size, modified, mode })?;
+            sink(RawMember { name, kind, size, modified, mode, link, link_target: target.map(OsString::from_vec) })?;
         }
         Ok(())
+    }
+}
+
+/// Map one RAR entry's kind, link kind, and link target onto the archive types.
+pub(super) fn rar_member_fields(entry: &rar_reader::Entry) -> (MemberKind, Option<MemberLink>, Option<Vec<u8>>) {
+    match &entry.kind {
+        rar_reader::EntryKind::Directory => (MemberKind::Directory, None, None),
+        rar_reader::EntryKind::File => (MemberKind::File, None, None),
+        rar_reader::EntryKind::Symlink { target, .. } => {
+            (MemberKind::Symlink, Some(MemberLink::Symlink), Some(target.clone()))
+        }
+        rar_reader::EntryKind::Hardlink { target } | rar_reader::EntryKind::FileCopy { target } => {
+            (MemberKind::Symlink, Some(MemberLink::Hardlink), Some(target.clone()))
+        }
+        _ => (MemberKind::Other, None, None),
     }
 }
 
@@ -476,6 +607,14 @@ pub(super) fn epoch_minus(seconds: u64) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(seconds))
 }
 
+/// One RAR date and time as a `SystemTime`, keeping its nanoseconds and
+/// pre-epoch instants.
+pub(super) fn rar_time(time: rar_reader::DateTime) -> Option<SystemTime> {
+    let seconds = time.unix_seconds();
+    let base = if seconds < 0 { epoch_minus(seconds.unsigned_abs())? } else { epoch_plus(seconds.unsigned_abs(), 0) };
+    base.checked_add(Duration::from_nanos(u64::from(time.nanosecond)))
+}
+
 /// A 7z `NtTime` (100 ns ticks since 1601) as a `SystemTime`, without its
 /// panicking `From` conversion.
 pub(super) fn nt_time(ticks: u64) -> Option<SystemTime> {
@@ -493,7 +632,8 @@ pub(super) fn nt_time(ticks: u64) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveError, RawMember, looks_like_tar, open_archive};
+    use super::{ArchiveError, RawMember, open_archive};
+    use crate::fs::archive::format::looks_like_tar;
     use crate::fs::archive::index::{ArchiveIdentity, ArchiveIndex};
     use crate::fs::archive::scheme;
     use std::path::{Path, PathBuf};
@@ -607,7 +747,129 @@ mod tests {
             size: None,
             modified: None,
             mode: None,
+            link: None,
+            link_target: None,
         };
         assert!(format!("{member:?}").contains("RawMember"));
+    }
+
+    fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tfm-archive-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("the fixture");
+        path
+    }
+
+    fn tar_bytes(build: impl FnOnce(&mut tar::Builder<&mut Vec<u8>>)) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut bytes);
+            build(&mut builder);
+            builder.finish().expect("the tar finishes");
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_truncated_tar_lists_as_corrupt() {
+        let bytes = tar_bytes(|builder| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4096);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "a.txt", &vec![b'x'; 4096][..]).expect("the member");
+        });
+        let path = temp_file("truncated.tar", bytes.get(..512 + 10).expect("a prefix"));
+        let result = build(&path);
+        assert!(matches!(result, Err(ArchiveError::Corrupt)), "{result:?}");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn an_extensionless_tar_and_a_symlinked_suffix_archive_detect_by_content_and_real_name() {
+        let bytes = tar_bytes(|builder| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "a.txt", &b"x"[..]).expect("the member");
+        });
+        let real = temp_file("real.tar", &bytes);
+        let dir = real.parent().expect("parent").to_path_buf();
+        let extensionless = dir.join("no-extension");
+        std::fs::write(&extensionless, &bytes).expect("the copy");
+        assert!(build(&extensionless).is_ok(), "magic sniff finds an extensionless tar");
+        let link = dir.join("link.zip");
+        std::os::unix::fs::symlink(&real, &link).expect("the symlink");
+        let index = build(&link).expect("the symlink resolves before suffix detection");
+        assert!(index.member(Path::new("a.txt")).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_literal_backslash_in_a_tar_name_stays_one_component() {
+        let path = temp_file(
+            "literal.tar",
+            &tar_bytes(|builder| {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(1);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, "a\\b.txt", &b"x"[..]).expect("the member");
+            }),
+        );
+        let index = build(&path).expect("the tar lists");
+        let names: Vec<_> = index.children(Path::new("")).into_iter().map(|member| member.name).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a\\b.txt")]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn a_zip_symlink_lists_as_a_symlink_and_backslash_names_as_directories() {
+        let dir = std::env::temp_dir().join(format!("tfm-archive-zip-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let path = dir.join("a.zip");
+        let file = std::fs::File::create(&path).expect("the zip file");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("dir\\a.txt", options).expect("the entry");
+        std::io::Write::write_all(&mut writer, b"x").expect("the data");
+        writer.add_symlink("link", "dir/a.txt", options).expect("the link");
+        writer.finish().expect("the zip finishes");
+        let index = build(&path).expect("the zip lists");
+        assert!(index.member(Path::new("dir/a.txt")).is_some());
+        assert_eq!(
+            index.member(Path::new("link")).map(|meta| meta.kind),
+            Some(crate::fs::archive::MemberKind::Symlink)
+        );
+        assert_eq!(
+            index.link(Path::new("link")).map(|(kind, _)| kind),
+            Some(crate::fs::archive::member::MemberLink::Symlink)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sevenz_without_a_timestamp_has_no_modified_time_and_pre_epoch_keeps_its_epoch() {
+        let dir = std::env::temp_dir().join(format!("tfm-archive-7z-time-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let path = dir.join("a.7z");
+        let mut writer = sevenz_rust2::ArchiveWriter::create(&path).expect("the 7z writer");
+        let missing = sevenz_rust2::ArchiveEntry::new_file("missing.txt");
+        writer.push_archive_entry(missing, Some(std::io::Cursor::new(b"a".to_vec()))).expect("the entry");
+        let mut old = sevenz_rust2::ArchiveEntry::new_file("old.txt");
+        let before = std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(60);
+        old.has_last_modified_date = true;
+        old.last_modified_date = sevenz_rust2::NtTime::try_from(before).expect("a pre-epoch NtTime");
+        writer.push_archive_entry(old, Some(std::io::Cursor::new(b"b".to_vec()))).expect("the entry");
+        writer.finish().expect("the 7z finishes");
+        let index = build(&path).expect("the 7z lists");
+        assert_eq!(index.member(Path::new("missing.txt")).map(|meta| meta.modified), Some(None));
+        assert_eq!(index.member(Path::new("old.txt")).map(|meta| meta.modified), Some(Some(before)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

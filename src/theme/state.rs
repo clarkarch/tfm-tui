@@ -160,6 +160,17 @@ impl ThemeState {
                 if self.uses_terminal() { self.begin(self.request()) } else { Vec::new() }
             }
             ThemeEvent::TerminalPaletteObserved(terminal) => {
+                let explicit = terminal.explicit_mode().or_else(|| self.terminal.explicit_mode());
+                let terminal = if let Some(mode) = explicit {
+                    terminal.with_mode(mode)
+                } else if terminal.mode().is_none() {
+                    match self.terminal.mode() {
+                        Some(mode) => terminal.with_mode(mode),
+                        None => terminal,
+                    }
+                } else {
+                    terminal
+                };
                 self.terminal = terminal;
                 if self.uses_terminal() { self.begin(self.request()) } else { Vec::new() }
             }
@@ -430,6 +441,42 @@ mod tests {
         let mut controller = ThemeController::new(&settings, TerminalThemeInput::new());
         controller.transition_and_resolve(ThemeEvent::TerminalModeObserved(ResolvedMode::Light));
         assert_eq!(controller.theme().mode(), ResolvedMode::Light);
+    }
+
+    #[test]
+    fn a_palette_observation_keeps_the_previously_detected_mode() {
+        let settings = ThemeSettings::new(
+            ThemeName::parse("system").expect("known theme should parse"),
+            ThemeMode::System,
+            ThemeOverrides::default(),
+        );
+        let mut controller = ThemeController::new(&settings, TerminalThemeInput::new());
+        controller.transition_and_resolve(ThemeEvent::TerminalModeObserved(ResolvedMode::Light));
+        let palette = TerminalThemeInput::new()
+            .with_background(Color::from_rgb(20, 20, 20))
+            .with_foreground(Color::from_rgb(230, 230, 230));
+        controller.transition_and_resolve(ThemeEvent::TerminalPaletteObserved(palette));
+        assert_eq!(controller.terminal().explicit_mode(), Some(ResolvedMode::Light));
+        assert_eq!(controller.theme().mode(), ResolvedMode::Light, "the palette did not lose the observed mode");
+    }
+
+    #[test]
+    fn a_completion_that_fails_keeps_the_last_theme_and_reports_the_error() {
+        let mut controller = ThemeController::new(&ThemeSettings::default(), TerminalThemeInput::new());
+        let before = controller.theme();
+        let effects = controller
+            .transition(ThemeEvent::SelectTheme(ThemeName::parse("github").expect("known theme should parse")));
+        let generation = effects
+            .iter()
+            .find_map(|effect| match effect {
+                ThemeEffect::Resolve { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("the selection resolves");
+        let failed = controller.complete(generation, Err(crate::theme::ThemeError::BuiltinThemeUnavailable));
+        assert!(failed.iter().any(|effect| matches!(effect, ThemeEffect::Failed { .. })));
+        assert_eq!(controller.status(), ThemeStatus::Failed);
+        assert_eq!(controller.theme(), before, "the last good snapshot stays published");
     }
 
     #[test]

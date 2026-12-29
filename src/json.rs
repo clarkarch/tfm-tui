@@ -3,7 +3,8 @@
 //! The project ships no JSON dependency: both files are small, trusted-shape
 //! documents. This module parses the full JSON grammar into a plain value and
 //! renders it back deterministically, so each document owner stays about its
-//! data, not about text.
+//! data, not about text. Non-finite numbers are refused instead of rendering
+//! invalid JSON, and decimal numbers keep their fractional form on render.
 
 /// The deepest array or object nesting the reader accepts.
 ///
@@ -66,17 +67,23 @@ impl Json {
         }
     }
 
-    /// The number as a truncated integer.
+    /// The number as a truncated integer within `usize`.
     #[allow(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "JSON numbers are checked non-negative and every session index is tiny"
+        clippy::cast_precision_loss,
+        reason = "JSON numbers are range-checked before the cast to u64"
     )]
     pub(crate) fn as_usize(&self) -> Option<usize> {
         match self {
             Self::Integer(value) => Some(*value),
-            Self::Number(number) if number.is_finite() && *number >= 0.0 && number.fract() == 0.0 => {
+            Self::Number(number)
+                if number.is_finite()
+                    && *number >= 0.0
+                    && number.fract() == 0.0
+                    && *number < 18_446_744_073_709_551_616.0 =>
+            {
                 usize::try_from(number.trunc() as u64).ok()
             }
             _ => None,
@@ -148,7 +155,11 @@ impl Json {
             Self::Null => out.push_str("null"),
             Self::Bool(true) => out.push_str("true"),
             Self::Bool(false) => out.push_str("false"),
-            Self::Number(number) => out.push_str(&number.to_string()),
+            Self::Number(number) => {
+                // Debug keeps the fractional form (`3.0`, not `3`) so a
+                // rendered number parses back as the same Number variant.
+                let _ = std::fmt::Write::write_fmt(out, format_args!("{number:?}"));
+            }
             Self::Integer(value) => out.push_str(&value.to_string()),
             Self::String(text) => write_string(text, out),
             Self::Array(items) => {
@@ -178,6 +189,7 @@ impl Json {
 }
 
 fn write_string(text: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push('"');
     for character in text.chars() {
         match character {
@@ -187,7 +199,12 @@ fn write_string(text: &str, out: &mut String) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             control if control < ' ' => {
-                let _ = std::fmt::Write::write_fmt(out, format_args!("\\u{:04x}", u32::from(control)));
+                let value = u32::from(control);
+                let high = usize::try_from((value >> 4) & 0xf).unwrap_or(0);
+                let low = usize::try_from(value & 0xf).unwrap_or(0);
+                out.push_str("\\u00");
+                out.push(char::from(HEX.get(high).copied().unwrap_or(b'0')));
+                out.push(char::from(HEX.get(low).copied().unwrap_or(b'0')));
             }
             other => out.push(other),
         }
@@ -317,35 +334,30 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Option<String> {
         self.expect(b'"')?;
-        let mut out = String::new();
+        let mut bytes = Vec::new();
         loop {
             let byte = self.bump()?;
             match byte {
-                b'"' => return Some(out),
+                b'"' => return String::from_utf8(bytes).ok(),
                 b'\\' => match self.bump()? {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{8}'),
-                    b'f' => out.push('\u{c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => out.push(self.unicode_escape()?),
+                    b'"' => bytes.push(b'"'),
+                    b'\\' => bytes.push(b'\\'),
+                    b'/' => bytes.push(b'/'),
+                    b'b' => bytes.push(0x08),
+                    b'f' => bytes.push(0x0c),
+                    b'n' => bytes.push(b'\n'),
+                    b'r' => bytes.push(b'\r'),
+                    b't' => bytes.push(b'\t'),
+                    b'u' => {
+                        let character = self.unicode_escape()?;
+                        let mut buffer = [0_u8; 4];
+                        bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+                    }
                     _ => return None,
                 },
                 // A raw control byte is not legal JSON text; it must be escaped.
                 control if control < 0x20 => return None,
-                ascii if ascii < 0x80 => out.push(char::from(ascii)),
-                _ => {
-                    // A multi-byte UTF-8 sequence: rewind and copy the whole
-                    // character from the original text.
-                    self.pos = self.pos.saturating_sub(1);
-                    let rest = std::str::from_utf8(self.text.get(self.pos..)?).ok()?;
-                    let character = rest.chars().next()?;
-                    out.push(character);
-                    self.pos = self.pos.saturating_add(character.len_utf8());
-                }
+                other => bytes.push(other),
             }
         }
     }
@@ -414,7 +426,7 @@ impl Parser<'_> {
             // count above 2^53, losing its last digit on a round trip.
             return Some(Json::Integer(value));
         }
-        text.parse::<f64>().ok().map(Json::Number)
+        text.parse::<f64>().ok().filter(|number| number.is_finite()).map(Json::Number)
     }
 
     /// Consume one or more decimal digits, reporting whether any were present.
@@ -492,6 +504,20 @@ mod tests {
         for text in ["+1", "01", "1.", ".5", "-.5", "1e", "1e+", "--1", "1..2", "-"] {
             assert!(Json::parse(text).is_none(), "{text} is not a JSON number");
         }
+    }
+
+    #[test]
+    fn out_of_range_and_overflowing_numbers_stay_representable() {
+        assert_eq!(Json::parse("1e999"), None, "a non-finite exponent is refused instead of rendering inf");
+        assert_eq!(Json::parse("3.0").map(|value| value.render()), Some("3.0".to_owned()));
+        let rendered = Json::parse("3.0").expect("a decimal number parses").render();
+        assert_eq!(Json::parse(&rendered), Some(Json::Number(3.0)));
+        let huge = Json::parse("1e20").expect("1e20 parses");
+        assert_eq!(huge.as_usize(), None, "1e20 exceeds usize instead of clamping to u64::MAX");
+        assert_eq!(
+            Json::parse("18446744073709551615").and_then(|value| value.as_usize()),
+            usize::try_from(u64::MAX).ok()
+        );
     }
 
     #[test]

@@ -13,6 +13,8 @@
 //! - `wait_idle` blocks until no job is queued or in flight.
 //! - `shutdown` stops the queue, wakes all workers, and joins them.
 //! - `detach` stops the queue and wakes all workers without joining them.
+//! - `spawn_detached` starts one named one-shot thread and reports a failed
+//!   spawn.
 //!
 //! ## Invariants
 //!
@@ -37,6 +39,9 @@
 //!   domain work and any sink it needs.
 //! - A detached pool drops its queued jobs; each worker still finishes the job
 //!   it holds and then exits. Detaching never waits for that job.
+//! - A one-shot detached worker owns its closure and is never queued or joined;
+//!   a failed spawn is returned to the caller instead of silently dropping the
+//!   job.
 
 pub mod cpu;
 pub mod gate;
@@ -89,11 +94,14 @@ struct Queued<J> {
     job: J,
     priority: Priority,
     not_before: Instant,
+    /// Whether the job is ready to run. Promotion from delayed to ready is an
+    /// explicit worker transition, so `Ord` never reads the wall clock.
+    ready: bool,
 }
 
 impl<J> Queued<J> {
-    fn ready(&self, now: Instant) -> bool {
-        self.not_before <= now
+    fn is_ready(&self) -> bool {
+        self.ready
     }
 }
 
@@ -113,8 +121,9 @@ impl<J> PartialOrd for Queued<J> {
 
 impl<J> Ord for Queued<J> {
     fn cmp(&self, other: &Self) -> Ordering {
-        let now = Instant::now();
-        match (self.ready(now), other.ready(now)) {
+        // Pure comparison over stored fields: no clock read, so the heap sees
+        // one total order for the whole duration of a comparison.
+        match (self.ready, other.ready) {
             // A ready job always outranks a delayed one, so a worker never
             // sleeps past work it could run now.
             (true, false) => Ordering::Greater,
@@ -142,6 +151,10 @@ struct Queue<J> {
     /// Workers that popped a job and have not settled it.
     working: usize,
     phase: Phase,
+    /// A detached pool that still drains its queued jobs before its workers
+    /// exit, used by the child reaper so queued children are never dropped
+    /// unreaped.
+    drain_on_stop: bool,
 }
 
 struct Shared<J> {
@@ -173,6 +186,20 @@ impl std::error::Error for SpawnError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
+}
+
+/// Spawn one detached worker thread for a single job.
+///
+/// The thread runs `job` once and exits; dropping its join handle detaches it.
+/// No queue or pool is created.
+///
+/// # Errors
+///
+/// Returns the OS spawn failure when the thread cannot start; the caller still
+/// owns the job's inputs and decides how to deliver them.
+pub fn spawn_detached(name: impl Into<String>, job: impl FnOnce() + Send + 'static) -> Result<(), SpawnError> {
+    let named = name.into();
+    std::thread::Builder::new().name(named).spawn(job).map(drop).map_err(|source| SpawnError { source })
 }
 
 /// A fixed set of workers draining a priority queue.
@@ -213,7 +240,7 @@ impl<J: Send + 'static> WorkPool<J> {
     #[allow(clippy::needless_pass_by_value, reason = "the pool keeps the processor alive for its workers")]
     pub fn try_new(workers: usize, processor: Arc<dyn Fn(J) + Send + Sync>) -> Result<Self, SpawnError> {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Idle }),
+            queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Idle, drain_on_stop: false }),
             wake: Condvar::new(),
         });
         let mut handles = Vec::with_capacity(workers.max(1));
@@ -244,7 +271,12 @@ impl<J: Send + 'static> WorkPool<J> {
     fn stopped() -> Self {
         Self {
             shared: Arc::new(Shared {
-                queue: Mutex::new(Queue { jobs: BinaryHeap::new(), working: 0, phase: Phase::Stopped }),
+                queue: Mutex::new(Queue {
+                    jobs: BinaryHeap::new(),
+                    working: 0,
+                    phase: Phase::Stopped,
+                    drain_on_stop: false,
+                }),
                 wake: Condvar::new(),
             }),
             handles: Vec::new(),
@@ -285,7 +317,7 @@ impl<J: Send + 'static> WorkPool<J> {
         // An absurd delay must not panic the enqueuer; it saturates to now.
         let now = Instant::now();
         let not_before = now.checked_add(delay).unwrap_or(now);
-        queue.jobs.push(Queued { seq, job, priority, not_before });
+        queue.jobs.push(Queued { seq, job, priority, not_before, ready: delay.is_zero() });
         queue.phase = Phase::Running;
         drop(queue);
         self.shared.wake.notify_one();
@@ -329,10 +361,24 @@ impl<J: Send + 'static> WorkPool<J> {
     pub fn detach(&mut self) {
         if let Ok(mut queue) = self.shared.queue.lock() {
             queue.phase = Phase::Stopped;
+            queue.drain_on_stop = false;
             queue.jobs.clear();
         }
         self.shared.wake.notify_all();
         // Dropping a JoinHandle detaches its thread instead of joining it.
+        self.handles.clear();
+    }
+
+    /// Stop accepting work without joining, but let each worker finish the
+    /// queued jobs in front of it before exiting. A queued job that owns a
+    /// resource needing cleanup, such as a child process, is therefore never
+    /// dropped unreaped.
+    pub fn detach_draining(&mut self) {
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.phase = Phase::Stopped;
+            queue.drain_on_stop = true;
+        }
+        self.shared.wake.notify_all();
         self.handles.clear();
     }
 
@@ -369,17 +415,30 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
                 return;
             };
             loop {
-                if queue.phase == Phase::Stopped {
+                let now = Instant::now();
+                if queue.phase == Phase::Stopped && !queue.drain_on_stop {
                     return;
                 }
-                let now = Instant::now();
                 if let Some(top) = queue.jobs.peek() {
-                    if top.ready(now) {
+                    if top.is_ready() {
                         let Some(queued) = queue.jobs.pop() else {
                             continue;
                         };
                         queue.working = queue.working.saturating_add(1);
                         break queued.job;
+                    }
+                    if top.not_before <= now {
+                        // Promote the earliest due delayed job to ready with
+                        // an explicit state change, keeping `Ord` pure.
+                        let Some(mut due) = queue.jobs.pop() else {
+                            continue;
+                        };
+                        due.ready = true;
+                        queue.jobs.push(due);
+                        continue;
+                    }
+                    if queue.phase == Phase::Stopped {
+                        return;
                     }
                     // Keep the delayed job queued and sleep until the earliest
                     // one is due, so a ready job enqueued meanwhile still wins.
@@ -389,6 +448,9 @@ fn work<J: Send + 'static>(shared: &Arc<Shared<J>>, processor: &Arc<dyn Fn(J) + 
                         Err(poisoned) => queue = poisoned.into_inner().0,
                     }
                     continue;
+                }
+                if queue.phase == Phase::Stopped {
+                    return;
                 }
                 if queue.working == 0 {
                     queue.phase = Phase::Idle;
@@ -440,7 +502,8 @@ impl<J: Send + 'static> WorkPool<J> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PhaseView, Priority, Queued, WorkPool};
+    use super::{PhaseView, Priority, Queued, WorkPool, spawn_detached};
+    use std::cmp::Ordering;
     use std::collections::BinaryHeap;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -449,7 +512,7 @@ mod tests {
         let mut heap = BinaryHeap::new();
         let now = Instant::now();
         for (seq, (job, priority)) in jobs.into_iter().enumerate() {
-            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now });
+            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now, ready: true });
         }
         let mut order = Vec::new();
         while let Some(queued) = heap.pop() {
@@ -462,7 +525,13 @@ mod tests {
         let mut heap = BinaryHeap::new();
         let now = Instant::now();
         for (seq, (job, priority, delay)) in jobs.into_iter().enumerate() {
-            heap.push(Queued { seq: u64::try_from(seq).expect("small"), job, priority, not_before: now + delay });
+            heap.push(Queued {
+                seq: u64::try_from(seq).expect("small"),
+                job,
+                priority,
+                not_before: now + delay,
+                ready: delay.is_zero(),
+            });
         }
         let mut order = Vec::new();
         while let Some(queued) = heap.pop() {
@@ -498,6 +567,17 @@ mod tests {
         pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
         pool.wait_idle();
         pool.shutdown();
+    }
+
+    #[test]
+    fn spawn_detached_runs_one_named_job() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        spawn_detached("tfm-test-once", move || {
+            let _ = sender.send(std::thread::current().name().map(str::to_owned));
+        })
+        .expect("a one-shot worker starts");
+        let name = receiver.recv_timeout(Duration::from_secs(2)).expect("the job runs");
+        assert_eq!(name.as_deref(), Some("tfm-test-once"));
     }
 
     #[test]
@@ -658,5 +738,44 @@ mod tests {
         .join();
 
         assert_eq!(pool.phase(), PhaseView::Stopped, "a poisoned queue reports the stored phase, not idle");
+    }
+
+    #[test]
+    fn detach_draining_reaps_every_queued_job_without_waiting() {
+        let (started, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let (done, done_rx) = std::sync::mpsc::channel::<u64>();
+        let processor: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |job: u64| {
+            if job == 1 {
+                let _ = started.send(());
+                if let Ok(rx) = release_rx.lock() {
+                    let _ = rx.recv();
+                }
+            }
+            let _ = done.send(job);
+        });
+        let mut pool = WorkPool::new(1, processor);
+        pool.enqueue(1, Priority::Visible(0), Duration::ZERO);
+        pool.enqueue(2, Priority::Visible(0), Duration::ZERO);
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("the first job starts");
+        let started = Instant::now();
+        pool.detach_draining();
+        assert!(started.elapsed() < Duration::from_secs(1), "detach never joins");
+        release.send(()).expect("release the first job");
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)), Ok(1));
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)), Ok(2), "the queued job still runs");
+    }
+
+    #[test]
+    fn delayed_promotion_keeps_a_pure_order() {
+        let now = Instant::now();
+        let mut delayed = Queued { seq: 1, job: 1_u64, priority: Priority::Backlog, not_before: now, ready: false };
+        let mut ready = Queued { seq: 2, job: 2_u64, priority: Priority::Visible(0), not_before: now, ready: true };
+        let before = delayed.cmp(&ready);
+        assert_eq!(before, Ordering::Less, "ready outranks delayed");
+        delayed.ready = true;
+        ready.ready = true;
+        assert_eq!(delayed.cmp(&ready), ready.cmp(&delayed).reverse(), "comparison is antisymmetric");
     }
 }

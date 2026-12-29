@@ -56,7 +56,7 @@ impl RasterKey {
         use crate::cache::disk::HashFold;
         let mut hash = HashFold::new();
         hash.feed(super::super::disk::ICON_DISK_LAYOUT);
-        hash.feed(self.recipe.to_string().as_bytes());
+        self.recipe.feed_hash(&mut hash);
         hash.feed(self.pixel_box.width().to_le_bytes().as_slice());
         hash.feed(self.pixel_box.height().to_le_bytes().as_slice());
         hash.feed(self.font_version.as_bytes());

@@ -6,8 +6,7 @@
 # and the color block: leave them out to follow the preset or palette, or
 # uncomment one to pin it.
 # This file is kept in sync with the schema by a test: any config change
-# must update it in the same commit. Regenerate with
-# python3 .scripts/gen-config-example.py
+# must update it in the same commit.
 
 [appearance]
 # Palette and interface appearance settings.
@@ -237,6 +236,7 @@ preset = "tfm"                             # Choose the TfM, Explorer, Finder, N
 # "file.properties" = ["alt+enter"]        # Show details and permissions.
 # "file.run" = ["ctrl+enter"]              # Run the selected program.
 # "file.run-terminal" = ["ctrl+shift+enter"] # Run the selected program in the shell.
+# "file.bookmark" = []                    # Add or remove the focused folder bookmark.
 # "listing.sort" = ["ctrl+shift+s"]        # Change the sort order.
 # "listing.search" = ["ctrl+f"]            # Search the listing.
 # "listing.reverse-sort" = ["ctrl+alt+s"]  # Reverse the sort direction.

@@ -899,7 +899,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 191);
+        assert_eq!(rows.len(), 192);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(14).map(|row| row.id).collect();
         assert_eq!(
@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(rows[rows.len() - 1].id, SettingsRowId::ResetDefaults);
 
         let keys = model().rows("", &context(UiStyle::Solid), Some(SettingsCategory::Keys));
-        assert_eq!(keys.len(), 74);
+        assert_eq!(keys.len(), 75);
         assert_eq!(keys[0].id, SettingsRowId::KeymapPreset);
     }
 
@@ -1119,6 +1119,29 @@ mod tests {
             adjustment.change,
             ConfigChange::Animation(
                 AnimationKey::new(AnimationSurface::Files, AnimationField::Fade),
+                AnimationValue::Fade(0)
+            ),
+        );
+    }
+
+    #[test]
+    fn a_top_bar_animation_row_edits_the_shared_top_bar_spec() {
+        use crate::config::animation::{AnimationField, AnimationKey, AnimationSurface, AnimationValue};
+
+        let model = model();
+        let mut animations = crate::config::AnimationSettings::default();
+        animations.set(AnimationSurface::TopBar, AnimationValue::Enabled(true));
+        let context = SettingsContext::new(SettingsInputs { animations, ..inputs() });
+        let id = SettingsRowId::Animation(AnimationSurface::TopBar, AnimationField::Fade);
+        let rows = model.rows("", &context, Some(crate::config::schema::SettingsCategory::Animations));
+        let row = rows.iter().find(|row| row.id == id).expect("the top-bar fade row shows");
+        assert_eq!(row.label, "Top bar: Fade");
+
+        let adjustment = model.adjust(id, SettingDirection::Next, &context).expect("the row adjusts");
+        assert_eq!(
+            adjustment.change,
+            ConfigChange::Animation(
+                AnimationKey::new(AnimationSurface::TopBar, AnimationField::Fade),
                 AnimationValue::Fade(0)
             ),
         );

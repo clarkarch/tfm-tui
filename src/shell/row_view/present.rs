@@ -114,6 +114,7 @@ impl Rows {
         // here, at mount time, instead of through the icon runtime.
         let scrim = context.icon_runtime.scrim_shade();
         let Some(slot) = self.pool.get_mut(at) else { return };
+        sync_mounted_path(slot, &entry.path);
         context.icon_runtime.apply_protocol(&mut slot.icon, context.icons.mode());
         slot.icon.set_scrim_shade(scrim);
         if slot.mounted_index() != Some(index) {
@@ -239,20 +240,28 @@ impl Rows {
 
         match &decision {
             ThumbnailDecision::Ready { plan, key, pixels } => {
-                if thumb_changed || generation_changed {
+                let mut mounted_key = Some(key.clone());
+                if thumb_changed || generation_changed || key_changed {
                     slot.icon.prepare_thumbnail(
                         thumb_cells.0,
                         thumb_cells.1,
                         context.thumbs.image_fit(),
                         context.generation,
                     );
-                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), context.generation);
+                    let accepted = slot
+                        .icon
+                        .mount_thumbnail(pixels, context.thumbs.image_fit(), context.generation)
+                        .is_ok_and(|outcome| outcome == crate::icons::view::MountOutcome::Accepted);
+                    if !accepted {
+                        mounted_key = None;
+                    }
                 } else if fit_changed {
                     let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
                 }
-                slot.mounted = Some(build(context.generation, Some(plan.clone()), Some(key.clone()), fit));
+                slot.mounted = Some(build(context.generation, Some(plan.clone()), mounted_key, fit));
             }
             ThumbnailDecision::Pending { plan, generation, preview } => {
+                let mut mounted_key = latest_key;
                 if thumb_changed || generation_changed || *generation != context.generation {
                     let _ = slot.icon.prepare_thumbnail(
                         thumb_cells.0,
@@ -260,15 +269,25 @@ impl Rows {
                         context.thumbs.image_fit(),
                         *generation,
                     );
-                    if let Some((_, pixels)) = preview {
-                        let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
+                    mounted_key = None;
+                    if let Some((key, pixels)) = preview
+                        && slot
+                            .icon
+                            .mount_thumbnail(pixels, context.thumbs.image_fit(), *generation)
+                            .is_ok_and(|outcome| outcome == crate::icons::view::MountOutcome::Accepted)
+                    {
+                        mounted_key = Some(key.clone());
                     }
-                } else if key_changed && let Some((_, pixels)) = preview {
-                    let _ = slot.icon.mount_thumbnail(pixels, context.thumbs.image_fit(), *generation);
+                } else if key_changed && let Some((key, pixels)) = preview {
+                    mounted_key = slot
+                        .icon
+                        .mount_thumbnail(pixels, context.thumbs.image_fit(), *generation)
+                        .is_ok_and(|outcome| outcome == crate::icons::view::MountOutcome::Accepted)
+                        .then(|| key.clone());
                 } else if fit_changed {
                     let _ = slot.icon.refit_thumbnail(context.thumbs.image_fit());
                 }
-                slot.mounted = Some(build(*generation, Some(plan.clone()), latest_key, fit));
+                slot.mounted = Some(build(*generation, Some(plan.clone()), mounted_key, fit));
             }
             ThumbnailDecision::Icon => {
                 if self.style == super::RowStyle::Grid && thumb_present {
@@ -325,6 +344,15 @@ impl Rows {
     }
 }
 
+/// Keep a reused slot's mounted path in step with the entry it now shows.
+fn sync_mounted_path(slot: &mut super::Slot, path: &std::path::Path) {
+    if let Some(mounted) = &mut slot.mounted
+        && mounted.path.as_path() != path
+    {
+        mounted.path = path.to_path_buf();
+    }
+}
+
 /// Whether a mounted row's first label cell must be repainted.
 ///
 /// The match tint is baked into the styled content, so it is part of the
@@ -373,5 +401,33 @@ mod tests {
         let current = mounted(OpenColor::RED);
         assert!(!label_stale(Some(&current), "alpha", &[(0, 1)], OpenColor::RED), "same tint stays");
         assert!(label_stale(Some(&current), "alpha", &[(0, 1)], OpenColor::GREEN), "a new tint repaints");
+    }
+
+    #[test]
+    fn a_reused_slot_updates_its_mounted_path() {
+        let app = opentui::testing::TestApp::new(40, 10);
+        let resolution =
+            crate::theme::resolve(&crate::theme::ThemeSettings::default(), &crate::theme::TerminalThemeInput::new())
+                .expect("theme");
+        let view = super::super::RowView::new(
+            &app,
+            &app.proxy(),
+            *resolution.theme(),
+            super::super::RowStyle::List,
+            crate::panes::layout::PaneSide::First,
+        );
+        let mut rows = view.rows.borrow_mut();
+        rows.geometry = super::super::RowGeometry::List { row_height: 1, name_width: 10, usable_width: 40 };
+        rows.window = crate::shell::view_window::RowWindow::Sliding { first: 0, count: 1 };
+        rows.entry_count = 1;
+        rows.viewport_rows = 1;
+        rows.total_rows = 1;
+        rows.resize_pool();
+        rows.pool[0].mounted = Some(mounted(OpenColor::WHITE));
+        super::sync_mounted_path(&mut rows.pool[0], std::path::Path::new("/b/alpha.txt"));
+        assert_eq!(
+            rows.pool[0].mounted.as_ref().map(|item| item.path.as_path()),
+            Some(std::path::Path::new("/b/alpha.txt"))
+        );
     }
 }

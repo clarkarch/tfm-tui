@@ -1,10 +1,28 @@
 //! Apply `[animations]` entries onto the animation settings.
 
-use crate::config::animation::AnimationSettings;
+use crate::config::animation::{AnimationSettings, AnimationSurface};
 use crate::config::fallback::{display_value, fallback_for};
 use crate::config::schema::{ConfigKey, SettingValue, validate};
 use crate::config::warning::ConfigWarning;
 use toml::Value;
+
+/// Warn once for an unknown animation surface that has no entries to report.
+///
+/// A known surface with no entries keeps its defaults silently; an empty
+/// unknown table would otherwise vanish without a warning.
+pub(super) fn warn_empty_unknown(section: &str, value: &Value, warnings: &mut Vec<ConfigWarning>) -> bool {
+    let Some(surface) = section.strip_prefix("animations.") else {
+        return false;
+    };
+    if AnimationSurface::ALL.iter().any(|known| known.name() == surface) {
+        return false;
+    }
+    let empty = value.as_table().is_some_and(toml::Table::is_empty);
+    if empty {
+        warnings.push(ConfigWarning::UnknownSetting { setting: section.to_owned() });
+    }
+    empty
+}
 
 /// Apply every collected animation entry, warning on invalid values.
 pub(super) fn apply(

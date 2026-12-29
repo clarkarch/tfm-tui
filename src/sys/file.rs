@@ -341,9 +341,25 @@ pub fn futimens<Fd: AsFd>(fd: &Fd, metadata: &Stat) -> Result<(), Errno> {
 /// [`Errno::OVERFLOW`] for a time before the epoch or past `i64` seconds, or
 /// the error of the failing `futimens`.
 pub fn set_modified<Fd: AsFd>(fd: &Fd, modified: std::time::SystemTime) -> Result<(), Errno> {
-    let since = modified.duration_since(std::time::UNIX_EPOCH).map_err(|_| Errno::OVERFLOW)?;
-    let seconds = i64::try_from(since.as_secs()).map_err(|_| Errno::OVERFLOW)?;
-    let nanos = i64::from(since.subsec_nanos());
+    // `duration_since` fails before the epoch; keep the signed seconds and a
+    // non-negative nanosecond part so pre-1970 archive timestamps still apply.
+    let (seconds, nanos) = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => {
+            let seconds = i64::try_from(since.as_secs()).map_err(|_| Errno::OVERFLOW)?;
+            (seconds, i64::from(since.subsec_nanos()))
+        }
+        Err(error) => {
+            let before = error.duration();
+            let seconds = i64::try_from(before.as_secs()).map_err(|_| Errno::OVERFLOW)?;
+            let nanos = before.subsec_nanos();
+            if nanos == 0 {
+                (seconds.checked_neg().ok_or(Errno::OVERFLOW)?, 0)
+            } else {
+                let seconds = seconds.checked_add(1).and_then(i64::checked_neg).ok_or(Errno::OVERFLOW)?;
+                (seconds, i64::from(1_000_000_000 - nanos))
+            }
+        }
+    };
     let times = Timestamps {
         last_access: Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_OMIT },
         last_modification: Timespec { tv_sec: seconds, tv_nsec: nanos },

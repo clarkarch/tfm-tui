@@ -32,7 +32,7 @@ pub(crate) fn schedule_config_retry(runtime: &mut ShellRuntime, app: &App) {
     }
     let proxy = runtime.proxy.clone();
     let timer = app.set_timeout(Duration::from_millis(CONFIG_RETRY_MS), move |_| {
-        let _ = proxy.send(super::super::RuntimeEvent::ConfigRetry);
+        super::super::listing::send_must_deliver_ui(&proxy, super::super::RuntimeEvent::ConfigRetry);
     });
     runtime.config_retry = Some(timer);
 }

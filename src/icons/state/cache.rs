@@ -19,6 +19,7 @@ pub struct IconCache {
     mode: CacheMode,
     generation: u64,
     next_request_id: u64,
+    byte_budget: u64,
     records: BoundedCache<FinalRasterKey, CacheRecord>,
     coverage: BoundedCache<RasterKey, Coverage>,
     final_pixels: BoundedCache<FinalRasterKey, Arc<RgbaPixels>>,
@@ -44,17 +45,37 @@ fn final_pixels_weight(pixels: &Arc<RgbaPixels>) -> u64 {
 }
 
 impl IconCache {
-    /// Create an empty icon cache.
+    /// Create an empty icon cache with one shared byte budget across layers.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
+        Self::with_budget(capacity, DEFAULT_CACHE_BYTES)
+    }
+
+    pub(super) fn with_budget(capacity: usize, byte_budget: u64) -> Self {
         Self {
             mode: CacheMode::Memory,
             generation: 0,
             next_request_id: 0,
-            records: BoundedCache::with_byte_cap(capacity, DEFAULT_CACHE_BYTES, record_weight),
-            coverage: BoundedCache::with_byte_cap(capacity, DEFAULT_CACHE_BYTES, coverage_weight),
-            final_pixels: BoundedCache::with_byte_cap(capacity, DEFAULT_CACHE_BYTES, final_pixels_weight),
+            byte_budget,
+            records: BoundedCache::with_byte_cap(capacity, byte_budget, record_weight),
+            coverage: BoundedCache::with_byte_cap(capacity, byte_budget, coverage_weight),
+            final_pixels: BoundedCache::with_byte_cap(capacity, byte_budget, final_pixels_weight),
             diagnostics: IconDiagnostics::default(),
+        }
+    }
+
+    /// The total weighted bytes across every layer.
+    pub(super) fn memory_bytes(&self) -> u64 {
+        self.records.bytes().saturating_add(self.coverage.bytes()).saturating_add(self.final_pixels.bytes())
+    }
+
+    /// Evict oldest entries across layers until the shared budget holds.
+    fn trim_memory(&mut self) {
+        while self.memory_bytes() > self.byte_budget {
+            if self.records.evict_oldest() || self.final_pixels.evict_oldest() || self.coverage.evict_oldest() {
+                continue;
+            }
+            break;
         }
     }
 
@@ -167,6 +188,7 @@ impl IconCache {
         }
         if self.mode != CacheMode::Off {
             self.coverage.insert(key, coverage);
+            self.trim_memory();
         }
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
@@ -208,6 +230,7 @@ impl IconCache {
         {
             self.diagnostics.cache_hits = self.diagnostics.cache_hits.saturating_add(1);
             self.records.insert(final_key, CacheRecord::Ready { pixels: Arc::clone(pixels) });
+            self.trim_memory();
             return TransitionResult { changed: true, reason: TransitionReason::Accepted };
         }
 
@@ -231,6 +254,24 @@ impl IconCache {
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
+    fn check_rendering(
+        &mut self,
+        key: &FinalRasterKey,
+        generation: u64,
+        request_id: u64,
+    ) -> Result<(), TransitionResult> {
+        if generation != self.generation {
+            return Err(TransitionResult { changed: false, reason: TransitionReason::StaleGeneration });
+        }
+        let Some(CacheRecord::Rendering { request, .. }) = self.records.get(key) else {
+            return Err(TransitionResult { changed: false, reason: TransitionReason::InvalidTransition });
+        };
+        if request.request_id() != request_id {
+            return Err(TransitionResult { changed: false, reason: TransitionReason::InvalidTransition });
+        }
+        Ok(())
+    }
+
     fn render_finished(
         &mut self,
         key: &FinalRasterKey,
@@ -238,14 +279,8 @@ impl IconCache {
         request_id: u64,
         pixels: RgbaPixels,
     ) -> TransitionResult {
-        if generation != self.generation {
-            return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
-        }
-        let Some(CacheRecord::Rendering { request, .. }) = self.records.get(key) else {
-            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
-        };
-        if request.request_id() != request_id {
-            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
+        if let Err(result) = self.check_rendering(key, generation, request_id) {
+            return result;
         }
         if pixels.width() != key.coverage().pixel_box().width()
             || pixels.height() != key.coverage().pixel_box().height()
@@ -257,6 +292,7 @@ impl IconCache {
             self.final_pixels.insert(key.clone(), Arc::clone(&pixels));
         }
         self.records.insert(key.clone(), CacheRecord::Ready { pixels });
+        self.trim_memory();
         TransitionResult { changed: true, reason: TransitionReason::Accepted }
     }
 
@@ -267,14 +303,8 @@ impl IconCache {
         request_id: u64,
         error: RasterError,
     ) -> TransitionResult {
-        if generation != self.generation {
-            return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
-        }
-        let Some(CacheRecord::Rendering { request, .. }) = self.records.get(key) else {
-            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
-        };
-        if request.request_id() != request_id {
-            return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
+        if let Err(result) = self.check_rendering(key, generation, request_id) {
+            return result;
         }
         if matches!(error, RasterError::Font(FontError::MissingGlyph { .. })) {
             self.diagnostics.missing_glyphs = self.diagnostics.missing_glyphs.saturating_add(1);

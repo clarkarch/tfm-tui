@@ -160,6 +160,7 @@ impl Rows {
         // re-applies this path's frame after the mount.
         slot.root.opacity(1.0);
         slot.root.translate(0.0, 0.0);
+        slot.editor.visible(false);
         for (cell, text) in slot.cells.iter_mut().zip(&cells) {
             cell.set_text(text.clone());
         }
@@ -295,8 +296,9 @@ impl Rows {
         let mut root = self.blank_root().child(icon.slot()).child(&editor).child(&label);
         // One right-aligned metadata cell ends the row: the age, a separator,
         // then the size, so the size owns the row's right edge.
-        let meta = (self.style == RowStyle::List)
-            .then(|| Text::new(&self.app, "").width(META_WIDTH).align(Alignment::Right).selectable(false));
+        let meta = (self.style == RowStyle::List).then(|| {
+            Text::new(&self.app, "").width(META_WIDTH).align(Alignment::Right).truncate(true).selectable(false)
+        });
         if let Some(meta) = &meta {
             root = root.child(meta);
         }

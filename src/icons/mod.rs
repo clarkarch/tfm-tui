@@ -354,6 +354,31 @@ pub enum RecipeIdentity {
     },
 }
 
+impl RecipeIdentity {
+    /// Fold every identity field into a stable hash, length-prefixed so two
+    /// different recipes can never encode to the same bytes.
+    pub(crate) fn feed_hash(&self, hash: &mut crate::cache::disk::HashFold) {
+        match self {
+            Self::Glyph { role, codepoint, style } => {
+                hash.feed(b"glyph");
+                feed_bytes(hash, role.as_str().as_bytes());
+                hash.feed(u32::from(*codepoint).to_le_bytes().as_slice());
+                feed_bytes(hash, style.as_str().as_bytes());
+            }
+            Self::Procedural { extension, category } => {
+                hash.feed(b"procedural");
+                feed_bytes(hash, extension.as_bytes());
+                feed_bytes(hash, format!("{category:?}").as_bytes());
+            }
+        }
+    }
+}
+
+fn feed_bytes(hash: &mut crate::cache::disk::HashFold, bytes: &[u8]) {
+    hash.feed(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes().as_slice());
+    hash.feed(bytes);
+}
+
 impl fmt::Display for RecipeIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

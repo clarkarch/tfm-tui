@@ -14,7 +14,6 @@ use super::text::items;
 use crate::config::SizeUnits;
 use crate::config::notification::BarStyle;
 
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The inputs of one progress toast start.
@@ -155,7 +154,7 @@ fn members(count: u64) -> String {
 
 fn percent_of(done: u64, total: Option<u64>) -> Option<u8> {
     let total = total.filter(|total| *total > 0)?;
-    let percent = done.saturating_mul(100) / total;
+    let percent = u128::from(done).saturating_mul(100) / u128::from(total);
     Some(u8::try_from(percent.min(100)).unwrap_or(100))
 }
 
@@ -207,12 +206,21 @@ pub fn bar_width(budget: usize, percent: Option<u8>) -> usize {
 /// The percent is always on when the total is known and absent otherwise.
 #[must_use]
 pub fn progress_bar(style: BarStyle, done: u64, total: Option<u64>, budget: usize) -> String {
-    let percent = percent_of(done, total);
-    let mut line = bar(style, done, total, bar_width(budget, percent));
-    if let Some(percent) = percent {
-        line.push(' ');
-        let _ = write!(line, "{percent}%");
+    let Some(percent) = percent_of(done, total) else {
+        return bar(style, done, total, budget);
+    };
+    let label = format!("{percent}%");
+    if budget <= label.len() {
+        return label.chars().take(budget).collect();
     }
+    let available = budget - label.len();
+    let with_gap = available >= 2;
+    let bar_cells = if with_gap { available - 1 } else { 1 };
+    let mut line = bar(style, done, total, bar_cells);
+    if with_gap {
+        line.push(' ');
+    }
+    line.push_str(&label);
     line
 }
 
@@ -232,9 +240,11 @@ pub fn bar(style: BarStyle, done: u64, total: Option<u64>, width: usize) -> Stri
         return format!("{}{}", glyphs.open, glyphs.close).chars().take(width).collect();
     }
     let filled = match total.filter(|total| *total > 0) {
-        Some(total) => usize::try_from(done.saturating_mul(u64::try_from(inner).unwrap_or(u64::MAX)) / total)
-            .unwrap_or(inner)
-            .min(inner),
+        Some(total) => {
+            let scaled =
+                u128::from(done).saturating_mul(u128::try_from(inner).unwrap_or(u128::MAX)) / u128::from(total);
+            usize::try_from(scaled).unwrap_or(inner).min(inner)
+        }
         None => inner / 3,
     };
     let mut line = String::with_capacity(width * 3);
@@ -359,6 +369,20 @@ mod tests {
             size_units: compact,
         };
         assert_eq!(bytes.sentence("Copying", ProgressStatus::Running), "Copying 1.0K of 3.0M.");
+    }
+
+    #[test]
+    fn huge_counts_do_not_overflow_the_percent_and_bars_fit_the_budget() {
+        assert_eq!(percent_of_for_test(u64::MAX, Some(u64::MAX)), Some(100));
+        assert_eq!(percent_of_for_test(u64::MAX / 2, Some(u64::MAX - 1)), Some(50));
+        for budget in 0..20 {
+            let line = progress_bar(BarStyle::Brackets, 100, Some(100), budget);
+            assert!(plain_width(&line) <= u32::try_from(budget).unwrap_or(u32::MAX), "budget {budget}: {line:?}");
+        }
+    }
+
+    fn percent_of_for_test(done: u64, total: Option<u64>) -> Option<u8> {
+        ProgressSnapshot { done, total, unit: ProgressUnit::Members, size_units: SizeUnits::Compact }.percent()
     }
 
     #[test]

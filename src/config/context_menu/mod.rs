@@ -401,6 +401,18 @@ impl CustomCommand {
         if catalog_role(&self.icon) == "executable-file" && self.icon != "executable-file" {
             return Some("The icon is unknown.");
         }
+        if expand::has_unclosed(&self.run) {
+            return Some("The command has an unclosed placeholder.");
+        }
+        if !self.shell {
+            match tokenize(&self.run) {
+                Err(_) => return Some("The command has an unclosed quote."),
+                Ok(words) if words.first().is_none_or(String::is_empty) => {
+                    return Some("The command is empty.");
+                }
+                Ok(_) => {}
+            }
+        }
         for placeholder in placeholders(&self.run) {
             if !is_placeholder(placeholder) {
                 return Some("The command has an unknown field.");
@@ -498,7 +510,11 @@ impl MenuLayout {
                     MenuEntry::builtin(BuiltinCommand::Duplicate),
                     MenuEntry::builtin(BuiltinCommand::Paste),
                 ],
-                &[MenuEntry::builtin(BuiltinCommand::Rename)],
+                &[
+                    MenuEntry::builtin(BuiltinCommand::Rename),
+                    MenuEntry::builtin(BuiltinCommand::Run),
+                    MenuEntry::builtin(BuiltinCommand::Bookmark),
+                ],
                 &[MenuEntry::builtin(BuiltinCommand::Compress), MenuEntry::builtin(BuiltinCommand::Extract)],
                 &[MenuEntry::builtin(BuiltinCommand::Trash)],
                 &[MenuEntry::builtin(BuiltinCommand::Properties)],
@@ -506,7 +522,11 @@ impl MenuLayout {
             background: grouped(&[
                 &[MenuEntry::builtin(BuiltinCommand::NewFile), MenuEntry::builtin(BuiltinCommand::NewFolder)],
                 &[MenuEntry::builtin(BuiltinCommand::SelectAll), MenuEntry::builtin(BuiltinCommand::Paste)],
-                &[MenuEntry::builtin(BuiltinCommand::OpenTerminalHere)],
+                &[
+                    MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
+                    MenuEntry::builtin(BuiltinCommand::Refresh),
+                    MenuEntry::builtin(BuiltinCommand::Help),
+                ],
                 &[MenuEntry::builtin(BuiltinCommand::Properties)],
             ]),
             trash: grouped(&[
@@ -754,10 +774,15 @@ impl ContextMenuSettings {
 }
 
 fn display(value: &Value) -> String {
-    match value {
-        Value::String(text) => format!("'{text}'"),
-        other => other.to_string(),
-    }
+    crate::config::fallback::display_value(value)
+}
+
+fn quoted(text: &str) -> String {
+    format!("'{}'", crate::config::fallback::escape_display_text(text))
+}
+
+fn path_part(text: &str) -> String {
+    crate::config::fallback::escape_display_text(text)
 }
 
 /// The icon role of a file menu entry.
@@ -807,7 +832,7 @@ mod tests {
             MenuSurface::Files => vec![
                 vec!["menu:open", "open-with-other"],
                 vec!["copy", "cut", "duplicate", "paste"],
-                vec!["rename"],
+                vec!["rename", "run", "bookmark"],
                 vec!["compress", "extract"],
                 vec!["trash"],
                 vec!["properties"],
@@ -815,7 +840,7 @@ mod tests {
             MenuSurface::Background => vec![
                 vec!["new-file", "new-folder"],
                 vec!["select-all", "paste"],
-                vec!["open-terminal-here"],
+                vec!["open-terminal-here", "refresh", "help"],
                 vec!["properties"],
             ],
             MenuSurface::Trash => {
@@ -1441,5 +1466,67 @@ mod tests {
         document.reset_surface(MenuSurface::Files);
         let tokens = document.layout_tokens(MenuSurface::Files);
         assert!(tokens.first().is_some_and(|token| token.starts_with("menu:")), "{tokens:?}");
+    }
+
+    #[test]
+    fn validation_rejects_unclosed_placeholders_even_when_the_name_is_known() {
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo {path".to_owned());
+        assert!(command.validate().is_some(), "an unclosed known placeholder is invalid");
+        assert!(matches!(expand_argv(&command, &target()), Err(super::ExpandError::UnclosedPlaceholder)));
+    }
+
+    #[test]
+    fn validation_rejects_an_unclosed_quote_in_argv_mode() {
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "echo \"unterminated".to_owned());
+        assert_eq!(command.validate(), Some("The command has an unclosed quote."));
+        let mut shell = command.clone();
+        shell.shell = true;
+        assert!(shell.validate().is_none(), "shell mode lets the shell parse its own quotes");
+        let empty = CustomCommand::new("x".to_owned(), "X".to_owned(), "''".to_owned());
+        assert_eq!(empty.validate(), Some("The command is empty."));
+    }
+
+    #[test]
+    fn wrong_type_command_and_submenu_tables_warn() {
+        let mut table = toml::Table::new();
+        table.insert("command".to_owned(), Value::String("true".to_owned()));
+        table.insert("submenu".to_owned(), Value::Boolean(true));
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        let settings: Vec<&str> = parsed.warnings().iter().map(|warning| warning.setting.as_str()).collect();
+        assert!(settings.contains(&"context-menu.command"), "{settings:?}");
+        assert!(settings.contains(&"context-menu.submenu"), "{settings:?}");
+    }
+
+    #[test]
+    fn context_menu_warnings_escape_control_characters() {
+        let mut table = toml::Table::new();
+        let mut layout = toml::Table::new();
+        layout.insert("files".to_owned(), Value::Array(vec![Value::String("bad\ntoken".to_owned())]));
+        table.insert("layout".to_owned(), Value::Table(layout));
+        let parsed = ContextMenuSettings::from_toml(&Value::Table(table));
+        let warning = parsed
+            .warnings()
+            .iter()
+            .find(|warning| warning.setting == "context-menu.layout.files")
+            .expect("the token warns");
+        assert_eq!(warning.value, "'bad\\ntoken'");
+        assert!(!warning.value.contains('\n'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_expansion_keeps_a_non_utf8_path_without_lossy_replacement() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = OsString::from_vec(b"/home/me/\xff.txt".to_vec());
+        let mut target = target();
+        target.path = std::path::PathBuf::from(&path);
+        let command = CustomCommand::new("x".to_owned(), "X".to_owned(), "cp {path}".to_owned());
+        let expanded = expand_shell(&command, &target).expect("expand");
+        let line = expanded.line.expect("shell line");
+        let text = line.to_string_lossy();
+        assert!(!text.contains('\u{fffd}'), "no replacement character: {text:?}");
+        assert_eq!(text, format!("cp {}", crate::ops::shell_quote(&path)));
+        assert_eq!(expanded.argv.get(2).map(OsString::as_os_str), Some(line.as_os_str()));
     }
 }

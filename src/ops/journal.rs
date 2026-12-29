@@ -88,6 +88,9 @@ pub fn clear_journal(environment: &PlacesEnvironment) -> Result<(), Errno> {
 /// Read one journal file, returning empty when it is missing or unusable.
 #[must_use]
 pub fn read_journal_at(path: &Path, now: u64) -> HistorySnapshot {
+    if validate_journal_path(path).is_err() {
+        return HistorySnapshot::default();
+    }
     let fd = match file::open_read(path) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return HistorySnapshot::default(),
@@ -131,12 +134,12 @@ pub fn render_journal(snapshot: &HistorySnapshot) -> String {
 ///
 /// The failing directory or file syscall.
 pub fn write_journal_at(path: &Path, snapshot: &HistorySnapshot) -> Result<(), Errno> {
+    validate_journal_path(path)?;
     let rendered = render_journal(snapshot);
     let bytes = rendered.as_bytes();
     let parent = parent_dir(path);
-    let anchor = if parent.is_absolute() { Path::new("/") } else { Path::new(".") };
-    let anchor_fd = dir::open_dir(anchor)?;
-    dir::create_dir_all_at(&anchor_fd, parent)?;
+    let anchor_fd = dir::open_dir(Path::new("/"))?;
+    dir::create_dir_all_at_following(&anchor_fd, parent)?;
     let directory = dir::open_dir(parent)?;
     let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temporary = PathBuf::from(format!("undo-journal.json.{}.{serial}.tmp", std::process::id()));
@@ -150,6 +153,7 @@ pub fn write_journal_at(path: &Path, snapshot: &HistorySnapshot) -> Result<(), E
 ///
 /// The failing parent open or unlink except `ENOENT`.
 pub fn clear_journal_at(path: &Path) -> Result<(), Errno> {
+    validate_journal_path(path)?;
     let parent = parent_dir(path);
     let directory = match dir::open_dir(parent) {
         Ok(directory) => directory,
@@ -163,6 +167,14 @@ pub fn clear_journal_at(path: &Path) -> Result<(), Errno> {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// A journal path must be absolute and name one file.
+fn validate_journal_path(path: &Path) -> Result<(), Errno> {
+    if path.as_os_str().is_empty() || !path.is_absolute() || path.file_name().is_none() {
+        return Err(Errno::INVAL);
+    }
+    Ok(())
 }
 
 /// Read one document, dropping malformed or expired batches individually.
@@ -483,6 +495,7 @@ mod tests {
     };
     use crate::fs::identity::{BirthTime, FileId};
     use crate::ops::{CreateKind, HistorySnapshot, UndoBatch, UndoStep};
+    use rustix::io::Errno;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
@@ -767,5 +780,30 @@ mod tests {
             .collect();
         assert!(names.iter().all(|name| !name.to_string_lossy().ends_with(".tmp")), "temp was cleaned: {names:?}");
         assert!(Path::new(&failing).is_dir(), "the failed target is unchanged");
+    }
+
+    #[test]
+    fn empty_and_relative_paths_are_rejected() {
+        let snapshot = HistorySnapshot { undo: vec![simple("a", 10)], redo: Vec::new() };
+        for path in [Path::new(""), Path::new("undo-journal.json"), Path::new("tfm/undo-journal.json")] {
+            assert_eq!(write_journal_at(path, &snapshot), Err(Errno::INVAL), "{path:?}");
+            assert_eq!(clear_journal_at(path), Err(Errno::INVAL), "{path:?}");
+            assert_eq!(read_journal_at(path, 20), HistorySnapshot::default(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_symlinked_parent_is_followed_when_the_journal_writes() {
+        let tree = Tree::new("symlink");
+        let real = tree.0.join("real");
+        std::fs::create_dir_all(&real).expect("the real state directory");
+        std::os::unix::fs::symlink(&real, tree.0.join("state")).expect("the state link");
+        let path = tree.0.join("state").join("tfm").join("undo-journal.json");
+        let snapshot = HistorySnapshot { undo: vec![simple("linked", 10)], redo: Vec::new() };
+
+        write_journal_at(&path, &snapshot).expect("the journal writes through the linked parent");
+
+        assert!(real.join("tfm").join("undo-journal.json").is_file());
+        assert_eq!(read_journal_at(&path, 20), snapshot);
     }
 }

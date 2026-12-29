@@ -10,9 +10,11 @@
 //! - Never touch the filesystem, environment, or terminal while parsing.
 //! - Let help take precedence over version, and let either take precedence over
 //!   a usage error.
-//! - Accept zero or one path.
+//! - Accept zero or one path, with `update` as the one headless subcommand
+//!   unless `--` makes it an ordinary path.
 //! - Accept config files only through `-c FILE` and `--config FILE`.
 
+use crate::update::Version;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -26,6 +28,17 @@ pub enum Action {
     Version,
     /// Start the terminal file manager.
     Run(RunOptions),
+    /// Run the headless update command.
+    Update(UpdateOptions),
+}
+
+/// Choices for one headless `tfm update`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateOptions {
+    /// Install one specific release tag when set.
+    pub tag: Option<Version>,
+    /// Reinstall even when the current version is already current.
+    pub force: bool,
 }
 
 /// Keep the choices for one file manager run.
@@ -54,6 +67,13 @@ pub enum ParseError {
         /// The extra path that made the command ambiguous.
         path: OsString,
     },
+    /// An option value could not be parsed.
+    InvalidValue {
+        /// The option that was given the value.
+        option: String,
+        /// The rejected value.
+        value: String,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -62,8 +82,13 @@ impl fmt::Display for ParseError {
             Self::UnknownOption(option) => write!(formatter, "There is no option '{option}'."),
             Self::MissingOptionValue { option } => write!(formatter, "Option '{option}' needs a value."),
             Self::UnexpectedPath { path } => {
-                write!(formatter, "Unexpected path '{}'.", path.to_string_lossy())
+                write!(
+                    formatter,
+                    "Unexpected path '{}'.",
+                    crate::fs::path_display::encode_path(std::path::Path::new(path))
+                )
             }
+            Self::InvalidValue { option, value } => write!(formatter, "Invalid value '{value}' for '{option}'."),
         }
     }
 }
@@ -158,8 +183,12 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut state = ParseState::new();
-    let mut arguments = arguments.into_iter();
+    let mut arguments = arguments.into_iter().peekable();
     let mut option_phase = OptionPhase::Active;
+    if arguments.peek().is_some_and(|argument| argument.to_str() == Some("update")) {
+        let _ = arguments.next();
+        return parse_update(arguments);
+    }
 
     while let Some(argument) = arguments.next() {
         if option_phase == OptionPhase::Ended {
@@ -191,6 +220,48 @@ where
     state.into_action()
 }
 
+fn parse_update<I>(arguments: I) -> Result<Action, ParseError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut tag = None;
+    let mut force = false;
+    let mut arguments = arguments.into_iter();
+    let mut options_ended = false;
+    let mut unexpected = None;
+    while let Some(argument) = arguments.next() {
+        if options_ended {
+            let _ = unexpected.get_or_insert(argument);
+            continue;
+        }
+        match argument.to_str() {
+            Some("--") => options_ended = true,
+            Some("--force") => force = true,
+            Some("--tag") => {
+                let Some(value) = arguments.next() else {
+                    return Err(ParseError::MissingOptionValue { option: "--tag".to_owned() });
+                };
+                let text = value.to_string_lossy();
+                let Some(version) = Version::parse_tag(&text).or_else(|| Version::parse(&text)) else {
+                    return Err(ParseError::InvalidValue { option: "--tag".to_owned(), value: text.into_owned() });
+                };
+                tag = Some(version);
+            }
+            Some("-h" | "--help") => return Ok(Action::Help),
+            Some(value) if value.starts_with('-') && value != "-" => {
+                return Err(ParseError::UnknownOption(value.to_owned()));
+            }
+            _ => {
+                let _ = unexpected.get_or_insert(argument);
+            }
+        }
+    }
+    if let Some(path) = unexpected {
+        return Err(ParseError::UnexpectedPath { path });
+    }
+    Ok(Action::Update(UpdateOptions { tag, force }))
+}
+
 /// Build the usage text the user sees in `tfm --help`.
 #[must_use]
 pub fn help_text() -> String {
@@ -204,7 +275,11 @@ pub fn help_text() -> String {
            -v, --version     Show the version.\n  \
            -d, --debug       Show more detail while running.\n  \
            -c, --config FILE Use FILE instead of the default settings file.\n  \
-           --                Treat everything after this as a path.\n",
+           --                Treat everything after this as a path.\n\n\
+         Commands:\n  \
+           update            Check and install the latest release.\n  \
+             --tag VERSION   Request one specific release tag.\n  \
+             --force         Reinstall even when the current version is current.\n",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -296,6 +371,15 @@ mod tests {
         assert_eq!(parse(&["one", "two"]), Err(ParseError::UnexpectedPath { path: OsString::from("two") }));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unexpected_non_utf8_path_uses_the_shared_path_encoding() {
+        use std::os::unix::ffi::OsStringExt;
+        let error = parse_args(vec![OsString::from("one"), OsString::from_vec(vec![b'a', 0xff])])
+            .expect_err("two paths are ambiguous");
+        assert_eq!(error.to_string(), "Unexpected path 'a\\xFF'.");
+    }
+
     #[test]
     fn immediate_actions_take_precedence_over_usage_errors() {
         assert_eq!(parse(&["--help", "--version", "--unknown"]), Ok(Action::Help));
@@ -306,6 +390,24 @@ mod tests {
     #[test]
     fn retains_the_first_usage_error() {
         assert_eq!(parse(&["--first", "--second"]), Err(ParseError::UnknownOption("--first".to_owned())));
+    }
+
+    #[test]
+    fn parses_the_update_command_and_its_options() {
+        let options = match parse(&["update", "--tag", "v2.1.0", "--force"]) {
+            Ok(Action::Update(options)) => options,
+            other => panic!("expected update options, got {other:?}"),
+        };
+        assert_eq!(options.tag, Some(super::Version::new(2, 1, 0)));
+        assert!(options.force);
+        assert_eq!(parse(&["update"]), Ok(Action::Update(super::UpdateOptions { tag: None, force: false })));
+        assert_eq!(parse(&["update", "--tag"]), Err(ParseError::MissingOptionValue { option: "--tag".to_owned() }));
+        assert!(matches!(parse(&["update", "--tag", "nope"]), Err(ParseError::InvalidValue { .. })));
+        assert_eq!(parse(&["update", "extra"]), Err(ParseError::UnexpectedPath { path: OsString::from("extra") }));
+        assert_eq!(
+            parse(&["--", "update"]),
+            Ok(Action::Run(RunOptions { debug: false, config_override: None, path: Some(OsString::from("update")) }))
+        );
     }
 
     #[test]

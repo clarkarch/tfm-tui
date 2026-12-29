@@ -386,10 +386,14 @@ impl ShellRuntime {
         }
         let generation = self.active_pane_mut().tabs.browser().listing_generation();
         let epoch = self.active_pane_mut().listing_epoch;
+        let pane_generation = self.active_pane().pane_generation;
         let side = Rc::clone(&self.active_pane().side);
         let proxy = self.proxy.clone();
         self.active_pane_mut().stats_timer = Some(app.set_timeout(STATS_DEBOUNCE, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::StatsDue { side: side.get(), epoch, generation });
+            super::listing::send_must_deliver_ui(
+                &proxy,
+                super::RuntimeEvent::StatsDue { side: side.get(), pane_generation, epoch, generation },
+            );
         }));
     }
 
@@ -522,8 +526,12 @@ impl ShellRuntime {
         }
         let proxy = self.proxy.clone();
         let side = Rc::clone(&self.active_pane().side);
+        let pane_generation = self.active_pane().pane_generation;
         self.active_pane_mut().spinner_timer = Some(app.set_timeout(SPIN_INTERVAL, move |_| {
-            let _ = proxy.send(super::RuntimeEvent::SpinnerTick { side: side.get() });
+            super::listing::send_must_deliver_ui(
+                &proxy,
+                super::RuntimeEvent::SpinnerTick { side: side.get(), pane_generation },
+            );
         }));
     }
 

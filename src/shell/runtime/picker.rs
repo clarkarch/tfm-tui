@@ -44,7 +44,7 @@ fn processor(job: PickerJob) {
         Ok(apps) => PickerOutcome::Apps(apps),
         Err(error) => PickerOutcome::Failed(error.to_string()),
     };
-    let _ = job.proxy.send(RuntimeEvent::PickerApps { generation: job.generation, outcome });
+    super::listing::send_must_deliver(&job.proxy, RuntimeEvent::PickerApps { generation: job.generation, outcome });
 }
 
 impl ShellRuntime {
@@ -59,6 +59,9 @@ impl ShellRuntime {
     pub(super) fn open_picker(&mut self, cx: &mut Cx<'_>, path: PathBuf) {
         self.picker_generation = self.picker_generation.wrapping_add(1);
         let generation = self.picker_generation;
+        if let Some(pool) = &self.picker_jobs {
+            pool.clear();
+        }
         for effect in
             self.state.transition(ShellEvent::OpenDialog(Dialog::with_picker(Picker::new(path.clone(), generation))))
         {
@@ -95,6 +98,9 @@ impl ShellRuntime {
         // open can never share a number.
         self.picker_generation = self.picker_generation.wrapping_add(1);
         let generation = self.picker_generation;
+        if let Some(pool) = &self.picker_jobs {
+            pool.clear();
+        }
         picker.retry(generation);
         self.replace_dialog(cx, dialog);
         let Some(pool) = self.picker_pool() else {
@@ -106,6 +112,15 @@ impl ShellRuntime {
 
     /// Settles one generation into the live dialog.
     pub(super) fn picker_apps(&mut self, cx: &mut Cx<'_>, generation: u64, outcome: PickerOutcome) {
+        let under = self.credential_under.as_mut().filter(|_| self.state.dialog().is_some_and(Dialog::is_password));
+        let mut outcome = Some(outcome);
+        if let Some(under) = under
+            && let Some(picker) = under.picker_mut()
+            && let Some(settle) = outcome.take()
+        {
+            let _ = picker.settle(generation, settle);
+        }
+        let outcome = outcome.unwrap_or_else(|| PickerOutcome::Failed(String::new()));
         for effect in self.state.transition(ShellEvent::PickerSettle { generation, outcome }) {
             self.apply_effect(cx.app(), effect);
         }

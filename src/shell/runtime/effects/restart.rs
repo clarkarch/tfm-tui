@@ -98,12 +98,17 @@ pub(in crate::shell::runtime) fn request(runtime: &mut ShellRuntime, cx: &mut Cx
         }
     };
     flush(runtime, app);
+    // Stop the live drag-and-drop session before the terminal is handed over:
+    // the replacement process must not inherit a protocol session whose owner
+    // is about to exec away, and queued serve/fetch staging is removed now.
+    super::super::dnd::shutdown(runtime, app);
+    super::super::dnd_remote::shutdown(runtime, app);
     let _ = runtime.terminal.close();
     let exec = Arc::clone(&runtime.restart_exec);
     let proxy = runtime.proxy.clone();
     app.release_terminal(move |_| {
         let error = exec(&plan);
-        let _ = proxy.send(RuntimeEvent::RestartFailed { error: error.to_string() });
+        super::super::listing::send_must_deliver_ui(&proxy, RuntimeEvent::RestartFailed { error: error.to_string() });
     });
 }
 
@@ -127,6 +132,12 @@ fn flush(runtime: &mut ShellRuntime, app: &App) {
 pub(in crate::shell::runtime) fn failed(runtime: &mut ShellRuntime, app: &App, error: &str) {
     runtime.restart.fail();
     runtime.push_error(app, &format!("Restart failed: {error}"));
+    // The request disabled the OSC 72 protocol before exec. A failed exec
+    // keeps this process alive, so announce the protocol again for the
+    // restored terminal.
+    for frame in crate::dnd::protocol::enable_frames(&crate::dnd::machine_id::machine_id()) {
+        super::super::dnd::write(runtime, app, &frame);
+    }
     // The request already hung up the session. Without this the drawer keeps
     // showing a dead terminal, so close it through the explicit close path,
     // exactly as a user-requested close does.

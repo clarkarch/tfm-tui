@@ -10,6 +10,7 @@
 //! - The children of one directory visit only that directory's prefix range.
 //! - A cap breach is an error, never a truncated silent index.
 
+use super::member::MemberLink;
 use super::reader::{ArchiveError, MemberSource, RawMember};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -102,6 +103,7 @@ pub struct ArchiveIndex {
     file: PathBuf,
     identity: ArchiveIdentity,
     members: BTreeMap<PathBuf, MemberMeta>,
+    links: BTreeMap<PathBuf, (MemberLink, Option<OsString>)>,
     dirs: BTreeSet<PathBuf>,
     skipped: usize,
     total: usize,
@@ -154,6 +156,12 @@ impl ArchiveIndex {
     #[must_use]
     pub fn member(&self, path: &Path) -> Option<&MemberMeta> {
         self.members.get(path)
+    }
+
+    /// The link kind and raw target stored for one member, when it is a link.
+    #[must_use]
+    pub fn link(&self, path: &Path) -> Option<(MemberLink, Option<&OsStr>)> {
+        self.links.get(path).map(|(kind, target)| (*kind, target.as_deref()))
     }
 
     /// The direct children of `dir`, in path order.
@@ -216,8 +224,16 @@ impl ArchiveIndex {
         source: &mut dyn MemberSource,
         cancel: &AtomicBool,
     ) -> Result<Self, ArchiveError> {
-        let mut index =
-            Self { file, identity, members: BTreeMap::new(), dirs: BTreeSet::new(), skipped: 0, total: 0, bytes: 0 };
+        let mut index = Self {
+            file,
+            identity,
+            members: BTreeMap::new(),
+            links: BTreeMap::new(),
+            dirs: BTreeSet::new(),
+            skipped: 0,
+            total: 0,
+            bytes: 0,
+        };
         let mut count = 0_usize;
         source.for_each_member(cancel, &mut |raw| {
             count = count.saturating_add(1);
@@ -275,6 +291,9 @@ impl ArchiveIndex {
         if is_new {
             self.charge(path.as_os_str().as_bytes().len());
         }
+        if let Some(link) = raw.link {
+            self.links.insert(path.to_path_buf(), (link, raw.link_target.clone()));
+        }
         self.total = self.total.saturating_add(1);
     }
 
@@ -285,10 +304,12 @@ impl ArchiveIndex {
 
 /// Sanitize one raw member name into a relative path.
 ///
-/// Backslashes become separators (a zip may store them), a leading `/` and `./`
-/// are stripped, empty and `.` components are dropped, and a `..` component
-/// rejects the member. A name longer than [`MAX_NAME_BYTES`] or with more than
-/// [`MAX_COMPONENTS`] components is rejected.
+/// `/` is the separator, a leading `/` and `./` are stripped, empty and `.`
+/// components are dropped, and a `..` component rejects the member. A
+/// backslash is a literal Unix name byte; readers whose format allows
+/// Windows-style separators normalize it before sanitizing. A name longer than
+/// [`MAX_NAME_BYTES`] or with more than [`MAX_COMPONENTS`] components is
+/// rejected.
 #[must_use]
 pub fn sanitize(raw: &[u8], is_dir: bool) -> Option<PathBuf> {
     if raw.len() > MAX_NAME_BYTES {
@@ -296,7 +317,7 @@ pub fn sanitize(raw: &[u8], is_dir: bool) -> Option<PathBuf> {
     }
     let mut path = PathBuf::new();
     let mut components = 0_usize;
-    for component in raw.split(|byte| matches!(*byte, b'/' | b'\\')) {
+    for component in raw.split(|byte| *byte == b'/') {
         if component.is_empty() || component == b"." {
             continue;
         }
@@ -318,7 +339,9 @@ pub fn sanitize(raw: &[u8], is_dir: bool) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{ArchiveIdentity, ArchiveIndex, MAX_COMPONENTS, MemberKind, sanitize};
+    use crate::fs::archive::member::MemberLink;
     use crate::fs::archive::reader::{ArchiveError, MemberSource, RawMember};
+    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
 
@@ -327,7 +350,15 @@ mod tests {
     }
 
     fn raw(name: &str, kind: MemberKind) -> RawMember {
-        RawMember { name: std::ffi::OsString::from(name), kind, size: None, modified: None, mode: None }
+        RawMember {
+            name: std::ffi::OsString::from(name),
+            kind,
+            size: None,
+            modified: None,
+            mode: None,
+            link: None,
+            link_target: None,
+        }
     }
 
     struct Source(Vec<RawMember>);
@@ -372,7 +403,7 @@ mod tests {
         assert_eq!(sanitize(b"/abs/a", false), Some(PathBuf::from("abs/a")));
         assert_eq!(sanitize(b"./a", false), Some(PathBuf::from("a")));
         assert_eq!(sanitize(b"a//b", false), Some(PathBuf::from("a/b")));
-        assert_eq!(sanitize(b"a\\b", false), Some(PathBuf::from("a/b")));
+        assert_eq!(sanitize(b"a\\b", false), Some(PathBuf::from("a\\b")));
         assert_eq!(sanitize(b"a/", true), Some(PathBuf::from("a")));
     }
 
@@ -401,6 +432,27 @@ mod tests {
         assert_eq!(index.children(Path::new("a")).len(), 3);
         let bounded = index.children_take(Path::new("a"), 2);
         assert_eq!(bounded.len(), 2, "iteration stops at the cap instead of materializing the rest");
+    }
+
+    #[test]
+    fn a_link_target_is_kept_with_its_link_kind() {
+        let member = RawMember {
+            name: std::ffi::OsString::from("link"),
+            kind: MemberKind::Symlink,
+            size: None,
+            modified: None,
+            mode: None,
+            link: Some(MemberLink::Hardlink),
+            link_target: Some(std::ffi::OsString::from("target")),
+        };
+        let index = ArchiveIndex::from_source(
+            PathBuf::from("/tmp/a.tar"),
+            identity(),
+            &mut Source(vec![member]),
+            &AtomicBool::new(false),
+        )
+        .expect("the index builds");
+        assert_eq!(index.link(Path::new("link")), Some((MemberLink::Hardlink, Some(OsStr::new("target")))));
     }
 
     #[test]

@@ -89,11 +89,11 @@ fn credential_processor(job: CredentialJob) {
     match job {
         CredentialJob::Probe { generation, cancel, proxy } => {
             let outcome = runner::probe_cached(Some(&cancel));
-            let _ = proxy.send(RuntimeEvent::CredentialProbe { generation, outcome });
+            super::listing::send_must_deliver(&proxy, RuntimeEvent::CredentialProbe { generation, outcome });
         }
         CredentialJob::Validate { generation, password, cancel, proxy } => {
             let outcome = runner::validate_password(&password, Some(&cancel));
-            let _ = proxy.send(RuntimeEvent::CredentialValidated { generation, outcome });
+            super::listing::send_must_deliver(&proxy, RuntimeEvent::CredentialValidated { generation, outcome });
         }
     }
 }
@@ -103,12 +103,18 @@ fn open_processor(job: OpenJob) {
         OpenJob::Default { generation, path, proxy } => {
             let argv = open_default_argv(&path);
             let result = run_open(&argv, "open");
-            let _ = proxy.send(RuntimeEvent::OpenSettled { generation, path, app_name: None, result });
+            super::listing::send_must_deliver(
+                &proxy,
+                RuntimeEvent::OpenSettled { generation, path, app_name: None, result },
+            );
         }
         OpenJob::With { generation, path, desktop_file, app_name, proxy } => {
             let argv = open_with_argv(&desktop_file, &path);
             let result = run_open(&argv, "open with");
-            let _ = proxy.send(RuntimeEvent::OpenSettled { generation, path, app_name: Some(app_name), result });
+            super::listing::send_must_deliver(
+                &proxy,
+                RuntimeEvent::OpenSettled { generation, path, app_name: Some(app_name), result },
+            );
         }
     }
 }
@@ -167,6 +173,20 @@ impl ShellRuntime {
         self.credential_validate_generation = self.credential_validate_generation.wrapping_add(1);
         let effects = self.credential.cancel();
         self.apply_credential_effects(cx.app(), effects);
+        // A prompt opened directly (or after a raw close) may not belong to a
+        // live gate state; cancel still must remove the dialog and restore
+        // whatever it covered.
+        if self.state.dialog().is_some_and(crate::shell::dialog::Dialog::is_password) {
+            let under = self.credential_under.take();
+            for effect in self.state.transition(crate::shell::state::ShellEvent::CloseDialog) {
+                self.apply_effect(cx.app(), effect);
+            }
+            if let Some(under) = under {
+                for effect in self.state.transition(crate::shell::state::ShellEvent::OpenDialog(under)) {
+                    self.apply_effect(cx.app(), effect);
+                }
+            }
+        }
     }
 
     /// Applies the adapter side of the gate effects.
@@ -216,6 +236,7 @@ impl ShellRuntime {
             self.apply_credential_effects(app, effects);
             return;
         };
+        pool.clear();
         pool.enqueue(
             CredentialJob::Probe { generation, cancel, proxy: self.proxy.clone() },
             Priority::Visible(0),
@@ -242,6 +263,7 @@ impl ShellRuntime {
             self.apply_credential_effects(app, effects);
             return;
         };
+        pool.clear();
         pool.enqueue(
             CredentialJob::Validate { generation, password, cancel, proxy: self.proxy.clone() },
             Priority::Visible(0),
@@ -263,18 +285,22 @@ impl ShellRuntime {
     }
 
     fn hide_password_prompt(&mut self, app: &App) {
-        if !self.state.dialog().is_some_and(crate::shell::dialog::Dialog::is_password) {
-            return;
-        }
-        if let Some(under) = self.credential_under.take() {
+        let under = self.credential_under.take();
+        if self.state.dialog().is_some_and(crate::shell::dialog::Dialog::is_password) {
             for effect in self.state.transition(crate::shell::state::ShellEvent::CloseDialog) {
                 self.apply_effect(app, effect);
             }
+            if let Some(under) = under {
+                for effect in self.state.transition(crate::shell::state::ShellEvent::OpenDialog(under)) {
+                    self.apply_effect(app, effect);
+                }
+            }
+        } else if let Some(under) = under
+            && self.state.dialog().is_none()
+        {
+            // A raw close already dropped the prompt; restore the dialog it
+            // temporarily covered instead of losing it.
             for effect in self.state.transition(crate::shell::state::ShellEvent::OpenDialog(under)) {
-                self.apply_effect(app, effect);
-            }
-        } else {
-            for effect in self.state.transition(crate::shell::state::ShellEvent::CloseDialog) {
                 self.apply_effect(app, effect);
             }
         }
@@ -356,7 +382,8 @@ impl ShellRuntime {
                     );
                 }
             }
-            Waiter::Relist { side, epoch, generation, location, source } => {
+            Waiter::Relist { side, pane_generation, epoch, generation, location, source } => {
+                let side = super::dispatch::search::owning_side(self, pane_generation).unwrap_or(side);
                 if result == Grant::Granted {
                     self.start_privileged_listing(app, side, epoch, generation, &location);
                 } else if let Location::Directory(path) = location {
@@ -383,6 +410,7 @@ impl ShellRuntime {
             self.push_error(app, "Couldn't start the opener worker.");
             return;
         };
+        self.open_pending.insert(generation);
         pool.enqueue(job, Priority::Visible(0), Duration::ZERO);
     }
 
@@ -411,7 +439,10 @@ impl ShellRuntime {
         app_name: Option<&str>,
         result: &Result<(), OpFailure>,
     ) {
-        if generation != self.open_generation {
+        // Every queued open reports once. Comparing only with the newest
+        // generation would drop an older launch that finished after a newer
+        // one was queued. A duplicate or unknown settle is ignored.
+        if !self.open_pending.remove(&generation) {
             return;
         }
         match result {
@@ -428,5 +459,97 @@ impl ShellRuntime {
                 self.push_error(app, &text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::desktop::apps::{AppChoice, AppId};
+    use crate::shell::dialog::{Dialog, PasswordPrompt};
+    use crate::shell::picker::{Picker, PickerOutcome};
+    use crate::shell::runtime::RuntimeEvent;
+    use crate::shell::runtime::tests::{TempTree, thumbnail_runtime};
+    use crate::shell::state::ShellEvent;
+    use opentui::testing::TestApp;
+    use std::time::Duration;
+
+    #[test]
+    fn a_raw_close_restores_the_picker_under_the_password_prompt() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let picker = Picker::new(tree.root.join("a"), 1);
+            let _ = runtime.state.transition(ShellEvent::OpenDialog(Dialog::with_picker(picker)));
+            runtime.credential_under = runtime.state.dialog().cloned();
+            let _ = runtime
+                .state
+                .transition(ShellEvent::OpenDialog(Dialog::password(PasswordPrompt::challenge("Open", 0, None))));
+        }
+
+        app.proxy().send(RuntimeEvent::State(ShellEvent::CloseDialog)).expect("raw close sends");
+        app.advance(Duration::ZERO);
+
+        let runtime = runtime.borrow();
+        assert!(runtime.state.dialog().is_some_and(|dialog| dialog.picker().is_some()), "the picker returns");
+    }
+
+    #[test]
+    fn a_picker_settle_while_the_prompt_is_up_lands_in_the_restored_picker() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            let picker = Picker::new(tree.root.join("a"), 1);
+            let _ = runtime.state.transition(ShellEvent::OpenDialog(Dialog::with_picker(picker)));
+            runtime.credential_under = runtime.state.dialog().cloned();
+            let _ = runtime
+                .state
+                .transition(ShellEvent::OpenDialog(Dialog::password(PasswordPrompt::challenge("Open", 0, None))));
+        }
+        app.proxy()
+            .send(RuntimeEvent::PickerApps {
+                generation: 1,
+                outcome: PickerOutcome::Apps(vec![AppChoice {
+                    id: AppId::new("a.desktop"),
+                    name: "A".to_owned(),
+                    file: tree.root.join("a.desktop"),
+                    default: true,
+                }]),
+            })
+            .expect("picker settle sends");
+        app.advance(Duration::ZERO);
+        app.proxy().send(RuntimeEvent::DialogEscape).expect("escape sends");
+        app.advance(Duration::from_millis(20));
+
+        let runtime = runtime.borrow();
+        let picker = runtime.state.dialog().and_then(Dialog::picker).expect("picker restored");
+        assert_eq!(picker.choices().len(), 1, "the settled choice survived the prompt");
+    }
+
+    #[test]
+    fn two_queued_privileged_opens_both_report() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.open_pending.insert(11);
+            runtime.open_pending.insert(12);
+            runtime.open_settled(&app, 11, &tree.root, None, &Ok(()));
+            runtime.open_settled(&app, 12, &tree.root, None, &Ok(()));
+            runtime.open_settled(&app, 12, &tree.root, None, &Ok(()));
+        }
+        let runtime = runtime.borrow();
+        let toast = runtime
+            .notify
+            .model()
+            .toasts()
+            .iter()
+            .find(|toast| toast.title().contains("Launching") || toast.message().contains("Launching"))
+            .expect("the launch toast exists");
+        assert_eq!(toast.count(), 2, "both opens reported once, duplicate ignored");
     }
 }

@@ -13,12 +13,12 @@
 //! - `apply_theme` and `apply_surface` repaint every text row and surface.
 //! - `apply_layout` sizes both pages and the scroll viewport, then retruncates
 //!   values for the live width.
-//! - Click handlers send the About state events.
+//! - Click and hover handlers send the About state events.
 //!
 //! ## Invariants
 //!
 //! - Rows use the same centered 39-cell block as the Properties dialog.
-//! - Main-page and Credits project labels use 10 cells; crate labels use 20.
+//! - Main-page labels use 14 cells; Credits labels use 20 cells.
 //! - Values truncate before a fixed two-cell trailing marker slot.
 //! - The Back row is fixed above the Credits scroller.
 //! - Section headings are muted and not clickable.
@@ -46,10 +46,10 @@ use std::cell::Cell;
 const LOGO_SLOT: IconSlotSize = IconSlotSize::new(12, 6);
 /// The centered label/value block width, shared with the Properties dialog.
 const ROW_BLOCK_WIDTH: u16 = 39;
-/// The main-page and project label column, matching Properties.
-const MAIN_LABEL_WIDTH: u16 = 10;
-/// The crate label column, wide enough for the longest grammar package.
-const CRATE_LABEL_WIDTH: u16 = 20;
+/// The main-page label column.
+const MAIN_LABEL_WIDTH: u16 = 14;
+/// The Credits-page label column, wide enough for the longest grammar package.
+const CREDITS_LABEL_WIDTH: u16 = 20;
 /// The trailing marker slot width on both pages.
 const MARKER_WIDTH: u16 = 2;
 /// The embedded brand mark.
@@ -258,12 +258,19 @@ fn build_main_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, field: MainFie
         row.on_click(move |_, _| {
             let _ = click_proxy.send(RuntimeEvent::State(ShellEvent::ActivateAboutRow(about_row)));
         });
+        let hover_proxy = proxy.clone();
+        row.on_hover(move |_, hovered| {
+            if hovered {
+                let _ = hover_proxy.send(RuntimeEvent::State(ShellEvent::HoverAboutRow(about_row)));
+            }
+        });
     }
     MainRowWidget { field, row }
 }
 
 fn credit_label_width(credit: CreditRow) -> u16 {
-    if credit.is_crate() { CRATE_LABEL_WIDTH } else { MAIN_LABEL_WIDTH }
+    // Credits rows share one label column; projects and crates align.
+    if credit.is_crate() { CREDITS_LABEL_WIDTH } else { MAIN_LABEL_WIDTH }.max(CREDITS_LABEL_WIDTH)
 }
 
 fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: CreditRow) -> CreditRowWidget {
@@ -290,6 +297,12 @@ fn build_credit_row(app: &App, proxy: &AppProxy, theme: &OpenTheme, credit: Cred
         let event =
             if credit == CreditRow::Back { ShellEvent::BackAbout } else { ShellEvent::ActivateCreditRow(credit) };
         let _ = click_proxy.send(RuntimeEvent::State(event));
+    });
+    let hover_proxy = proxy.clone();
+    row.on_hover(move |_, hovered| {
+        if hovered {
+            let _ = hover_proxy.send(RuntimeEvent::State(ShellEvent::HoverCreditRow(credit)));
+        }
     });
     CreditRowWidget { credit, row }
 }
@@ -509,8 +522,8 @@ impl AboutWidgets {
             "← About",
             "",
             "",
-            MAIN_LABEL_WIDTH,
-            Self::value_room(MAIN_LABEL_WIDTH),
+            CREDITS_LABEL_WIDTH,
+            Self::value_room(CREDITS_LABEL_WIDTH),
             palette,
             Some(back_selected),
         );
@@ -792,5 +805,22 @@ mod tests {
             after.cell(u32::try_from(column).expect("column"), u32::try_from(github_line).expect("row")).expect("cell");
         assert_ne!(cell.fg, before_color, "the row follows the new theme");
         assert_eq!(cell.fg, crate::shell::theme_adapter::to_open_color(next_resolved.text_muted));
+    }
+    #[test]
+    fn every_about_label_fits_its_declared_column() {
+        for field in super::MainField::ALL {
+            assert!(
+                field.label().chars().count() <= usize::from(super::MAIN_LABEL_WIDTH),
+                "main label {:?} fits 14 cells",
+                field.label()
+            );
+        }
+        for credit in CreditRow::ALL.iter().copied() {
+            assert!(
+                credit.label().chars().count() <= usize::from(super::CREDITS_LABEL_WIDTH),
+                "credit label {:?} fits 20 cells",
+                credit.label()
+            );
+        }
     }
 }
