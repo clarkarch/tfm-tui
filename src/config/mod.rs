@@ -23,7 +23,8 @@
 //!
 //! `[appearance]` carries the theme name, mode, every flat color override, the
 //! interface style, the transparent-background mode, the scrim style and
-//! strength, and the icon style, transparency, and presentation mode.
+//! strength, and the icon style, transparency, presentation mode, and effect
+//! settings.
 //! `[file-view]`, `[sidebar]`, `[behavior]`, `[preview]`, `[terminal]`,
 //! `[status-bar]`, `[advanced]`, `[performance]`, `[notifications]`, `[fun]`,
 //! `[keys]`, and `[context-menu]` each have their own schema rows. A setting
@@ -52,6 +53,11 @@ mod ui;
 mod warning;
 pub mod writer;
 
+pub use crate::icons::effect::{
+    ICON_EFFECT_BLOCK_DEFAULT, ICON_EFFECT_BLOCK_RANGE, ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_INTENSITY_RANGE,
+    ICON_EFFECT_SPREAD_DEFAULT, ICON_EFFECT_SPREAD_RANGE, IconEffect, IconEffectChange, IconEffectDirection,
+    IconEffectSettings,
+};
 pub use crate::thumbs::CacheMode;
 pub use crate::thumbs::{THUMBNAIL_FILE_CAP_DEFAULT, THUMBNAIL_FILE_CAP_MAX, THUMBNAIL_FILE_CAP_MIN};
 pub use advanced::{AdvancedSettings, OverlayCorner};
@@ -69,11 +75,7 @@ pub use context_menu::{
     BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, CustomCommandId,
     EntryId, MenuCommand, MenuEntry, MenuSurface, Submenu, SubmenuId,
 };
-pub use fun::{
-    FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, FunKey, FunSettings, ICON_EFFECT_BLOCK_DEFAULT,
-    ICON_EFFECT_BLOCK_RANGE, ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_INTENSITY_RANGE, ICON_EFFECT_SPREAD_DEFAULT,
-    ICON_EFFECT_SPREAD_RANGE, IconEffect, IconEffectDirection, IconEffectSettings, PostEffect, PostLook,
-};
+pub use fun::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, FunKey, FunSettings, PostEffect, PostLook};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use notification::{
     DESKTOP_NOTICE_DEFAULT, DesktopNoticePolicy, NOTIFICATION_ANIMATION_DEFAULT, NOTIFICATION_DURATION_DEFAULT,

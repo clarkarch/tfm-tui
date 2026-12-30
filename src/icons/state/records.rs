@@ -89,6 +89,8 @@ pub enum IconEvent {
         pixel_box: PixelBox,
         /// The requested tint.
         tint: Color,
+        /// The resolved theme accent.
+        accent: Color,
         /// The requested background.
         background: Color,
         /// The requested transparency mode.
@@ -181,6 +183,7 @@ pub(super) struct RenderSpec {
     pub(super) recipe: IconRecipe,
     pub(super) pixel_box: PixelBox,
     pub(super) tint: Color,
+    pub(super) accent: Color,
     pub(super) background: Color,
     pub(super) transparency: RasterTransparency,
     pub(super) look: IconEffectLook,

@@ -17,6 +17,11 @@ ui-style = "solid"                           # Choose solid or outlined surfaces
 transparent-bg = "off"                       # Show your terminal background behind the app; off keeps the set color.
 icon-style = "filled"                        # Choose filled or outline icon artwork.
 icon-mode = "raster"                         # Choose pictures, half blocks, or text symbols.
+icon-effect = "none"                         # Apply a baked effect to raster icons; glyphs and thumbnails stay plain.
+icon-effect-intensity = 50                   # Effect strength, 50 is the reference look; 0 is off.
+icon-effect-direction = "down-right"         # Choose the offset, light, ramp, or fringe direction.
+icon-effect-spread = 5                       # Effect reach, thickness, blur, or fade, from 0 to 100.
+icon-effect-block = 2                        # Pixel cell size for pixelate, from 1 to 16 pixels.
 scrim-style = "fill"                         # Fill paints a translucent layer, dim fades the content, none leaves it clear.
 scrim-strength = 50                          # How much a modal backdrop darkens, from 0 to 80 percent.
 size-units = "compact"                       # Show sizes as 43.2G, 43.2 GiB, 43.2 GB, or exact bytes.
@@ -285,16 +290,10 @@ log-level = "off"                            # Write diagnostics to tfm.log: off
 log-console = false                          # Show the log console.
 
 [fun]
-# Post-processing and icon effect settings.
+# Post-processing settings.
 post-processing = "none"                     # Pick a post-processing effect, or none.
 animated-effect = false                      # Keep the effect moving; still effects get a traveling highlight.
 intensity = 50                               # Strength in percent, 50 is the reference look; ASCII art ignores it.
-icon-effect = "none"                         # Apply a baked effect to raster icons; glyphs and thumbnails stay plain.
-icon-effect-intensity = 50                   # Effect strength, 50 is the reference look; 0 is off.
-icon-effect-direction = "down-right"         # Choose the offset, light, ramp, or fringe direction.
-icon-effect-spread = 30                      # Effect reach, thickness, blur, or fade, from 0 to 100.
-icon-effect-block = 2                        # Pixel cell size for pixelate, from 1 to 16 pixels.
-icon-effect-rainbow = false                  # Cycle effect colors through the hue wheel across the icon.
 
 [animations.files]
 # Entrance and exit settings for the files surface.

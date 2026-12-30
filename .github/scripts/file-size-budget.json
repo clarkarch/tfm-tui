@@ -1,9 +1,9 @@
 {
   "default": 600,
   "files": {
-    "src/config/loader.rs": 964,
-    "src/config/schema/mod.rs": 1520,
-    "src/config/settings.rs": 637,
+    "src/config/loader.rs": 955,
+    "src/config/schema/mod.rs": 1439,
+    "src/config/settings.rs": 630,
     "src/shell/context_settings_view.rs": 701,
     "src/theme/assets.rs": 3595
   }

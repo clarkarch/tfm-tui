@@ -26,6 +26,8 @@ pub(super) struct IconPaint {
     pub(super) surface: Option<Color>,
     /// Foreground tint, with the scrim shade baked in.
     pub(super) tint: Color,
+    /// Resolved theme accent, with the scrim shade and post transform baked in.
+    pub(super) accent: Color,
     /// Flatten background, with the scrim shade baked in.
     pub(super) background: Color,
     /// Whether the placement opts out of the scrim's own opacity.
@@ -89,18 +91,23 @@ impl IconRuntime {
         let transparency =
             self.effective_transparency(request.settings().transparency(), mode, floating).resolve(floating);
         let shade = self.scrim_shade.filter(|_| !floating);
-        let (tint, background) = match shade {
-            Some(shade) => (request.tint().shaded(shade.foreground), request.background().shaded(shade.background)),
-            None => (request.tint(), request.background()),
+        let (tint, accent, background) = match shade {
+            Some(shade) => (
+                request.tint().shaded(shade.foreground),
+                self.accent.shaded(shade.foreground),
+                request.background().shaded(shade.background),
+            ),
+            None => (request.tint(), self.accent, request.background()),
         };
-        let (tint, background) = match self.post_tint() {
+        let (tint, accent, background) = match self.post_tint() {
             Some(post) => {
                 let tint = post.foreground(tint);
+                let accent = post.foreground(accent);
                 let force_translucent = matches!(self.transparent_bg, TransparentBg::Force) && !floating;
                 let background = post.background(background, request.background(), force_translucent);
-                (tint, background)
+                (tint, accent, background)
             }
-            None => (tint, background),
+            None => (tint, accent, background),
         };
         // A floating layer sits above the scrim, so its slot keeps the layer's
         // own opaque surface. A resting placement under a scrim is always
@@ -115,6 +122,7 @@ impl IconRuntime {
             transparency,
             surface,
             tint,
+            accent,
             background,
             exempt_from_dim: floating || shade.is_some(),
             look: self.icon_effect.look(),
@@ -179,6 +187,7 @@ impl IconRuntime {
         view.set_scrim_surface(paint.surface.is_some(), paint.surface);
         view.set_scrim_exempt(paint.exempt_from_dim);
         let tint = paint.tint;
+        let accent = paint.accent;
         let background = paint.background;
         let raster_transparency = paint.transparency;
         let look = paint.look;
@@ -207,18 +216,26 @@ impl IconRuntime {
             // as a primary cache hit.
             let fallback = procedural_fallback_recipe(request.recipe());
             let retrying_fallback =
-                engine.last_failed(request.recipe(), pixel_box, tint, background, raster_transparency, look);
+                engine.last_failed(request.recipe(), pixel_box, tint, accent, background, raster_transparency, look);
             let selected = if retrying_fallback { &fallback } else { request.recipe() };
             let mut outcome =
-                engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, look, false);
+                engine.lookup_resolved(selected, pixel_box, tint, accent, background, raster_transparency, look, false);
             // A cancelled request can leave its cache record queued with no job
             // behind it, so a join against a dead request id is retried as new.
             if async_workers
                 && let LookupOutcome::Join { request_id, .. } = &outcome
                 && !self.pending.contains_key(request_id)
             {
-                outcome =
-                    engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, look, true);
+                outcome = engine.lookup_resolved(
+                    selected,
+                    pixel_box,
+                    tint,
+                    accent,
+                    background,
+                    raster_transparency,
+                    look,
+                    true,
+                );
             }
             match outcome {
                 LookupOutcome::Hit(pixels) => {
@@ -231,6 +248,7 @@ impl IconRuntime {
                         engine,
                         &record_key,
                         tint,
+                        accent,
                         background,
                         raster_transparency,
                         look,
@@ -250,6 +268,7 @@ impl IconRuntime {
                         engine,
                         &record_key,
                         tint,
+                        accent,
                         background,
                         raster_transparency,
                         look,
@@ -265,7 +284,14 @@ impl IconRuntime {
                         match tier.read_coverage(record_key.coverage()) {
                             Ok(Some(coverage)) => {
                                 let rasterizer = engine.rasterizer();
-                                match rasterizer.finalize(&coverage, tint, background, raster_transparency, look) {
+                                match rasterizer.finalize(
+                                    &coverage,
+                                    tint,
+                                    accent,
+                                    background,
+                                    raster_transparency,
+                                    look,
+                                ) {
                                     Ok(pixels) => {
                                         if !engine.start(&record_key, stamped, request_id) {
                                             return Err(IconRuntimeError::StaleGeneration);
@@ -300,6 +326,7 @@ impl IconRuntime {
                             selected,
                             pixel_box,
                             tint,
+                            accent,
                             background,
                             raster_transparency,
                             look,
@@ -319,6 +346,7 @@ impl IconRuntime {
                                     &fallback,
                                     pixel_box,
                                     tint,
+                                    accent,
                                     background,
                                     raster_transparency,
                                     look,
@@ -338,6 +366,7 @@ impl IconRuntime {
                                             &fallback,
                                             pixel_box,
                                             tint,
+                                            accent,
                                             background,
                                             raster_transparency,
                                             look,
@@ -377,6 +406,7 @@ impl IconRuntime {
                     recipe,
                     pixel_box,
                     tint,
+                    accent,
                     background,
                     transparency: raster_transparency,
                     look,
@@ -513,6 +543,7 @@ fn cached_coverage_pixels(
     engine: &mut IconEngine,
     key: &FinalRasterKey,
     tint: Color,
+    accent: Color,
     background: Color,
     transparency: RasterTransparency,
     look: IconEffectLook,
@@ -520,7 +551,7 @@ fn cached_coverage_pixels(
     generation: u64,
 ) -> Option<RgbaPixels> {
     let coverage = engine.cached_coverage(key.coverage())?;
-    let pixels = engine.rasterizer().finalize(&coverage, tint, background, transparency, look).ok()?;
+    let pixels = engine.rasterizer().finalize(&coverage, tint, accent, background, transparency, look).ok()?;
     if !engine.start(key, generation, request_id) {
         return None;
     }

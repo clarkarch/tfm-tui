@@ -10,11 +10,7 @@ use crate::config::schema::{
     AdvancedKey, BehaviorKey, ConfigKey, ContextMenuKey, FileViewKey, FunKey, NotificationKey, PreviewKey, SettingSpec,
     SidebarKey, StatusBarKey, TerminalKey,
 };
-use crate::config::{
-    FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, ICON_EFFECT_BLOCK_DEFAULT, ICON_EFFECT_BLOCK_RANGE,
-    ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_INTENSITY_RANGE, ICON_EFFECT_SPREAD_DEFAULT, ICON_EFFECT_SPREAD_RANGE,
-    IconEffect, IconEffectDirection, PostEffect,
-};
+use crate::config::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, PostEffect};
 use crate::keys::action::Action;
 
 impl SettingsModel {
@@ -32,6 +28,11 @@ impl SettingsModel {
             ConfigKey::IconStyle => SettingsRowId::IconStyle,
             ConfigKey::ThemeOverride(_) | ConfigKey::Binding(_) => return None,
             ConfigKey::IconMode => SettingsRowId::IconMode,
+            ConfigKey::IconEffect => SettingsRowId::IconEffect,
+            ConfigKey::IconEffectIntensity => SettingsRowId::IconEffectIntensity,
+            ConfigKey::IconEffectDirection => SettingsRowId::IconEffectDirection,
+            ConfigKey::IconEffectSpread => SettingsRowId::IconEffectSpread,
+            ConfigKey::IconEffectBlock => SettingsRowId::IconEffectBlock,
             ConfigKey::Sidebar(sidebar_key) => match sidebar_key {
                 SidebarKey::Enabled => SettingsRowId::SidebarEnabled,
                 SidebarKey::Width => SettingsRowId::SidebarWidth,
@@ -322,19 +323,14 @@ impl SettingsModel {
             // this arm only keeps the match exhaustive over every row id.
             SettingsRowId::ResetDefaults | SettingsRowId::ClearCache | SettingsRowId::Binding(_) => String::new(),
             SettingsRowId::KeymapPreset => context.keys().preset().label().to_owned(),
+            SettingsRowId::IconEffect => context.icons().effect().effect().label().to_owned(),
+            SettingsRowId::IconEffectIntensity => format!("{}%", context.icons().effect().intensity()),
+            SettingsRowId::IconEffectDirection => context.icons().effect().direction().as_str().to_owned(),
+            SettingsRowId::IconEffectSpread => format!("{}%", context.icons().effect().spread()),
+            SettingsRowId::IconEffectBlock => format!("{} px", context.icons().effect().block()),
             SettingsRowId::Fun(FunKey::PostProcessing) => context.fun().effect().label().to_owned(),
             SettingsRowId::Fun(FunKey::AnimatedEffect) => on_off(context.fun().animated()),
             SettingsRowId::Fun(FunKey::Intensity) => format!("{}%", context.fun().intensity()),
-            SettingsRowId::Fun(FunKey::IconEffect) => context.fun().icon_effect().effect().label().to_owned(),
-            SettingsRowId::Fun(FunKey::IconEffectIntensity) => {
-                format!("{}%", context.fun().icon_effect().intensity())
-            }
-            SettingsRowId::Fun(FunKey::IconEffectDirection) => {
-                context.fun().icon_effect().direction().as_str().to_owned()
-            }
-            SettingsRowId::Fun(FunKey::IconEffectSpread) => format!("{}%", context.fun().icon_effect().spread()),
-            SettingsRowId::Fun(FunKey::IconEffectBlock) => format!("{} px", context.fun().icon_effect().block()),
-            SettingsRowId::Fun(FunKey::IconEffectRainbow) => on_off(context.fun().icon_effect().rainbow()),
         }
     }
 }
@@ -427,34 +423,6 @@ pub(super) fn fun_adjustment(
             let stepped = step_size(u16::from(settings.intensity()), FUN_INTENSITY_RANGE, 10, direction);
             FunChange::Intensity(u8::try_from(stepped).unwrap_or(FUN_INTENSITY_DEFAULT))
         }
-        FunKey::IconEffect => {
-            let current =
-                IconEffect::ALL.iter().position(|effect| *effect == settings.icon_effect().effect()).unwrap_or(0);
-            let index = next_index(current, IconEffect::ALL.len(), direction).unwrap_or(0);
-            FunChange::IconEffect(IconEffect::ALL.get(index).copied().unwrap_or_default())
-        }
-        FunKey::IconEffectIntensity => {
-            let stepped =
-                step_size(u16::from(settings.icon_effect().intensity()), ICON_EFFECT_INTENSITY_RANGE, 10, direction);
-            FunChange::IconEffectIntensity(u8::try_from(stepped).unwrap_or(ICON_EFFECT_INTENSITY_DEFAULT))
-        }
-        FunKey::IconEffectDirection => {
-            let current = IconEffectDirection::ALL
-                .iter()
-                .position(|direction| *direction == settings.icon_effect().direction())
-                .unwrap_or(0);
-            let index = next_index(current, IconEffectDirection::ALL.len(), direction).unwrap_or(0);
-            FunChange::IconEffectDirection(IconEffectDirection::ALL.get(index).copied().unwrap_or_default())
-        }
-        FunKey::IconEffectSpread => {
-            let stepped = step_size(u16::from(settings.icon_effect().spread()), ICON_EFFECT_SPREAD_RANGE, 5, direction);
-            FunChange::IconEffectSpread(u8::try_from(stepped).unwrap_or(ICON_EFFECT_SPREAD_DEFAULT))
-        }
-        FunKey::IconEffectBlock => {
-            let stepped = step_size(u16::from(settings.icon_effect().block()), ICON_EFFECT_BLOCK_RANGE, 1, direction);
-            FunChange::IconEffectBlock(u8::try_from(stepped).unwrap_or(ICON_EFFECT_BLOCK_DEFAULT))
-        }
-        FunKey::IconEffectRainbow => FunChange::IconEffectRainbow(!settings.icon_effect().rainbow()),
     };
     SettingsAdjustment { settings: model.settings.clone(), change: crate::config::writer::ConfigChange::Fun(change) }
 }
@@ -482,6 +450,16 @@ pub(crate) enum SettingsRowId {
     ThumbnailFit,
     /// The icon presentation mode row.
     IconMode,
+    /// The icon effect row.
+    IconEffect,
+    /// The icon effect strength row.
+    IconEffectIntensity,
+    /// The icon effect direction row.
+    IconEffectDirection,
+    /// The icon effect spread row.
+    IconEffectSpread,
+    /// The icon effect block size row.
+    IconEffectBlock,
     /// The grid tile width row.
     TileWidth,
     /// The gap between grid tiles.

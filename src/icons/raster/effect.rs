@@ -6,7 +6,7 @@ use super::mask::{
     blur_alpha, fade_alpha, index, max_filter_alpha, min_filter_alpha, mirror_alpha, offset_alpha, offset_int,
     pixel_count, reach, sample, subtract_alpha,
 };
-use super::palette::{Palette, Slot, rounded_channel};
+use super::palette::{Palette, Slot, hue_swept, rounded_channel};
 use super::pixels::{Coverage, RgbaPixels};
 use crate::theme::Color;
 
@@ -93,6 +93,7 @@ impl Canvas {
 pub(super) fn render(
     coverage: &Coverage,
     tint: Color,
+    accent: Color,
     background: Color,
     transparency: RasterTransparency,
     look: IconEffectLook,
@@ -104,68 +105,68 @@ pub(super) fn render(
     if base.len() != pixel_count(width, height)? {
         return None;
     }
-    let palette = Palette::new(tint, background);
+    let palette = Palette::new(tint, accent, background);
     let mut canvas = Canvas::new(width, height, transparency, background)?;
     let min_dim = width.min(height).max(1);
     match look {
         IconEffectLook::Off => composite_base_icon(&mut canvas, base, tint),
-        IconEffectLook::Shadow { intensity, direction, spread, rainbow } => {
+        IconEffectLook::Shadow { intensity, direction, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let (dx, dy) = direction.delta();
             let offset = (reach / 2).max(u32::from(reach > 0));
             let mut mask = offset_alpha(base, width, height, dx * offset_int(offset), dy * offset_int(offset));
             let blur = (reach / 3).max(u32::from(reach > 0));
             mask = blur_alpha(&mask, width, height, blur);
-            composite_layer(&mut canvas, &mask, &palette, Slot::Shadow, rainbow, intensity, 80);
+            composite_layer(&mut canvas, &mask, &palette, Slot::Shadow, intensity, 80);
             composite_base_icon(&mut canvas, base, tint);
         }
-        IconEffectLook::Glow { intensity, spread, rainbow } => {
+        IconEffectLook::Glow { intensity, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let dilate = (reach / 3).max(u32::from(reach > 0));
             let blur = (reach / 2).max(u32::from(reach > 0));
             let mut mask = max_filter_alpha(base, width, height, dilate);
             mask = blur_alpha(&mask, width, height, blur);
-            composite_layer(&mut canvas, &mask, &palette, Slot::Glow, rainbow, intensity, 80);
+            composite_layer(&mut canvas, &mask, &palette, Slot::Glow, intensity, 80);
             composite_base_icon(&mut canvas, base, tint);
         }
-        IconEffectLook::Outline { intensity, spread, rainbow } => {
+        IconEffectLook::Outline { intensity, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let thickness = (reach / 2).max(u32::from(reach > 0));
             let ring = subtract_alpha(&max_filter_alpha(base, width, height, thickness), base);
-            composite_layer(&mut canvas, &ring, &palette, Slot::Outline, rainbow, intensity, 100);
+            composite_layer(&mut canvas, &ring, &palette, Slot::Outline, intensity, 100);
             composite_base_icon(&mut canvas, base, tint);
         }
-        IconEffectLook::Bevel { intensity, direction, spread, rainbow } => {
-            let icon = bevel_icon(base, width, height, &palette, tint, intensity, direction, spread, rainbow);
+        IconEffectLook::Bevel { intensity, direction, spread } => {
+            let icon = bevel_icon(base, width, height, &palette, tint, intensity, direction, spread);
             composite_image(&mut canvas, &icon);
         }
-        IconEffectLook::Sticker { intensity, direction, spread, rainbow } => {
+        IconEffectLook::Sticker { intensity, direction, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let (dx, dy) = direction.delta();
             let offset = (reach / 2).max(u32::from(reach > 0));
             let mut shadow = offset_alpha(base, width, height, dx * offset_int(offset), dy * offset_int(offset));
             let blur = (reach / 3).max(u32::from(reach > 0));
             shadow = blur_alpha(&shadow, width, height, blur);
-            composite_layer(&mut canvas, &shadow, &palette, Slot::Shadow, rainbow, intensity, 75);
+            composite_layer(&mut canvas, &shadow, &palette, Slot::Shadow, intensity, 75);
             let thickness = (reach / 2).max(u32::from(reach > 0));
             let ring = subtract_alpha(&max_filter_alpha(base, width, height, thickness), base);
-            composite_layer(&mut canvas, &ring, &palette, Slot::Outline, rainbow, intensity, 100);
+            composite_layer(&mut canvas, &ring, &palette, Slot::Outline, intensity, 100);
             composite_base_icon(&mut canvas, base, tint);
         }
-        IconEffectLook::Neon { intensity, spread, rainbow } => {
+        IconEffectLook::Neon { intensity, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let dilate = (reach.saturating_mul(2) / 3).max(u32::from(reach > 0) * 2);
             let blur = reach.max(u32::from(reach > 0) * 2);
             let mut mask = max_filter_alpha(base, width, height, dilate);
             mask = blur_alpha(&mask, width, height, blur);
-            composite_layer(&mut canvas, &mask, &palette, Slot::Glow, rainbow, intensity, 70);
-            composite_slot_icon(&mut canvas, base, &palette, Slot::NeonCore, width, height, rainbow);
+            composite_layer(&mut canvas, &mask, &palette, Slot::Glow, intensity, 70);
+            composite_slot_icon(&mut canvas, base, &palette, Slot::NeonCore);
         }
-        IconEffectLook::Gradient { intensity, direction, spread, rainbow } => {
-            let icon = gradient_icon(base, width, height, &palette, intensity, direction, spread, rainbow);
+        IconEffectLook::Gradient { intensity, direction, spread } => {
+            let icon = gradient_icon(base, width, height, &palette, intensity, direction, spread);
             composite_image(&mut canvas, &icon);
         }
-        IconEffectLook::Reflection { intensity, direction, spread, rainbow } => {
+        IconEffectLook::Reflection { intensity, direction, spread } => {
             let reach = reach(min_dim, spread, intensity);
             let (dx, dy) = direction.delta();
             let offset = (reach / 2).max(u32::from(reach > 0));
@@ -173,19 +174,23 @@ pub(super) fn render(
             let mirrored = mirror_alpha(base, width, height, vertical);
             let shifted = offset_alpha(&mirrored, width, height, dx * offset_int(offset), dy * offset_int(offset));
             let opacity = u8::try_from((40 + u32::from(spread) / 2).min(90)).unwrap_or(70);
-            composite_layer(&mut canvas, &shifted, &palette, Slot::Reflection, rainbow, intensity, opacity);
+            composite_layer(&mut canvas, &shifted, &palette, Slot::Reflection, intensity, opacity);
             composite_base_icon(&mut canvas, base, tint);
         }
-        IconEffectLook::InnerShadow { intensity, direction, spread, rainbow } => {
-            let icon = inner_shadow_icon(base, width, height, &palette, tint, intensity, direction, spread, rainbow);
+        IconEffectLook::InnerShadow { intensity, direction, spread } => {
+            let icon = inner_shadow_icon(base, width, height, &palette, tint, intensity, direction, spread);
             composite_image(&mut canvas, &icon);
         }
-        IconEffectLook::Pixelate { intensity, block, rainbow } => {
-            let icon = pixelate_icon(base, width, height, &palette, intensity, block, rainbow);
+        IconEffectLook::Pixelate { intensity, block } => {
+            let icon = pixelate_icon(base, width, height, &palette, intensity, block);
             composite_image(&mut canvas, &icon);
         }
-        IconEffectLook::Chromatic { intensity, direction, spread, rainbow } => {
-            let icon = chromatic_icon(base, width, height, &palette, intensity, direction, spread, rainbow);
+        IconEffectLook::Chromatic { intensity, direction, spread } => {
+            let icon = chromatic_icon(base, width, height, &palette, intensity, direction, spread);
+            composite_image(&mut canvas, &icon);
+        }
+        IconEffectLook::Rainbow { intensity, spread } => {
+            let icon = rainbow_icon(base, width, height, tint, intensity, spread);
             composite_image(&mut canvas, &icon);
         }
     }
@@ -202,7 +207,6 @@ fn bevel_icon(
     intensity: u8,
     direction: IconEffectDirection,
     spread: u8,
-    rainbow: bool,
 ) -> Vec<Color> {
     let radius = {
         let reach = reach(width.min(height).max(1), spread, intensity);
@@ -228,8 +232,8 @@ fn bevel_icon(
             let percent = |mask: u8| {
                 u8::try_from((u32::from(mask) * u32::from(edge) * strength / (255 * 255)).min(100)).unwrap_or(0)
             };
-            let light = palette.color(Slot::Light, x, y, width, height, rainbow);
-            let dark = palette.color(Slot::Dark, x, y, width, height, rainbow);
+            let light = palette.color(Slot::Light);
+            let dark = palette.color(Slot::Dark);
             let color = tint.blend(light, percent(positive)).blend(dark, percent(negative));
             if let Some(slot) = pixels.get_mut(index) {
                 *slot = Color::from_rgba(color.red(), color.green(), color.blue(), alpha);
@@ -249,7 +253,6 @@ fn inner_shadow_icon(
     intensity: u8,
     direction: IconEffectDirection,
     spread: u8,
-    rainbow: bool,
 ) -> Vec<Color> {
     let shift = {
         let reach = reach(width.min(height).max(1), spread, intensity);
@@ -268,7 +271,7 @@ fn inner_shadow_icon(
             }
             let mask = alpha.saturating_sub(shifted.get(index).copied().unwrap_or(0));
             let amount = u8::try_from((u32::from(mask) * strength * 85 / (255 * 100)).min(100)).unwrap_or(0);
-            let dark = palette.color(Slot::InnerDark, x, y, width, height, rainbow);
+            let dark = palette.color(Slot::InnerDark);
             let color = tint.blend(dark, amount);
             if let Some(slot) = pixels.get_mut(index) {
                 *slot = Color::from_rgba(color.red(), color.green(), color.blue(), alpha);
@@ -287,7 +290,6 @@ fn gradient_icon(
     intensity: u8,
     direction: IconEffectDirection,
     spread: u8,
-    rainbow: bool,
 ) -> Vec<Color> {
     let mut pixels = vec![Color::from_rgba(0, 0, 0, 0); base.len()];
     let (dx, dy) = direction.delta();
@@ -319,8 +321,8 @@ fn gradient_icon(
             let projection = ((xf - center_x) * nx + (yf - center_y) * ny) / half_span;
             let t = f32::midpoint(projection, 1.0).clamp(0.0, 1.0);
             let amount = rounded_channel((t * max_blend * strength * 100.0).clamp(0.0, 100.0)).min(100);
-            let start = palette.color(Slot::Tint, x, y, width, height, rainbow);
-            let end = palette.color(Slot::Contrast, x, y, width, height, rainbow);
+            let start = palette.color(Slot::Tint);
+            let end = palette.color(Slot::Contrast);
             let color = start.blend(end, amount);
             if let Some(slot) = pixels.get_mut(index) {
                 *slot = Color::from_rgba(color.red(), color.green(), color.blue(), alpha);
@@ -330,15 +332,7 @@ fn gradient_icon(
     pixels
 }
 
-fn pixelate_icon(
-    base: &[u8],
-    width: u32,
-    height: u32,
-    palette: &Palette,
-    intensity: u8,
-    block: u8,
-    rainbow: bool,
-) -> Vec<Color> {
+fn pixelate_icon(base: &[u8], width: u32, height: u32, palette: &Palette, intensity: u8, block: u8) -> Vec<Color> {
     let block = ((u32::from(block) * u32::from(intensity) * 2 + 50) / 100).clamp(1, 64);
     let mut pixels = vec![Color::from_rgba(0, 0, 0, 0); base.len()];
     let mut y0 = 0;
@@ -359,7 +353,7 @@ fn pixelate_icon(
                     let Some(index) = index(x, y, width, height) else { continue };
                     let alpha = u64::from(base.get(index).copied().unwrap_or(0));
                     sum_alpha = sum_alpha.saturating_add(alpha);
-                    let color = palette.color(Slot::Tint, x, y, width, height, rainbow);
+                    let color = palette.color(Slot::Tint);
                     sum_red = sum_red.saturating_add(u64::from(color.red()) * alpha);
                     sum_green = sum_green.saturating_add(u64::from(color.green()) * alpha);
                     sum_blue = sum_blue.saturating_add(u64::from(color.blue()) * alpha);
@@ -397,7 +391,6 @@ fn chromatic_icon(
     intensity: u8,
     direction: IconEffectDirection,
     spread: u8,
-    rainbow: bool,
 ) -> Vec<Color> {
     let offset = {
         let reach = reach(width.min(height).max(1), spread, intensity);
@@ -419,7 +412,7 @@ fn chromatic_icon(
             if out_alpha == 0 {
                 continue;
             }
-            let tint = palette.color(Slot::Tint, x, y, width, height, rainbow);
+            let tint = palette.color(Slot::Tint);
             let channel = |value: u8, alpha: u32| {
                 u8::try_from((u32::from(value) * alpha + out_alpha / 2) / out_alpha).unwrap_or(0)
             };
@@ -437,15 +430,29 @@ fn chromatic_icon(
     pixels
 }
 
-fn composite_layer(
-    canvas: &mut Canvas,
-    mask: &[u8],
-    palette: &Palette,
-    slot: Slot,
-    rainbow: bool,
-    intensity: u8,
-    opacity: u8,
-) {
+fn rainbow_icon(base: &[u8], width: u32, height: u32, tint: Color, intensity: u8, spread: u8) -> Vec<Color> {
+    let span = width.saturating_sub(1).saturating_add(height.saturating_sub(1)).max(1);
+    let reach = f32::from(spread) / 100.0 * (f32::from(intensity) / 50.0);
+    let mut pixels = vec![Color::from_rgba(0, 0, 0, 0); base.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let Some(index) = index(x, y, width, height) else { continue };
+            let Some(alpha) = base.get(index).copied() else { continue };
+            if alpha == 0 {
+                continue;
+            }
+            let t = f32::from(u16::try_from(x.saturating_add(y)).unwrap_or(u16::MAX))
+                / f32::from(u16::try_from(span).unwrap_or(u16::MAX));
+            let color = hue_swept(tint, tint, t * reach);
+            if let Some(slot) = pixels.get_mut(index) {
+                *slot = Color::from_rgba(color.red(), color.green(), color.blue(), alpha);
+            }
+        }
+    }
+    pixels
+}
+
+fn composite_layer(canvas: &mut Canvas, mask: &[u8], palette: &Palette, slot: Slot, intensity: u8, opacity: u8) {
     let width = canvas.width;
     let height = canvas.height;
     for y in 0..height {
@@ -459,21 +466,15 @@ fn composite_layer(
             if faded == 0 {
                 continue;
             }
-            let color = palette.color(slot, x, y, width, height, rainbow);
+            let color = palette.color(slot);
             canvas.over(x, y, color, faded);
         }
     }
 }
 
-fn composite_slot_icon(
-    canvas: &mut Canvas,
-    base: &[u8],
-    palette: &Palette,
-    slot: Slot,
-    width: u32,
-    height: u32,
-    rainbow: bool,
-) {
+fn composite_slot_icon(canvas: &mut Canvas, base: &[u8], palette: &Palette, slot: Slot) {
+    let width = canvas.width;
+    let height = canvas.height;
     for y in 0..height {
         for x in 0..width {
             let Some(index) = index(x, y, width, height) else { continue };
@@ -481,7 +482,7 @@ fn composite_slot_icon(
             if alpha == 0 {
                 continue;
             }
-            let color = palette.color(slot, x, y, width, height, rainbow);
+            let color = palette.color(slot);
             canvas.over(x, y, color, alpha);
         }
     }
@@ -546,9 +547,16 @@ mod tests {
     }
 
     fn render_effect(coverage: &Coverage, look: IconEffectLook, transparency: RasterTransparency) -> Vec<u8> {
-        render(coverage, Color::from_rgb(220, 80, 40), Color::from_rgb(20, 30, 40), transparency, look)
-            .expect("the effect renders")
-            .into_bytes()
+        render(
+            coverage,
+            Color::from_rgb(220, 80, 40),
+            Color::from_rgb(60, 130, 230),
+            Color::from_rgb(20, 30, 40),
+            transparency,
+            look,
+        )
+        .expect("the effect renders")
+        .into_bytes()
     }
 
     #[test]
@@ -655,6 +663,24 @@ mod tests {
     }
 
     #[test]
+    fn rainbow_sweeps_hue_and_responds_to_intensity_and_spread() {
+        let base = simple_coverage(16, 16);
+        let reference = IconEffectSettings::default().with_effect(IconEffect::Rainbow);
+        let render_with =
+            |settings: IconEffectSettings| render_effect(&base, settings.look(), RasterTransparency::Alpha);
+        let pixels = render_with(reference);
+        let colors: Vec<[u8; 4]> = pixels.as_chunks::<4>().0.iter().copied().filter(|pixel| pixel[3] > 0).collect();
+        let first = colors.first().copied().expect("visible pixels");
+        let last = colors.last().copied().expect("visible pixels");
+        assert_ne!(first, last, "the hue sweep changes across the pixel box");
+
+        let strong = render_with(reference.with_intensity(100));
+        let wide = render_with(reference.with_spread(60));
+        assert_ne!(pixels, strong, "rainbow responds to intensity");
+        assert_ne!(pixels, wide, "rainbow responds to spread");
+    }
+
+    #[test]
     fn every_effect_works_for_glyph_and_procedural_recipe() {
         let rasterizer = Rasterizer::new(BundledFont::load().expect("font loads"));
         let box_ = PixelBox::new(24, 24).expect("size is valid");
@@ -675,6 +701,7 @@ mod tests {
                     .finalize(
                         &coverage,
                         Color::from_rgb(200, 120, 60),
+                        Color::from_rgb(60, 130, 230),
                         Color::from_rgb(10, 20, 30),
                         RasterTransparency::Flatten,
                         look,

@@ -86,6 +86,7 @@ impl RasterKey {
 pub struct FinalRasterKey {
     coverage: RasterKey,
     tint: Color,
+    accent: Color,
     background: Option<Color>,
     transparency: RasterTransparency,
     look: IconEffectLook,
@@ -101,6 +102,7 @@ impl FinalRasterKey {
     pub fn new(
         coverage: RasterKey,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
@@ -110,7 +112,7 @@ impl FinalRasterKey {
             RasterTransparency::Flatten => Some(background),
             RasterTransparency::Alpha => None,
         };
-        Self { coverage, tint, background, transparency, look, renderer_version }
+        Self { coverage, tint, accent, background, transparency, look, renderer_version }
     }
 
     /// The coverage key.
@@ -128,6 +130,11 @@ impl FinalRasterKey {
     /// The requested tint.
     pub fn tint(&self) -> Color {
         self.tint
+    }
+
+    /// The resolved theme accent used by effect colors.
+    pub fn accent(&self) -> Color {
+        self.accent
     }
 
     /// The background, or `None` in an alpha mode.
@@ -156,6 +163,7 @@ pub struct RasterRequest {
     pub(super) recipe: IconRecipe,
     pub(super) pixel_box: PixelBox,
     pub(super) tint: Color,
+    pub(super) accent: Color,
     pub(super) background: Color,
     pub(super) transparency: RasterTransparency,
     pub(super) look: IconEffectLook,
@@ -185,6 +193,11 @@ impl RasterRequest {
     /// The requested tint.
     pub fn tint(&self) -> Color {
         self.tint
+    }
+
+    /// The resolved theme accent.
+    pub fn accent(&self) -> Color {
+        self.accent
     }
 
     /// The requested background.
@@ -220,6 +233,7 @@ impl RasterRequest {
         FinalRasterKey::new(
             self.key.clone(),
             self.tint,
+            self.accent,
             self.background,
             self.transparency,
             self.look,

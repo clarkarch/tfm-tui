@@ -247,7 +247,7 @@ pub(super) fn add_setting_comments(rendered: &str) -> String {
                 "[terminal]" => output.push_str("# Embedded terminal settings.\n"),
                 "[status-bar]" => output.push_str("# Status bar settings.\n"),
                 "[advanced]" => output.push_str("# Diagnostics and maintenance settings.\n"),
-                "[fun]" => output.push_str("# Post-processing and icon effect settings.\n"),
+                "[fun]" => output.push_str("# Post-processing settings.\n"),
                 "[performance]" => output.push_str("# Cache and rendering settings.\n"),
                 "[notifications]" => output.push_str("# Notification settings.\n"),
                 "[keys]" => output.push_str("# Shortcut settings.\n"),

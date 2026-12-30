@@ -70,6 +70,7 @@ impl ShellRuntime {
         if self.state.icons().mode() != config.icons.mode() {
             changes.push(ConfigChange::IconMode(config.icons.mode()));
         }
+        changes.extend(self.state.icons().effect().diff(&config.icons.effect()).map(ConfigChange::IconEffect));
         if layout.tile_width() != target.tile_width() {
             changes.push(ConfigChange::BrowserLayout(crate::browser::geometry::LayoutChange::TileWidth(
                 target.tile_width(),

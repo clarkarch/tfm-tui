@@ -418,9 +418,12 @@ impl ShellRuntime {
                     self.sync_dialog(cx.app());
                 }
             }
+            ConfigChange::IconEffect(_) => {
+                super::effects::icon::sync(self, cx.app());
+                self.sync_menu();
+            }
             ConfigChange::Fun(_) => {
                 super::effects::post::sync(self, cx.app());
-                super::effects::icon::sync(self, cx.app());
                 self.sync_menu();
             }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),
@@ -617,6 +620,7 @@ impl ShellRuntime {
             .filter(|(old, new)| old != new)
             .map(|(old, new)| crate::icons::state::ColorChange::new(old, new))
             .collect::<Vec<_>>();
+        self.icon_runtime.set_accent(resolved.accent);
         self.icon_runtime.theme_changed(&changed_colors);
 
         let open_theme = super::theme_adapter::to_opentui(resolved, self.state.transparent_bg());

@@ -4653,6 +4653,36 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_reload_publishes_the_accent_to_the_icon_runtime() {
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let runtime = thumbnail_runtime(&app, &tree);
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[appearance]\nname = \"github\"\n").expect("the initial config writes");
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        let changed = crate::theme::Color::from_rgb(0xff, 0x00, 0x88);
+        std::fs::write(&path, "[appearance]\nname = \"github\"\naccent = \"#ff0088\"\n")
+            .expect("the accent edit writes");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().published_theme.accent == changed
+            }),
+            "the external accent change publishes a new theme"
+        );
+        assert_eq!(
+            runtime.borrow().icon_runtime.accent(),
+            changed,
+            "theme publish pushes the accent into the icon runtime"
+        );
+    }
+
+    #[test]
     fn a_stale_successful_settle_refreshes_the_config_signatures() {
         use crate::theme::{ThemeMode, ThemeName};
 
@@ -6322,6 +6352,11 @@ mod tests {
 
         let (theme, transparent_bg) = runtime.terminal.last_theme_sync().expect("boot pushes the launch palette");
         assert_eq!(theme, runtime.published_theme, "the shell gets the same resolved theme");
+        assert_eq!(
+            runtime.icon_runtime.accent(),
+            runtime.published_theme.accent,
+            "the icon runtime receives the launch accent"
+        );
         assert_eq!(transparent_bg, crate::config::TransparentBg::Off, "the default mode leaves the terminal opaque");
     }
 
@@ -8323,7 +8358,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_applies_the_saved_icon_effect() {
+    fn boot_applies_the_saved_icon_effect_and_theme_accent() {
         use crate::config::{FunSettings, IconEffect, IconEffectSettings};
 
         let app = TestApp::new(120, 24);
@@ -8340,7 +8375,7 @@ mod tests {
                 settings: &settings,
                 ui: crate::config::UiSettings::default(),
                 sidebar: crate::config::SidebarSettings::default(),
-                icons: IconSettings::default(),
+                icons: IconSettings::default().with_effect(icon_effect),
                 browser: BrowserSettings::default(),
                 behavior: crate::config::BehaviorSettings::default(),
                 preview: crate::config::PreviewSettings::default(),
@@ -8357,22 +8392,27 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 animations: crate::config::AnimationSettings::default(),
-                fun: FunSettings::with_icon_effect(crate::config::PostEffect::None, false, 50, icon_effect),
+                fun: FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
             },
         );
         assert_eq!(runtime.icon_runtime.icon_effect(), icon_effect);
+        assert_eq!(
+            runtime.icon_runtime.accent(),
+            runtime.published_theme.accent,
+            "boot publishes the resolved theme accent into the icon runtime"
+        );
         assert!(runtime.icon_runtime.generation() > 0, "boot applies the effect once");
     }
 
     #[test]
-    fn a_fun_config_change_updates_the_icon_runtime_and_post_only_changes_no_op() {
+    fn an_appearance_icon_effect_change_updates_the_runtime_and_post_only_changes_no_op() {
         use crate::config::{IconEffect, IconEffectSettings};
 
         let app = TestApp::new(120, 24);
         let tree = TempTree::new();
         let path = tree.root.join("config.toml");
-        std::fs::write(&path, "[fun]\nicon-effect = \"none\"\n").expect("the initial config writes");
+        std::fs::write(&path, "[appearance]\nicon-effect = \"none\"\n").expect("the initial config writes");
         let runtime = thumbnail_runtime(&app, &tree);
         {
             let mut runtime = runtime.borrow_mut();
@@ -8381,7 +8421,7 @@ mod tests {
             runtime.start_config_watch(&app);
         }
         let before = runtime.borrow().icon_runtime.generation();
-        std::fs::write(&path, "[fun]\nicon-effect = \"shadow\"\n").expect("the icon effect writes");
+        std::fs::write(&path, "[appearance]\nicon-effect = \"shadow\"\n").expect("the icon effect writes");
 
         assert!(
             app.wait_until(Duration::from_secs(5), || {
@@ -8395,11 +8435,11 @@ mod tests {
         let changed = runtime.borrow().icon_runtime.generation();
         assert!(changed > before, "the icon effect change repaints through a new generation");
         assert_eq!(
-            runtime.borrow().state.fun().icon_effect().effect(),
+            runtime.borrow().state.icons().effect().effect(),
             IconEffect::Shadow,
-            "the Fun state holds the loaded icon effect"
+            "the icon settings state holds the loaded effect"
         );
-        std::fs::write(&path, "[fun]\nicon-effect = \"shadow\"\nanimated-effect = true\n")
+        std::fs::write(&path, "[appearance]\nicon-effect = \"shadow\"\n[fun]\nanimated-effect = true\n")
             .expect("the post-only change writes");
         assert!(
             app.wait_until(Duration::from_secs(5), || {

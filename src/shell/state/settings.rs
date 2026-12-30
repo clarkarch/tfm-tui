@@ -245,6 +245,7 @@ impl ShellState {
             ConfigChange::ThumbnailFit(fit) => self.thumbnail_fit = *fit,
             ConfigChange::IconStyle(style) => self.icons = self.icons.with_style(*style),
             ConfigChange::IconMode(mode) => self.icons = self.icons.with_mode(*mode),
+            ConfigChange::IconEffect(change) => self.icons.apply_effect(*change),
             ConfigChange::BrowserLayout(change) => self.browser_layout = self.browser_layout.apply(*change),
             ConfigChange::SidebarEnabled(_)
             | ConfigChange::SidebarWidth(_)

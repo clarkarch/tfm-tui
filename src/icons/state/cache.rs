@@ -94,8 +94,11 @@ impl IconCache {
     /// Apply one event through the cache's only transition owner.
     pub fn transition(&mut self, event: IconEvent) -> TransitionResult {
         match event {
-            IconEvent::Request { key, recipe, pixel_box, tint, background, transparency, look, generation } => {
-                self.request(&key, RenderSpec { recipe, pixel_box, tint, background, transparency, look, generation })
+            IconEvent::Request { key, recipe, pixel_box, tint, accent, background, transparency, look, generation } => {
+                self.request(
+                    &key,
+                    RenderSpec { recipe, pixel_box, tint, accent, background, transparency, look, generation },
+                )
             }
             IconEvent::CoverageReady { key, coverage } => self.coverage_ready(key, coverage),
             IconEvent::RenderStarted { key, generation, request_id } => {
@@ -223,6 +226,7 @@ impl IconCache {
             recipe: spec.recipe,
             pixel_box: spec.pixel_box,
             tint: spec.tint,
+            accent: spec.accent,
             background: spec.background,
             transparency: spec.transparency,
             look: spec.look,
@@ -350,7 +354,8 @@ impl IconCache {
         self.records.clear();
         self.final_pixels.remove_if(|key| {
             changed_colors.iter().any(|change| {
-                change.old != change.new && (key.tint() == change.old || key.background() == Some(change.old))
+                change.old != change.new
+                    && (key.tint() == change.old || key.accent() == change.old || key.background() == Some(change.old))
             })
         });
         TransitionResult { changed: true, reason: TransitionReason::Accepted }

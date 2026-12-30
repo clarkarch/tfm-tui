@@ -93,6 +93,7 @@ mod tests {
         FinalRasterKey::new(
             key.clone(),
             Color::from_rgb(1, 2, 3),
+            Color::from_rgb(60, 130, 230),
             Color::from_rgb(4, 5, 6),
             RasterTransparency::Flatten,
             IconEffectLook::Off,
@@ -127,6 +128,7 @@ mod tests {
         let shadow_key = FinalRasterKey::new(
             RasterKey::new(&recipe, box_, look.frame(), "font-v1", 1),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             look,
@@ -137,6 +139,7 @@ mod tests {
         let same_key = FinalRasterKey::new(
             RasterKey::new(&recipe, box_, look.frame(), "font-v1", 1),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             edited_block.look(),
@@ -148,6 +151,7 @@ mod tests {
         let glow_key = FinalRasterKey::new(
             RasterKey::new(&recipe, box_, glow.look().frame(), "font-v1", 1),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             glow.look(),
@@ -167,6 +171,7 @@ mod tests {
         let off_key = FinalRasterKey::new(
             RasterKey::new(&recipe, box_, ArtFrame::Full, "font-v1", 1),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             IconEffectLook::Off,
@@ -175,6 +180,7 @@ mod tests {
         let zero_key = FinalRasterKey::new(
             RasterKey::new(&recipe, box_, zero.frame(), "font-v1", 1),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             zero.look(),
@@ -195,6 +201,7 @@ mod tests {
             FinalRasterKey::new(
                 coverage_key(look),
                 Color::from_rgb(1, 2, 3),
+                Color::from_rgb(60, 130, 230),
                 Color::from_rgb(4, 5, 6),
                 RasterTransparency::Flatten,
                 look,
@@ -206,6 +213,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look,
@@ -267,6 +275,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint,
+            accent: Color::from_rgb(60, 130, 230),
             background,
             transparency: RasterTransparency::Flatten,
             look,
@@ -283,6 +292,7 @@ mod tests {
                 super::RENDERER_VERSION,
             ),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             look,
@@ -299,6 +309,7 @@ mod tests {
                 super::RENDERER_VERSION,
             ),
             tint,
+            Color::from_rgb(60, 130, 230),
             background,
             RasterTransparency::Flatten,
             IconEffectLook::Off,
@@ -315,6 +326,7 @@ mod tests {
         let first = FinalRasterKey::new(
             coverage.clone(),
             Color::from_rgb(1, 2, 3),
+            Color::from_rgb(60, 130, 230),
             Color::from_rgb(4, 5, 6),
             RasterTransparency::Alpha,
             IconEffectLook::Off,
@@ -323,6 +335,7 @@ mod tests {
         let second = FinalRasterKey::new(
             coverage,
             Color::from_rgb(1, 2, 3),
+            Color::from_rgb(60, 130, 230),
             Color::from_rgb(40, 50, 60),
             RasterTransparency::Alpha,
             IconEffectLook::Off,
@@ -344,6 +357,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -375,6 +389,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -390,6 +405,7 @@ mod tests {
             recipe,
             pixel_box: other_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -413,6 +429,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -445,6 +462,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -467,6 +485,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -504,6 +523,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -552,6 +572,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -584,6 +605,7 @@ mod tests {
             let record = FinalRasterKey::new(
                 key.clone(),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 Color::from_rgb(4, 5, 6),
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -594,6 +616,7 @@ mod tests {
                 recipe: recipe.clone(),
                 pixel_box,
                 tint,
+                accent: Color::from_rgb(60, 130, 230),
                 background: Color::from_rgb(4, 5, 6),
                 transparency: RasterTransparency::Flatten,
                 look: IconEffectLook::Off,
@@ -619,6 +642,53 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_change_removes_final_pixels_keyed_by_the_old_accent() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        let key = key(&recipe, pixel_box);
+        let old_accent = Color::from_rgb(60, 130, 230);
+        let new_accent = Color::from_rgb(220, 120, 40);
+        let record = FinalRasterKey::new(
+            key.clone(),
+            Color::from_rgb(1, 2, 3),
+            old_accent,
+            Color::from_rgb(4, 5, 6),
+            RasterTransparency::Flatten,
+            IconEffectLook::Off,
+            1,
+        );
+        cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(32, 32) });
+        cache.transition(IconEvent::Request {
+            key,
+            recipe,
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            accent: old_accent,
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
+            generation: 0,
+        });
+        let request_id = request_id_for(&cache, &record);
+        cache.transition(IconEvent::RenderStarted { key: record.clone(), generation: 0, request_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: record.clone(),
+            generation: 0,
+            request_id,
+            pixels: pixels(32, 32),
+        });
+        assert_eq!(cache.final_pixel_count(), 1);
+        cache.transition(IconEvent::ThemeChanged {
+            generation: 1,
+            changed_colors: vec![super::ColorChange::new(old_accent, new_accent)],
+        });
+        assert_eq!(cache.final_pixel_count(), 0, "the accent-keyed final pixels are invalidated");
+        assert_eq!(cache.coverage_count(), 1, "coverage stays reusable");
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one test enumerates every output-affecting key input")]
     fn the_final_key_tracks_every_output_affecting_input() {
         let catalog = Catalog::embedded().expect("the embedded manifest should parse");
         let rust_role = catalog.role("language-rust").expect("the Rust role should exist").clone();
@@ -641,10 +711,19 @@ mod tests {
         let background = Color::from_rgb(4, 5, 6);
         let base = RasterKey::new(&rust, size, ArtFrame::Full, "font-v1", 1);
         let keys = [
-            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Flatten, IconEffectLook::Off, 1),
+            FinalRasterKey::new(
+                base.clone(),
+                tint,
+                Color::from_rgb(60, 130, 230),
+                background,
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            ),
             FinalRasterKey::new(
                 RasterKey::new(&python, size, ArtFrame::Full, "font-v1", 1),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -653,6 +732,7 @@ mod tests {
             FinalRasterKey::new(
                 RasterKey::new(&outline, size, ArtFrame::Full, "font-v1", 1),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -661,6 +741,7 @@ mod tests {
             FinalRasterKey::new(
                 RasterKey::new(&rust, other_size, ArtFrame::Full, "font-v1", 1),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -669,6 +750,7 @@ mod tests {
             FinalRasterKey::new(
                 base.clone(),
                 Color::from_rgb(7, 8, 9),
+                Color::from_rgb(60, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -677,15 +759,25 @@ mod tests {
             FinalRasterKey::new(
                 base.clone(),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 Color::from_rgb(9, 10, 11),
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
                 1,
             ),
-            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Alpha, IconEffectLook::Off, 1),
+            FinalRasterKey::new(
+                base.clone(),
+                tint,
+                Color::from_rgb(60, 130, 230),
+                background,
+                RasterTransparency::Alpha,
+                IconEffectLook::Off,
+                1,
+            ),
             FinalRasterKey::new(
                 RasterKey::new(&rust, size, ArtFrame::Full, "font-v2", 1),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -694,6 +786,16 @@ mod tests {
             FinalRasterKey::new(
                 RasterKey::new(&rust, size, ArtFrame::Full, "font-v1", 2),
                 tint,
+                Color::from_rgb(60, 130, 230),
+                background,
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            ),
+            FinalRasterKey::new(
+                base.clone(),
+                tint,
+                Color::from_rgb(61, 130, 230),
                 background,
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -716,6 +818,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -763,6 +866,7 @@ mod tests {
             },
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -775,6 +879,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -809,6 +914,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -852,6 +958,7 @@ mod tests {
                 recipe: recipe.clone(),
                 pixel_box,
                 tint: Color::from_rgb(1, 2, 3),
+                accent: Color::from_rgb(60, 130, 230),
                 background: Color::from_rgb(4, 5, 6),
                 transparency: RasterTransparency::Flatten,
                 look: IconEffectLook::Off,
@@ -899,6 +1006,7 @@ mod tests {
             let record = FinalRasterKey::new(
                 key.clone(),
                 tint,
+                Color::from_rgb(60, 130, 230),
                 Color::from_rgb(10, 11, 12),
                 RasterTransparency::Flatten,
                 IconEffectLook::Off,
@@ -909,6 +1017,7 @@ mod tests {
                 recipe: recipe.clone(),
                 pixel_box,
                 tint,
+                accent: Color::from_rgb(60, 130, 230),
                 background: Color::from_rgb(10, 11, 12),
                 transparency: RasterTransparency::Flatten,
                 look: IconEffectLook::Off,
@@ -942,6 +1051,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,
@@ -972,6 +1082,7 @@ mod tests {
             recipe,
             pixel_box,
             tint: Color::from_rgb(1, 2, 3),
+            accent: Color::from_rgb(60, 130, 230),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
             look: IconEffectLook::Off,

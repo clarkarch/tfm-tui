@@ -61,9 +61,9 @@ pub(super) fn value_text(key: ConfigKey, context: &SettingsContext) -> Option<St
                 AnimationValue::Ease(ease) => ease.as_str().to_owned(),
             }
         }
+        ConfigKey::IconEffect => context.icons().effect().effect().as_str().to_owned(),
+        ConfigKey::IconEffectDirection => context.icons().effect().direction().as_str().to_owned(),
         ConfigKey::Fun(FunKey::PostProcessing) => context.fun().effect().as_str().to_owned(),
-        ConfigKey::Fun(FunKey::IconEffect) => context.fun().icon_effect().effect().as_str().to_owned(),
-        ConfigKey::Fun(FunKey::IconEffectDirection) => context.fun().icon_effect().direction().as_str().to_owned(),
         _ => return None,
     })
 }

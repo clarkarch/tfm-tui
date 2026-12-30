@@ -15,12 +15,18 @@ use std::ffi::OsString;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-/// Build the icon runtime with the app's live capabilities, metrics, and the
-/// configured cache mode.
-pub(super) fn build_icon_runtime(app: &App, ui: UiSettings, cache_mode: crate::cache::CacheMode) -> IconRuntime {
+/// Build the icon runtime with the app's live capabilities, metrics, theme
+/// accent, and configured cache mode.
+pub(super) fn build_icon_runtime(
+    app: &App,
+    ui: UiSettings,
+    cache_mode: crate::cache::CacheMode,
+    accent: Color,
+) -> IconRuntime {
     let mut icon_runtime = IconRuntime::new();
     icon_runtime.set_graphics_support(graphics_support_from_app(app));
     icon_runtime.set_transparent_bg(ui.transparent_bg());
+    icon_runtime.set_accent(accent);
     icon_runtime.set_cache_root(crate::cache::base_directory().map(|root| root.join("icons")));
     icon_runtime.set_cache_mode(cache_mode);
     let pixel_resolution = app.pixel_resolution().map(|resolution| (resolution.width, resolution.height));

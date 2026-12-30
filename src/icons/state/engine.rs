@@ -28,6 +28,8 @@ pub struct FallbackRaster {
     pub pixel_box: PixelBox,
     /// The requested tint.
     pub tint: Color,
+    /// The resolved theme accent.
+    pub accent: Color,
     /// The requested background.
     pub background: Color,
     /// The resolved transparency mode.
@@ -106,13 +108,15 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
         look: IconEffectLook,
     ) -> Result<RgbaPixels, IconRenderError> {
         let started = std::time::Instant::now();
-        let result = self.render_inner(recipe, pixel_box, tint, background, transparency, in_floating_layer, look);
+        let result =
+            self.render_inner(recipe, pixel_box, tint, accent, background, transparency, in_floating_layer, look);
         self.cache.record_raster_duration(started.elapsed());
         result
     }
@@ -123,14 +127,56 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
+        background: Color,
+        transparency: IconTransparency,
+        in_floating_layer: bool,
+        look: IconEffectLook,
+    ) -> Result<RgbaPixels, IconRenderError> {
+        match self.render_recipe(recipe, pixel_box, tint, accent, background, transparency, in_floating_layer, look) {
+            Ok(pixels) => Ok(pixels),
+            Err(IconRenderError::Raster(_)) => {
+                let procedure =
+                    IconRecipe::ProceduralFile { extension: String::new(), category: FileCategory::Generic };
+                self.render_recipe(
+                    &procedure,
+                    pixel_box,
+                    tint,
+                    accent,
+                    background,
+                    transparency,
+                    in_floating_layer,
+                    look,
+                )
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one attempt mirrors one complete render request")]
+    fn render_recipe(
+        &mut self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        tint: Color,
+        accent: Color,
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
         look: IconEffectLook,
     ) -> Result<RgbaPixels, IconRenderError> {
         let effective = transparency.resolve(in_floating_layer);
-        let outcome =
-            self.lookup_final(recipe, pixel_box, tint, background, transparency, in_floating_layer, look, false);
+        let outcome = self.lookup_final(
+            recipe,
+            pixel_box,
+            tint,
+            accent,
+            background,
+            transparency,
+            in_floating_layer,
+            look,
+            false,
+        );
         let (key, request_id, generation) = match outcome {
             LookupOutcome::Hit(pixels) => return Ok(pixels),
             LookupOutcome::Join { request_id, generation, record_key }
@@ -141,7 +187,7 @@ impl IconEngine {
             return Err(IconRenderError::RequestSuperseded);
         }
         let rasterizer = Arc::clone(&self.rasterizer);
-        match Self::raster(&rasterizer, recipe, pixel_box, tint, background, effective, look) {
+        match Self::raster(&rasterizer, recipe, pixel_box, tint, accent, background, effective, look) {
             Ok((coverage, pixels)) => {
                 if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
                     return Err(IconRenderError::RequestSuperseded);
@@ -150,39 +196,7 @@ impl IconEngine {
             }
             Err(error) => {
                 self.fail(&key, generation, request_id, error.clone());
-                let procedure =
-                    IconRecipe::ProceduralFile { extension: String::new(), category: FileCategory::Generic };
-                let outcome = self.lookup_final(
-                    &procedure,
-                    pixel_box,
-                    tint,
-                    background,
-                    transparency,
-                    in_floating_layer,
-                    look,
-                    false,
-                );
-                let (key, request_id, generation) = match outcome {
-                    LookupOutcome::Hit(pixels) => return Ok(pixels),
-                    LookupOutcome::Join { request_id, generation, record_key }
-                    | LookupOutcome::New { request_id, generation, record_key } => (record_key, request_id, generation),
-                    LookupOutcome::Stale => return Err(IconRenderError::StaleGeneration),
-                };
-                if !self.start(&key, generation, request_id) {
-                    return Err(IconRenderError::RequestSuperseded);
-                }
-                match Self::raster(&rasterizer, &procedure, pixel_box, tint, background, effective, look) {
-                    Ok((coverage, pixels)) => {
-                        if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
-                            return Err(IconRenderError::RequestSuperseded);
-                        }
-                        Ok(pixels)
-                    }
-                    Err(fallback_error) => {
-                        self.fail(&key, generation, request_id, fallback_error.clone());
-                        Err(IconRenderError::Raster(fallback_error))
-                    }
-                }
+                Err(IconRenderError::Raster(error))
             }
         }
     }
@@ -212,6 +226,7 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
@@ -222,6 +237,7 @@ impl IconEngine {
             recipe,
             pixel_box,
             tint,
+            accent,
             background,
             transparency.resolve(in_floating_layer),
             look,
@@ -241,12 +257,13 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
         force_new: bool,
     ) -> LookupOutcome {
-        let record_key = Self::record_key(recipe, pixel_box, tint, background, transparency, look);
+        let record_key = Self::record_key(recipe, pixel_box, tint, accent, background, transparency, look);
         if !force_new
             && let Some(CacheRecord::Queued { request } | CacheRecord::Rendering { request, .. }) =
                 self.cache.record(&record_key)
@@ -263,6 +280,7 @@ impl IconEngine {
             recipe: recipe.clone(),
             pixel_box,
             tint,
+            accent,
             background,
             transparency,
             look,
@@ -285,12 +303,13 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> FinalRasterKey {
         let coverage = RasterKey::new(recipe, pixel_box, look.frame(), BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
-        FinalRasterKey::new(coverage, tint, background, transparency, look, RENDERER_VERSION)
+        FinalRasterKey::new(coverage, tint, accent, background, transparency, look, RENDERER_VERSION)
     }
 
     /// Whether the last settled request for this raster failed.
@@ -305,12 +324,13 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> bool {
         matches!(
-            self.cache.record(&Self::record_key(recipe, pixel_box, tint, background, transparency, look)),
+            self.cache.record(&Self::record_key(recipe, pixel_box, tint, accent, background, transparency, look)),
             Some(CacheRecord::Failed { .. })
         )
     }
@@ -325,6 +345,7 @@ impl IconEngine {
             &fallback.recipe,
             fallback.pixel_box,
             fallback.tint,
+            fallback.accent,
             fallback.background,
             fallback.transparency,
             fallback.look,
@@ -349,12 +370,13 @@ impl IconEngine {
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> Result<(Coverage, RgbaPixels), RasterError> {
         let coverage = rasterizer.coverage(recipe, pixel_box, look.frame())?;
-        let pixels = rasterizer.finalize(&coverage, tint, background, transparency, look)?;
+        let pixels = rasterizer.finalize(&coverage, tint, accent, background, transparency, look)?;
         Ok((coverage, pixels))
     }
 

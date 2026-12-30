@@ -223,13 +223,7 @@ struct EntryBuckets {
 fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(ConfigKey, String, Value)> {
     match config_key {
         ConfigKey::ThemeName | ConfigKey::ThemeMode | ConfigKey::ThemeOverride(_) => &mut buckets.theme,
-        ConfigKey::UiStyle
-        | ConfigKey::TransparentBg
-        | ConfigKey::ScrimStyle
-        | ConfigKey::ScrimStrength
-        | ConfigKey::IconStyle
-        | ConfigKey::IconMode
-        | ConfigKey::SizeUnits => &mut buckets.ui,
+        key if appearance::is_ui_key(key) => &mut buckets.ui,
         ConfigKey::Sidebar(_) => &mut buckets.sidebar,
         ConfigKey::FileView(_) => &mut buckets.file_view,
         ConfigKey::Behavior(_) => &mut buckets.behavior,
@@ -243,6 +237,7 @@ fn bucket_for(buckets: &mut EntryBuckets, config_key: ConfigKey) -> &mut Vec<(Co
         ConfigKey::ContextMenu(_) => &mut buckets.context_menu,
         ConfigKey::Fun(_) => &mut buckets.fun,
         ConfigKey::KeymapPreset | ConfigKey::Binding(_) => &mut buckets.keys,
+        _ => &mut buckets.ui,
     }
 }
 
@@ -477,11 +472,7 @@ fn apply_document(table: &toml::Table) -> (Config, Vec<ConfigWarning>) {
                 sidebar.enabled.unwrap_or(true),
                 sidebar.show_free_space.unwrap_or(false),
             ),
-            icons: IconSettings::new(
-                ui.icon_style.unwrap_or_default(),
-                crate::icons::IconTransparency::default(),
-                ui.icon_mode.unwrap_or_default(),
-            ),
+            icons: ui.icons(),
             browser: super::browser::BrowserSettings::new(
                 browser.show_hidden.unwrap_or_default(),
                 browser.sort.unwrap_or_default(),
@@ -1277,51 +1268,44 @@ mod tests {
         assert!(loaded.warnings.is_empty(), "every Fun key is first-class");
 
         let path = TestPath::new("fun-invalid");
-        let loaded = load_text(
-            &path,
-            "[fun]\npost-processing = \"nope\"\nanimated-effect = true\nintensity = 200\nicon-effect = \"shadow\"\nicon-effect-intensity = 70\n",
-        )
-        .expect("an invalid fun value falls back");
+        let loaded = load_text(&path, "[fun]\npost-processing = \"nope\"\nanimated-effect = true\nintensity = 200\n")
+            .expect("an invalid fun value falls back");
         assert_eq!(loaded.config.fun.effect(), crate::config::PostEffect::None);
         assert!(loaded.config.fun.animated(), "the valid key in the same section still loads");
         assert_eq!(loaded.config.fun.intensity(), crate::config::FUN_INTENSITY_DEFAULT);
-        assert_eq!(loaded.config.fun.icon_effect().effect(), crate::config::IconEffect::Shadow);
-        assert_eq!(loaded.config.fun.icon_effect().intensity(), 70);
         assert_eq!(loaded.warnings.len(), 2);
     }
 
     #[test]
-    fn icon_effect_settings_load_and_each_invalid_value_falls_back() {
-        let path = TestPath::new("fun-icon");
+    fn icon_effect_settings_load_from_appearance_and_each_invalid_value_falls_back() {
+        let path = TestPath::new("appearance-icon");
         let loaded = load_text(
             &path,
-            "[fun]\nicon-effect = \"shadow\"\nicon-effect-intensity = 70\nicon-effect-direction = \"up-left\"\nicon-effect-spread = 45\nicon-effect-block = 9\nicon-effect-rainbow = true\n",
+            "[appearance]\nicon-effect = \"shadow\"\nicon-effect-intensity = 70\nicon-effect-direction = \"up-left\"\nicon-effect-spread = 45\nicon-effect-block = 9\n",
         )
         .expect("the icon effect settings should load");
-        let icon = loaded.config.fun.icon_effect();
+        let icon = loaded.config.icons.effect();
         assert_eq!(icon.effect(), crate::config::IconEffect::Shadow);
         assert_eq!(icon.intensity(), 70);
         assert_eq!(icon.direction(), crate::config::IconEffectDirection::UpLeft);
         assert_eq!(icon.spread(), 45);
         assert_eq!(icon.block(), 9);
-        assert!(icon.rainbow());
         assert!(loaded.warnings.is_empty(), "every icon effect key is first-class");
 
-        let path = TestPath::new("fun-icon-invalid");
+        let path = TestPath::new("appearance-icon-invalid");
         let loaded = load_text(
             &path,
-            "[fun]\nicon-effect = \"nope\"\npost-processing = \"sepia\"\nicon-effect-intensity = 200\nicon-effect-direction = \"north\"\nicon-effect-spread = 200\nicon-effect-block = 0\nicon-effect-rainbow = \"yes\"\n",
+            "[appearance]\nicon-effect = \"nope\"\nicon-effect-intensity = 200\nicon-effect-direction = \"north\"\nicon-effect-spread = 200\nicon-effect-block = 0\n[fun]\npost-processing = \"sepia\"\n",
         )
         .expect("invalid icon effect values fall back");
-        let icon = loaded.config.fun.icon_effect();
+        let icon = loaded.config.icons.effect();
         assert_eq!(icon.effect(), crate::config::IconEffect::None);
         assert_eq!(icon.intensity(), crate::config::ICON_EFFECT_INTENSITY_DEFAULT);
         assert_eq!(icon.direction(), crate::config::IconEffectDirection::DownRight);
-        assert_eq!(icon.spread(), crate::config::ICON_EFFECT_SPREAD_DEFAULT);
+        assert_eq!(icon.spread(), 5);
         assert_eq!(icon.block(), crate::config::ICON_EFFECT_BLOCK_DEFAULT);
-        assert!(!icon.rainbow());
         assert_eq!(loaded.config.fun.effect(), crate::config::PostEffect::Sepia, "post settings stay loaded");
-        assert_eq!(loaded.warnings.len(), 6);
+        assert_eq!(loaded.warnings.len(), 5);
     }
 
     #[test]

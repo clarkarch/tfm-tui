@@ -94,17 +94,19 @@ impl Rasterizer {
     /// # Errors
     ///
     /// Return [`RasterError`] when coverage or compositing fails.
+    #[allow(clippy::too_many_arguments, reason = "the entry point mirrors one complete raster request")]
     pub fn rasterize(
         &self,
         recipe: &IconRecipe,
         pixel_box: PixelBox,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> Result<RgbaPixels, RasterError> {
         let coverage = self.coverage(recipe, pixel_box, look.frame())?;
-        self.finalize(&coverage, tint, background, transparency, look)
+        self.finalize(&coverage, tint, accent, background, transparency, look)
     }
 
     /// Tint normalized coverage and apply the selected transparency mode.
@@ -116,12 +118,13 @@ impl Rasterizer {
         &self,
         coverage: &Coverage,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> Result<RgbaPixels, RasterError> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Self::finalize_inner(coverage, tint, background, transparency, look)
+            Self::finalize_inner(coverage, tint, accent, background, transparency, look)
         })) {
             Ok(pixels) => Ok(pixels),
             Err(payload) => {
@@ -137,12 +140,13 @@ impl Rasterizer {
     fn finalize_inner(
         coverage: &Coverage,
         tint: Color,
+        accent: Color,
         background: Color,
         transparency: RasterTransparency,
         look: IconEffectLook,
     ) -> RgbaPixels {
         if !look.is_off()
-            && let Some(pixels) = super::effect::render(coverage, tint, background, transparency, look)
+            && let Some(pixels) = super::effect::render(coverage, tint, accent, background, transparency, look)
         {
             return pixels;
         }

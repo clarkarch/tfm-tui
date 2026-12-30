@@ -51,6 +51,7 @@ pub mod view;
 pub use catalog::SemanticIcon;
 pub use folder::{FolderKind, folder_role, role_for_kind};
 
+use self::effect::{IconEffectChange, IconEffectSettings};
 use std::fmt;
 
 /// The selected artwork variant for a semantic icon.
@@ -183,19 +184,20 @@ impl IconMode {
     }
 }
 
-/// The validated icon presentation settings.
+/// The validated icon presentation and effect settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IconSettings {
     style: IconStyle,
     transparency: IconTransparency,
     mode: IconMode,
+    effect: IconEffectSettings,
 }
 
 impl IconSettings {
     /// Create icon settings from one validated value for each setting.
     #[must_use]
-    pub const fn new(style: IconStyle, transparency: IconTransparency, mode: IconMode) -> Self {
-        Self { style, transparency, mode }
+    pub fn new(style: IconStyle, transparency: IconTransparency, mode: IconMode) -> Self {
+        Self { style, transparency, mode, effect: IconEffectSettings::default() }
     }
 
     /// The selected artwork variant.
@@ -226,6 +228,23 @@ impl IconSettings {
     #[must_use]
     pub const fn with_mode(self, mode: IconMode) -> Self {
         Self { mode, ..self }
+    }
+
+    /// The validated icon effect settings.
+    #[must_use]
+    pub const fn effect(self) -> IconEffectSettings {
+        self.effect
+    }
+
+    /// Return these settings with one validated icon effect snapshot.
+    #[must_use]
+    pub const fn with_effect(self, effect: IconEffectSettings) -> Self {
+        Self { effect, ..self }
+    }
+
+    /// Apply one validated icon effect change.
+    pub fn apply_effect(&mut self, change: IconEffectChange) {
+        self.effect.apply(change);
     }
 
     /// Whether the compatibility glyph mode is enabled.

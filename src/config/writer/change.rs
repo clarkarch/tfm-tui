@@ -4,9 +4,9 @@
 //! its key and TOML value mapping, so a new setting adds one variant and its
 //! two matches here.
 
-use crate::config::FunChange;
 use crate::config::schema::ConfigKey;
 use crate::config::ui::{TransparentBg, UiStyle};
+use crate::config::{FunChange, IconEffectChange};
 use crate::icons::{IconMode, IconStyle};
 use crate::keys::action::Action;
 use crate::keys::presets::KeymapPreset;
@@ -32,6 +32,8 @@ pub enum ConfigChange {
     IconStyle(IconStyle),
     /// Change the selected icon presentation mode.
     IconMode(IconMode),
+    /// Change one icon effect field.
+    IconEffect(IconEffectChange),
     /// Change the global byte-size display units.
     SizeUnits(crate::config::SizeUnits),
     /// Change the thumbnail fit.
@@ -239,6 +241,13 @@ impl ConfigChange {
             Self::ScrimStrength(_) => ConfigKey::ScrimStrength,
             Self::IconStyle(_) => ConfigKey::IconStyle,
             Self::IconMode(_) => ConfigKey::IconMode,
+            Self::IconEffect(change) => match change {
+                IconEffectChange::Effect(_) => ConfigKey::IconEffect,
+                IconEffectChange::Intensity(_) => ConfigKey::IconEffectIntensity,
+                IconEffectChange::Direction(_) => ConfigKey::IconEffectDirection,
+                IconEffectChange::Spread(_) => ConfigKey::IconEffectSpread,
+                IconEffectChange::Block(_) => ConfigKey::IconEffectBlock,
+            },
             Self::SizeUnits(_) => ConfigKey::SizeUnits,
             Self::ThumbnailFit(_) => ConfigKey::FileView(crate::config::schema::FileViewKey::ThumbnailFit),
             Self::KeymapPreset(_) => ConfigKey::KeymapPreset,
@@ -384,6 +393,7 @@ impl ConfigChange {
             | Self::TransparentBg(_)
             | Self::IconStyle(_)
             | Self::IconMode(_)
+            | Self::IconEffect(_)
             | Self::ThumbnailFit(_)
             | Self::KeymapPreset(_)
             | Self::Binding { .. }
@@ -496,6 +506,7 @@ impl ConfigChange {
             Self::TransparentBg(mode) => Value::String(mode.as_str().to_owned()),
             Self::IconStyle(style) => Value::String(style.as_str().to_owned()),
             Self::IconMode(mode) => Value::String(mode.as_str().to_owned()),
+            Self::IconEffect(change) => icon_effect_value(*change),
             Self::ThumbnailFit(fit) => Value::String(fit.as_str().to_owned()),
             Self::ThumbnailCache(mode) | Self::IconCache(mode) | Self::ArchiveIndexCache(mode) => {
                 Value::String(mode.as_str().to_owned())
@@ -612,14 +623,18 @@ fn fun_value(change: FunChange) -> Value {
     match change {
         FunChange::PostProcessing(effect) => Value::String(effect.as_str().to_owned()),
         FunChange::AnimatedEffect(enabled) => Value::Boolean(enabled),
-        FunChange::Intensity(intensity) | FunChange::IconEffectIntensity(intensity) => {
-            Value::Integer(i64::from(intensity))
-        }
-        FunChange::IconEffect(effect) => Value::String(effect.as_str().to_owned()),
-        FunChange::IconEffectDirection(direction) => Value::String(direction.as_str().to_owned()),
-        FunChange::IconEffectSpread(spread) => Value::Integer(i64::from(spread)),
-        FunChange::IconEffectBlock(block) => Value::Integer(i64::from(block)),
-        FunChange::IconEffectRainbow(rainbow) => Value::Boolean(rainbow),
+        FunChange::Intensity(intensity) => Value::Integer(i64::from(intensity)),
+    }
+}
+
+/// The TOML value for one icon effect change.
+fn icon_effect_value(change: IconEffectChange) -> Value {
+    match change {
+        IconEffectChange::Effect(effect) => Value::String(effect.as_str().to_owned()),
+        IconEffectChange::Intensity(intensity) => Value::Integer(i64::from(intensity)),
+        IconEffectChange::Direction(direction) => Value::String(direction.as_str().to_owned()),
+        IconEffectChange::Spread(spread) => Value::Integer(i64::from(spread)),
+        IconEffectChange::Block(block) => Value::Integer(i64::from(block)),
     }
 }
 

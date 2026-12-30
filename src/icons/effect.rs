@@ -3,8 +3,9 @@
 //!
 //! ## States
 //!
-//! - [`IconEffect`]: one of the twelve effect choices, `None` included.
+//! - [`IconEffect`]: one of the thirteen effect choices, `None` included.
 //! - [`IconEffectSettings`]: one validated snapshot of every icon effect field.
+//! - [`IconEffectChange`]: one validated typed change to one settings field.
 //! - [`IconEffectLook`]: the resolved variant for one active effect, carrying
 //!   only the parameters that effect consumes.
 //! - [`ArtFrame`]: the raster layout frame, derived from whether the look is
@@ -12,8 +13,8 @@
 //!
 //! ## Events
 //!
-//! - Settings changes mutate an [`IconEffectSettings`] value through its
-//!   validating constructors.
+//! - Settings changes mutate an [`IconEffectSettings`] value through
+//!   [`IconEffectSettings::apply`].
 //! - [`IconEffectSettings::look`] is the only pairing of an effect and its
 //!   parameters.
 //!
@@ -32,7 +33,7 @@ pub const ICON_EFFECT_INTENSITY_DEFAULT: u8 = 50;
 /// The inclusive icon effect intensity range in percent.
 pub const ICON_EFFECT_INTENSITY_RANGE: (u16, u16) = (0, 100);
 /// The default effect reach, thickness, blur, or offset amount.
-pub const ICON_EFFECT_SPREAD_DEFAULT: u8 = 30;
+pub const ICON_EFFECT_SPREAD_DEFAULT: u8 = 5;
 /// The inclusive icon effect spread range.
 pub const ICON_EFFECT_SPREAD_RANGE: (u16, u16) = (0, 100);
 /// The default pixelate block size in physical pixels.
@@ -41,7 +42,7 @@ pub const ICON_EFFECT_BLOCK_DEFAULT: u8 = 2;
 pub const ICON_EFFECT_BLOCK_RANGE: (u16, u16) = (1, 16);
 
 /// The number of icon effect choices, including `None`.
-pub const ICON_EFFECT_COUNT: usize = 12;
+pub const ICON_EFFECT_COUNT: usize = 13;
 
 /// One icon effect choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -51,19 +52,19 @@ pub enum IconEffect {
     None,
     /// Offset and blurred darkened shadow under the icon.
     Shadow,
-    /// Blurred and expanded tint halo under the icon.
+    /// Blurred and expanded accent halo under the icon.
     Glow,
-    /// Solid contrasting ring around the icon.
+    /// Solid readable accent ring around the icon.
     Outline,
     /// Light and dark edge bands derived from the tint.
     Bevel,
-    /// Contrast outline plus an offset shadow.
+    /// Accent outline plus an offset shadow.
     Sticker,
-    /// Lightened core with a wide glow halo.
+    /// Lightened accent core with a wide accent halo.
     Neon,
-    /// Tint-to-contrast ramp across the direction.
+    /// Tint-to-accent ramp across the direction.
     Gradient,
-    /// Flipped, faded copy below the icon.
+    /// Flipped, faded accent copy below the icon.
     Reflection,
     /// Darkened inside edge opposite the direction.
     InnerShadow,
@@ -71,6 +72,8 @@ pub enum IconEffect {
     Pixelate,
     /// Split red and blue coverage fringes.
     Chromatic,
+    /// Hue-swept tint across the pixel box.
+    Rainbow,
 }
 
 const ACTIVE_NAMES: [&str; ICON_EFFECT_COUNT - 1] = [
@@ -85,13 +88,25 @@ const ACTIVE_NAMES: [&str; ICON_EFFECT_COUNT - 1] = [
     "inner-shadow",
     "pixelate",
     "chromatic",
+    "rainbow",
 ];
 
 const DIRECTION_NAMES: [&str; 7] =
     ["shadow", "bevel", "sticker", "gradient", "reflection", "inner-shadow", "chromatic"];
 
-const SPREAD_NAMES: [&str; 10] =
-    ["shadow", "glow", "outline", "bevel", "sticker", "neon", "gradient", "reflection", "inner-shadow", "chromatic"];
+const SPREAD_NAMES: [&str; 11] = [
+    "shadow",
+    "glow",
+    "outline",
+    "bevel",
+    "sticker",
+    "neon",
+    "gradient",
+    "reflection",
+    "inner-shadow",
+    "chromatic",
+    "rainbow",
+];
 
 const BLOCK_NAMES: [&str; 1] = ["pixelate"];
 
@@ -110,9 +125,10 @@ impl IconEffect {
         Self::InnerShadow,
         Self::Pixelate,
         Self::Chromatic,
+        Self::Rainbow,
     ];
 
-    /// Every non-`None` effect name, for the intensity and rainbow gates.
+    /// Every non-`None` effect name, for the intensity gate.
     #[must_use]
     pub const fn active_names() -> &'static [&'static str] {
         &ACTIVE_NAMES
@@ -152,6 +168,7 @@ impl IconEffect {
             Self::InnerShadow => "inner-shadow",
             Self::Pixelate => "pixelate",
             Self::Chromatic => "chromatic",
+            Self::Rainbow => "rainbow",
         }
     }
 
@@ -171,6 +188,7 @@ impl IconEffect {
             Self::InnerShadow => "Inner shadow",
             Self::Pixelate => "Pixelate",
             Self::Chromatic => "Chromatic",
+            Self::Rainbow => "Rainbow",
         }
     }
 
@@ -299,7 +317,6 @@ pub struct IconEffectSettings {
     direction: IconEffectDirection,
     spread: u8,
     block: u8,
-    rainbow: bool,
 }
 
 impl Default for IconEffectSettings {
@@ -310,7 +327,6 @@ impl Default for IconEffectSettings {
             direction: IconEffectDirection::default(),
             spread: ICON_EFFECT_SPREAD_DEFAULT,
             block: ICON_EFFECT_BLOCK_DEFAULT,
-            rainbow: false,
         }
     }
 }
@@ -318,21 +334,13 @@ impl Default for IconEffectSettings {
 impl IconEffectSettings {
     /// Build settings, clamping every numeric field into its range.
     #[must_use]
-    pub fn new(
-        effect: IconEffect,
-        intensity: u8,
-        direction: IconEffectDirection,
-        spread: u8,
-        block: u8,
-        rainbow: bool,
-    ) -> Self {
+    pub fn new(effect: IconEffect, intensity: u8, direction: IconEffectDirection, spread: u8, block: u8) -> Self {
         Self {
             effect,
             intensity: clamp(intensity, ICON_EFFECT_INTENSITY_RANGE),
             direction,
             spread: clamp(spread, ICON_EFFECT_SPREAD_RANGE),
             block: clamp(block, ICON_EFFECT_BLOCK_RANGE),
-            rainbow,
         }
     }
 
@@ -366,12 +374,6 @@ impl IconEffectSettings {
         self.block
     }
 
-    /// Whether effect-generated colors rotate hue across the icon box.
-    #[must_use]
-    pub const fn rainbow(self) -> bool {
-        self.rainbow
-    }
-
     /// Return these settings with one selected effect.
     #[must_use]
     pub fn with_effect(self, effect: IconEffect) -> Self {
@@ -402,10 +404,36 @@ impl IconEffectSettings {
         Self { block: clamp(block, ICON_EFFECT_BLOCK_RANGE), ..self }
     }
 
-    /// Return these settings with one rainbow flag.
-    #[must_use]
-    pub const fn with_rainbow(self, rainbow: bool) -> Self {
-        Self { rainbow, ..self }
+    /// Apply one validated change, clamping every numeric field.
+    pub fn apply(&mut self, change: IconEffectChange) {
+        *self = match change {
+            IconEffectChange::Effect(effect) => self.with_effect(effect),
+            IconEffectChange::Intensity(intensity) => self.with_intensity(intensity),
+            IconEffectChange::Direction(direction) => self.with_direction(direction),
+            IconEffectChange::Spread(spread) => self.with_spread(spread),
+            IconEffectChange::Block(block) => self.with_block(block),
+        };
+    }
+
+    /// The changes that turn `self` into `wanted`, one per differing field.
+    pub fn diff(&self, wanted: &Self) -> impl Iterator<Item = IconEffectChange> + '_ {
+        let mut changes = Vec::new();
+        if self.effect != wanted.effect {
+            changes.push(IconEffectChange::Effect(wanted.effect));
+        }
+        if self.intensity != wanted.intensity {
+            changes.push(IconEffectChange::Intensity(wanted.intensity));
+        }
+        if self.direction != wanted.direction {
+            changes.push(IconEffectChange::Direction(wanted.direction));
+        }
+        if self.spread != wanted.spread {
+            changes.push(IconEffectChange::Spread(wanted.spread));
+        }
+        if self.block != wanted.block {
+            changes.push(IconEffectChange::Block(wanted.block));
+        }
+        changes.into_iter()
     }
 
     /// The resolved look, the only place an effect pairs with its parameters.
@@ -416,60 +444,34 @@ impl IconEffectSettings {
         }
         match self.effect {
             IconEffect::None => IconEffectLook::Off,
-            IconEffect::Shadow => IconEffectLook::Shadow {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
-            IconEffect::Glow => {
-                IconEffectLook::Glow { intensity: self.intensity, spread: self.spread, rainbow: self.rainbow }
+            IconEffect::Shadow => {
+                IconEffectLook::Shadow { intensity: self.intensity, direction: self.direction, spread: self.spread }
             }
-            IconEffect::Outline => {
-                IconEffectLook::Outline { intensity: self.intensity, spread: self.spread, rainbow: self.rainbow }
+            IconEffect::Glow => IconEffectLook::Glow { intensity: self.intensity, spread: self.spread },
+            IconEffect::Outline => IconEffectLook::Outline { intensity: self.intensity, spread: self.spread },
+            IconEffect::Bevel => {
+                IconEffectLook::Bevel { intensity: self.intensity, direction: self.direction, spread: self.spread }
             }
-            IconEffect::Bevel => IconEffectLook::Bevel {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
-            IconEffect::Sticker => IconEffectLook::Sticker {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
-            IconEffect::Neon => {
-                IconEffectLook::Neon { intensity: self.intensity, spread: self.spread, rainbow: self.rainbow }
+            IconEffect::Sticker => {
+                IconEffectLook::Sticker { intensity: self.intensity, direction: self.direction, spread: self.spread }
             }
-            IconEffect::Gradient => IconEffectLook::Gradient {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
-            IconEffect::Reflection => IconEffectLook::Reflection {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
+            IconEffect::Neon => IconEffectLook::Neon { intensity: self.intensity, spread: self.spread },
+            IconEffect::Gradient => {
+                IconEffectLook::Gradient { intensity: self.intensity, direction: self.direction, spread: self.spread }
+            }
+            IconEffect::Reflection => {
+                IconEffectLook::Reflection { intensity: self.intensity, direction: self.direction, spread: self.spread }
+            }
             IconEffect::InnerShadow => IconEffectLook::InnerShadow {
                 intensity: self.intensity,
                 direction: self.direction,
                 spread: self.spread,
-                rainbow: self.rainbow,
             },
-            IconEffect::Pixelate => {
-                IconEffectLook::Pixelate { intensity: self.intensity, block: self.block, rainbow: self.rainbow }
+            IconEffect::Pixelate => IconEffectLook::Pixelate { intensity: self.intensity, block: self.block },
+            IconEffect::Chromatic => {
+                IconEffectLook::Chromatic { intensity: self.intensity, direction: self.direction, spread: self.spread }
             }
-            IconEffect::Chromatic => IconEffectLook::Chromatic {
-                intensity: self.intensity,
-                direction: self.direction,
-                spread: self.spread,
-                rainbow: self.rainbow,
-            },
+            IconEffect::Rainbow => IconEffectLook::Rainbow { intensity: self.intensity, spread: self.spread },
         }
     }
 
@@ -478,6 +480,21 @@ impl IconEffectSettings {
     pub const fn frame(self) -> ArtFrame {
         self.look().frame()
     }
+}
+
+/// One validated change to one icon effect field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconEffectChange {
+    /// Change the selected effect.
+    Effect(IconEffect),
+    /// Change the overall strength in percent.
+    Intensity(u8),
+    /// Change the compass direction.
+    Direction(IconEffectDirection),
+    /// Change the effect reach, thickness, blur, or offset amount.
+    Spread(u8),
+    /// Change the pixelate block size in physical pixels.
+    Block(u8),
 }
 
 /// The canonical resolved effect: only the parameters its variant consumes.
@@ -493,26 +510,20 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Reach and blur amount.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
-    /// Tint glow halo.
+    /// Accent glow halo.
     Glow {
         /// Overall strength.
         intensity: u8,
         /// Halo reach and blur amount.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
-    /// Contrast outline ring.
+    /// Accent outline ring.
     Outline {
         /// Overall strength.
         intensity: u8,
         /// Ring thickness.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
     /// Beveled edge bands.
     Bevel {
@@ -522,10 +533,8 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Band width.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
-    /// Contrast outline plus shadow.
+    /// Accent outline plus shadow.
     Sticker {
         /// Overall strength.
         intensity: u8,
@@ -533,8 +542,6 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Outline thickness and shadow reach.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
     /// Lightened core with a wide halo.
     Neon {
@@ -542,10 +549,8 @@ pub enum IconEffectLook {
         intensity: u8,
         /// Halo reach and blur amount.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
-    /// Directional tint ramp.
+    /// Directional tint-to-accent ramp.
     Gradient {
         /// Overall strength.
         intensity: u8,
@@ -553,10 +558,8 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Ramp fade amount.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
-    /// Flipped faded copy.
+    /// Flipped faded accent copy.
     Reflection {
         /// Overall strength.
         intensity: u8,
@@ -564,8 +567,6 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Offset and fade amount.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
     /// Darkened inside edge.
     InnerShadow {
@@ -575,8 +576,6 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Shift and edge width.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
     /// Quantized coverage and color.
     Pixelate {
@@ -584,8 +583,6 @@ pub enum IconEffectLook {
         intensity: u8,
         /// Block size in physical pixels.
         block: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
     },
     /// Split red and blue fringes.
     Chromatic {
@@ -595,8 +592,13 @@ pub enum IconEffectLook {
         direction: IconEffectDirection,
         /// Fringe offset.
         spread: u8,
-        /// Hue cycle flag.
-        rainbow: bool,
+    },
+    /// Hue-swept tint across the pixel box.
+    Rainbow {
+        /// Overall strength.
+        intensity: u8,
+        /// Hue sweep span as a percent of the full hue wheel.
+        spread: u8,
     },
 }
 
@@ -622,7 +624,8 @@ impl IconEffectLook {
             | Self::Reflection { .. }
             | Self::InnerShadow { .. }
             | Self::Pixelate { .. }
-            | Self::Chromatic { .. } => ArtFrame::EffectInset,
+            | Self::Chromatic { .. }
+            | Self::Rainbow { .. } => ArtFrame::EffectInset,
         }
     }
 }
@@ -638,7 +641,7 @@ mod tests {
     use super::{
         ArtFrame, ICON_EFFECT_BLOCK_DEFAULT, ICON_EFFECT_BLOCK_RANGE, ICON_EFFECT_COUNT, ICON_EFFECT_INTENSITY_DEFAULT,
         ICON_EFFECT_INTENSITY_RANGE, ICON_EFFECT_SPREAD_DEFAULT, ICON_EFFECT_SPREAD_RANGE, IconEffect,
-        IconEffectDirection, IconEffectLook, IconEffectSettings,
+        IconEffectChange, IconEffectDirection, IconEffectLook, IconEffectSettings,
     };
 
     #[test]
@@ -663,6 +666,7 @@ mod tests {
                     | IconEffectLook::Outline { .. }
                     | IconEffectLook::Neon { .. }
                     | IconEffectLook::Pixelate { .. }
+                    | IconEffectLook::Rainbow { .. }
             );
             let consumes_spread = !matches!(look, IconEffectLook::Off | IconEffectLook::Pixelate { .. });
             let consumes_block = matches!(look, IconEffectLook::Pixelate { .. });
@@ -702,7 +706,8 @@ mod tests {
                 "gradient",
                 "reflection",
                 "inner-shadow",
-                "chromatic"
+                "chromatic",
+                "rainbow"
             ]
         );
         assert_eq!(IconEffect::block_names(), &["pixelate"]);
@@ -722,12 +727,12 @@ mod tests {
 
     #[test]
     fn constructors_clamp_intensity_spread_and_block() {
-        let high = IconEffectSettings::new(IconEffect::Pixelate, 200, IconEffectDirection::Left, 200, 200, true);
+        let high = IconEffectSettings::new(IconEffect::Pixelate, 200, IconEffectDirection::Left, 200, 200);
         assert_eq!(high.intensity(), u8::try_from(ICON_EFFECT_INTENSITY_RANGE.1).unwrap_or(u8::MAX));
         assert_eq!(high.spread(), u8::try_from(ICON_EFFECT_SPREAD_RANGE.1).unwrap_or(u8::MAX));
         assert_eq!(high.block(), u8::try_from(ICON_EFFECT_BLOCK_RANGE.1).unwrap_or(u8::MAX));
 
-        let low = IconEffectSettings::new(IconEffect::Pixelate, 0, IconEffectDirection::Down, 0, 0, false);
+        let low = IconEffectSettings::new(IconEffect::Pixelate, 0, IconEffectDirection::Down, 0, 0);
         assert_eq!(low.intensity(), u8::try_from(ICON_EFFECT_INTENSITY_RANGE.0).unwrap_or(u8::MIN));
         assert_eq!(low.spread(), u8::try_from(ICON_EFFECT_SPREAD_RANGE.0).unwrap_or(u8::MIN));
         assert_eq!(low.block(), u8::try_from(ICON_EFFECT_BLOCK_RANGE.0).unwrap_or(u8::MIN));
@@ -756,21 +761,16 @@ mod tests {
                 .with_block(7);
             assert_eq!(
                 settings.look(),
-                IconEffectLook::Pixelate { intensity: 50, block: 7, rainbow: false },
+                IconEffectLook::Pixelate { intensity: 50, block: 7 },
                 "pixelate ignores direction and spread"
             );
         }
         let glow = IconEffectSettings::default().with_effect(IconEffect::Glow);
-        assert_eq!(glow.look(), IconEffectLook::Glow { intensity: 50, spread: 30, rainbow: false });
+        assert_eq!(glow.look(), IconEffectLook::Glow { intensity: 50, spread: 5 });
         let shadow = IconEffectSettings::default().with_effect(IconEffect::Shadow);
         assert_eq!(
             shadow.look(),
-            IconEffectLook::Shadow {
-                intensity: 50,
-                direction: IconEffectDirection::DownRight,
-                spread: 30,
-                rainbow: false
-            }
+            IconEffectLook::Shadow { intensity: 50, direction: IconEffectDirection::DownRight, spread: 5 }
         );
     }
 
@@ -789,5 +789,44 @@ mod tests {
         assert_eq!(zero.frame(), ArtFrame::Full);
         assert_eq!(ArtFrame::parse(ArtFrame::EffectInset.as_str()), Some(ArtFrame::EffectInset));
         assert_eq!(ArtFrame::parse("other"), None);
+    }
+
+    #[test]
+    fn rainbow_is_an_active_effect_with_intensity_and_spread_only() {
+        let look = IconEffectSettings::default()
+            .with_effect(IconEffect::Rainbow)
+            .with_direction(IconEffectDirection::Up)
+            .look();
+        assert_eq!(look, IconEffectLook::Rainbow { intensity: 50, spread: 5 });
+        assert_eq!(look.frame(), ArtFrame::EffectInset);
+    }
+
+    #[test]
+    fn changes_apply_in_schema_order_and_diff_reports_every_field() {
+        let mut settings = IconEffectSettings::default();
+        settings.apply(IconEffectChange::Intensity(200));
+        settings.apply(IconEffectChange::Spread(200));
+        settings.apply(IconEffectChange::Block(200));
+        assert_eq!(settings.intensity(), 100);
+        assert_eq!(settings.spread(), 100);
+        assert_eq!(settings.block(), 16);
+
+        let wanted = IconEffectSettings::new(IconEffect::Shadow, 70, IconEffectDirection::UpLeft, 45, 9);
+        let changes: Vec<_> = IconEffectSettings::default().diff(&wanted).collect();
+        assert_eq!(
+            changes,
+            vec![
+                IconEffectChange::Effect(IconEffect::Shadow),
+                IconEffectChange::Intensity(70),
+                IconEffectChange::Direction(IconEffectDirection::UpLeft),
+                IconEffectChange::Spread(45),
+                IconEffectChange::Block(9),
+            ]
+        );
+        let mut applied = IconEffectSettings::default();
+        for change in changes {
+            applied.apply(change);
+        }
+        assert_eq!(applied, wanted);
     }
 }

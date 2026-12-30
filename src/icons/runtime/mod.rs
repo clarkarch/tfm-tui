@@ -113,6 +113,7 @@ use super::{IconMode, IconRecipe};
 use crate::cache::CacheMode;
 use crate::cache::disk::ClearReport;
 use crate::config::{ScrimShade, TransparentBg};
+use crate::theme::Color;
 use crate::work::cpu::CpuPool;
 use crate::work::gate::Gate;
 use crate::work::{Priority, WorkPool};
@@ -149,6 +150,9 @@ fn send_settle(proxy: &opentui::prelude::AppProxy, event: crate::shell::runtime:
 /// A dropped persist only costs a later re-raster.
 const DISK_BACKLOG_LIMIT: usize = 32;
 
+/// The default Tokyo Night accent used before the first theme publish.
+const DEFAULT_ACCENT: Color = Color::from_rgb(0x7a, 0xa2, 0xf7);
+
 /// The runtime icon engine that coordinates geometry, caching, and mounting.
 ///
 /// The engine owns one bounded cache and one bundled-font rasterizer. It does
@@ -162,6 +166,7 @@ pub struct IconRuntime {
     scrim_shade: Option<ScrimShade>,
     post_tint: Option<PostTint>,
     icon_effect: IconEffectSettings,
+    accent: Color,
     settlement: ProtocolSettlement,
     workers: Option<RasterWorkers>,
     disk: Option<WorkPool<DiskJob>>,
@@ -184,6 +189,7 @@ impl fmt::Debug for IconRuntime {
             .field("scrim_shade", &self.scrim_shade)
             .field("post_tint", &self.post_tint)
             .field("icon_effect", &self.icon_effect)
+            .field("accent", &self.accent)
             .field("settlement", &self.settlement)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
@@ -217,6 +223,7 @@ impl IconRuntime {
             scrim_shade: None,
             post_tint: None,
             icon_effect: IconEffectSettings::default(),
+            accent: DEFAULT_ACCENT,
             settlement: ProtocolSettlement::Pending,
             workers: None,
             disk: None,
@@ -396,7 +403,8 @@ impl IconRuntime {
             RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
             RuntimeBackend::Unavailable(_) => return false,
         };
-        let Ok(pixels) = rasterizer.finalize(&coverage, spec.tint, spec.background, spec.transparency, spec.look)
+        let Ok(pixels) =
+            rasterizer.finalize(&coverage, spec.tint, spec.accent, spec.background, spec.transparency, spec.look)
         else {
             self.fall_through_to_raster(spec, false);
             return false;
@@ -739,6 +747,28 @@ impl IconRuntime {
             return false;
         }
         self.icon_effect = settings;
+        self.cancel_pending();
+        if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.effect_changed();
+        }
+        true
+    }
+
+    /// The resolved theme accent used by effect colors.
+    pub const fn accent(&self) -> Color {
+        self.accent
+    }
+
+    /// Apply the resolved theme accent.
+    ///
+    /// The accent is part of every final raster key, so a change cancels
+    /// pending work and advances the generation while keeping coverage and
+    /// settled variants.
+    pub fn set_accent(&mut self, accent: Color) -> bool {
+        if self.accent == accent {
+            return false;
+        }
+        self.accent = accent;
         self.cancel_pending();
         if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
             engine.effect_changed();
@@ -1121,6 +1151,8 @@ mod tests {
         runtime.set_post_tint(Some(PostTint::new(matrix, None)));
         let recipe = recipe();
         let tint = Color::from_rgb(200, 120, 60);
+        let accent = Color::from_rgb(60, 130, 230);
+        runtime.set_accent(accent);
         let surface = Color::from_rgb(30, 40, 50);
         let request =
             IconRenderRequest::new(&recipe, IconSlotSize::new(2, 2), IconSettings::default(), tint, surface, false);
@@ -1139,6 +1171,13 @@ mod tests {
             "the flatten background matches the filtered cell background"
         );
         assert_ne!(paint.background, surface, "the background is not left as an unfiltered square");
+        let expected_accent =
+            matrix.apply(OpenColor::rgba(accent.red(), accent.green(), accent.blue(), accent.alpha()));
+        assert_eq!(
+            paint.accent,
+            Color::from_rgba(expected_accent.r, expected_accent.g, expected_accent.b, expected_accent.a),
+            "the accent goes through the effect matrix too"
+        );
     }
 
     #[test]
@@ -1228,6 +1267,23 @@ mod tests {
         assert_eq!(runtime.generation(), changed, "an equal effect advances once");
         assert!(runtime.set_icon_effect(settings));
         assert!(runtime.generation() > changed);
+    }
+
+    #[test]
+    fn accent_setter_is_no_op_on_equal_values_and_advances_once() {
+        let mut runtime = IconRuntime::new();
+        let before = runtime.generation();
+        let accent = runtime.accent();
+        assert!(!runtime.set_accent(accent));
+        assert_eq!(runtime.generation(), before, "the default accent does not churn the cache");
+
+        let changed = Color::from_rgb(220, 120, 40);
+        assert!(runtime.set_accent(changed));
+        let generation = runtime.generation();
+        assert!(generation > before, "a new accent advances the generation");
+        assert_eq!(runtime.accent(), changed);
+        assert!(!runtime.set_accent(changed));
+        assert_eq!(runtime.generation(), generation, "an equal accent advances once");
     }
 
     #[test]
@@ -2144,6 +2200,7 @@ mod tests {
                 &fallback,
                 pixel_box,
                 Color::from_rgb(200, 200, 200),
+                runtime.accent(),
                 Color::from_rgb(0, 0, 0),
                 crate::icons::RasterTransparency::Flatten,
                 crate::icons::effect::IconEffectLook::Off,
@@ -2414,6 +2471,7 @@ mod tests {
         let final_key = super::super::state::FinalRasterKey::new(
             key.clone(),
             Color::from_rgb(200, 200, 200),
+            runtime.accent(),
             Color::from_rgb(20, 20, 20),
             crate::icons::RasterTransparency::Flatten,
             crate::icons::effect::IconEffectLook::Off,
@@ -2428,6 +2486,7 @@ mod tests {
             recipe,
             pixel_box: runtime.physical_pixel_box(IconSlotSize::new(2, 2)).expect("the box is valid"),
             tint: Color::from_rgb(200, 200, 200),
+            accent: runtime.accent(),
             background: Color::from_rgb(20, 20, 20),
             transparency: crate::icons::RasterTransparency::Flatten,
             look: crate::icons::effect::IconEffectLook::Off,
@@ -2441,6 +2500,7 @@ mod tests {
                 &spec.recipe,
                 spec.pixel_box,
                 spec.tint,
+                spec.accent,
                 spec.background,
                 IconTransparency::Flatten,
                 false,
@@ -2472,6 +2532,7 @@ mod tests {
         let final_key = super::super::state::FinalRasterKey::new(
             key,
             request.tint(),
+            runtime.accent(),
             request.background(),
             crate::icons::RasterTransparency::Flatten,
             crate::icons::effect::IconEffectLook::Off,
@@ -2485,6 +2546,7 @@ mod tests {
             recipe: recipe.clone(),
             pixel_box,
             tint: request.tint(),
+            accent: runtime.accent(),
             background: request.background(),
             transparency: crate::icons::RasterTransparency::Flatten,
             look: crate::icons::effect::IconEffectLook::Off,
@@ -2496,6 +2558,7 @@ mod tests {
                 &recipe,
                 pixel_box,
                 request.tint(),
+                spec.accent,
                 request.background(),
                 IconTransparency::Flatten,
                 false,

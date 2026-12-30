@@ -35,6 +35,8 @@ impl ShellState {
         self.size_units = ui.size_units();
         self.scrim = ui.scrim();
         self.thumbnail_fit = defaults.browser.thumbnail_fit();
+        let icon_effect_changes: Vec<ConfigChange> =
+            self.icons.effect().diff(&icons.effect()).map(ConfigChange::IconEffect).collect();
         self.icons = icons;
         self.browser_layout = layout;
         self.sidebar = sidebar;
@@ -195,6 +197,7 @@ impl ShellState {
             ConfigChange::ContextMenuDocument(self.context_menu.clone()),
             ConfigChange::KeymapPreset(defaults.keys.preset()),
         ];
+        changes.extend(icon_effect_changes);
         changes.extend(fun_changes);
         changes
     }
@@ -233,6 +236,9 @@ mod tests {
         let mut state = constructed();
         let _ = state.apply_config_change(ConfigChange::WheelStep(9));
         let _ = state.apply_config_change(ConfigChange::IconStyle(crate::icons::IconStyle::Outline));
+        let _ = state.apply_config_change(ConfigChange::IconEffect(crate::config::IconEffectChange::Effect(
+            crate::config::IconEffect::Shadow,
+        )));
         let _ = state.apply_config_change(ConfigChange::TerminalHeight(4));
         let _ = state.apply_config_change(ConfigChange::Fun(crate::config::FunChange::PostProcessing(
             crate::config::PostEffect::Sepia,
@@ -252,6 +258,9 @@ mod tests {
         assert_eq!(state.fun(), fresh.fun());
         assert!(changes.contains(&ConfigChange::WheelStep(fresh.wheel_step())));
         assert!(changes.contains(&ConfigChange::IconStyle(fresh.icons().style())));
+        assert!(changes.contains(&ConfigChange::IconEffect(crate::config::IconEffectChange::Effect(
+            fresh.icons().effect().effect(),
+        ))));
         assert!(
             changes.contains(&ConfigChange::Fun(crate::config::FunChange::PostProcessing(
                 crate::config::PostEffect::None

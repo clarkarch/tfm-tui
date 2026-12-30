@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn fun_settings_save_under_the_fun_section() {
-        use crate::config::{FunChange, IconEffect, IconEffectDirection, PostEffect};
+        use crate::config::{FunChange, PostEffect};
 
         let directory = TestDirectory::new("fun");
         let path = directory.path().join("config.toml");
@@ -861,30 +861,47 @@ mod tests {
         writer.save(&ConfigChange::Fun(FunChange::PostProcessing(PostEffect::Sepia))).expect("the effect saves");
         writer.save(&ConfigChange::Fun(FunChange::AnimatedEffect(true))).expect("the mode saves");
         writer.save(&ConfigChange::Fun(FunChange::Intensity(70))).expect("the intensity saves");
-        writer.save(&ConfigChange::Fun(FunChange::IconEffect(IconEffect::Shadow))).expect("the icon effect saves");
-        writer.save(&ConfigChange::Fun(FunChange::IconEffectIntensity(80))).expect("the icon intensity saves");
-        writer
-            .save(&ConfigChange::Fun(FunChange::IconEffectDirection(IconEffectDirection::UpLeft)))
-            .expect("the icon direction saves");
-        writer.save(&ConfigChange::Fun(FunChange::IconEffectSpread(45))).expect("the icon spread saves");
-        writer.save(&ConfigChange::Fun(FunChange::IconEffectBlock(6))).expect("the icon block saves");
-        writer.save(&ConfigChange::Fun(FunChange::IconEffectRainbow(true))).expect("the rainbow saves");
 
         let contents = fs::read_to_string(path).expect("the config should exist");
         let table = contents.parse::<toml::Table>().expect("the config should parse");
         assert_eq!(table["fun"]["post-processing"].as_str(), Some("sepia"), "an earlier Fun key survives");
         assert_eq!(table["fun"]["animated-effect"].as_bool(), Some(true));
         assert_eq!(table["fun"]["intensity"].as_integer(), Some(70));
-        assert_eq!(table["fun"]["icon-effect"].as_str(), Some("shadow"));
-        assert_eq!(table["fun"]["icon-effect-intensity"].as_integer(), Some(80));
-        assert_eq!(table["fun"]["icon-effect-direction"].as_str(), Some("up-left"));
-        assert_eq!(table["fun"]["icon-effect-spread"].as_integer(), Some(45));
-        assert_eq!(table["fun"]["icon-effect-block"].as_integer(), Some(6));
-        assert_eq!(table["fun"]["icon-effect-rainbow"].as_bool(), Some(true));
         assert_eq!(table["fun"]["notAKey"].as_bool(), Some(true));
         assert_eq!(table["advanced"]["debug-overlay"].as_bool(), Some(true), "other sections survive");
-        assert!(contents.contains("# Post-processing and icon effect settings."));
+        assert!(contents.contains("# Post-processing settings."));
         assert!(contents.contains("# Pick a post-processing effect, or none."));
+    }
+
+    #[test]
+    fn icon_effect_settings_save_under_the_appearance_section() {
+        use crate::config::{IconEffect, IconEffectChange, IconEffectDirection};
+
+        let directory = TestDirectory::new("appearance-icon");
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[appearance]\nnotAKey = true\n[advanced]\ndebug-overlay = true\n")
+            .expect("the config should be written");
+        let writer = writer(path.clone());
+
+        writer
+            .save(&ConfigChange::IconEffect(IconEffectChange::Effect(IconEffect::Shadow)))
+            .expect("the icon effect saves");
+        writer.save(&ConfigChange::IconEffect(IconEffectChange::Intensity(80))).expect("the icon intensity saves");
+        writer
+            .save(&ConfigChange::IconEffect(IconEffectChange::Direction(IconEffectDirection::UpLeft)))
+            .expect("the icon direction saves");
+        writer.save(&ConfigChange::IconEffect(IconEffectChange::Spread(45))).expect("the icon spread saves");
+        writer.save(&ConfigChange::IconEffect(IconEffectChange::Block(6))).expect("the icon block saves");
+
+        let contents = fs::read_to_string(path).expect("the config should exist");
+        let table = contents.parse::<toml::Table>().expect("the config should parse");
+        assert_eq!(table["appearance"]["icon-effect"].as_str(), Some("shadow"));
+        assert_eq!(table["appearance"]["icon-effect-intensity"].as_integer(), Some(80));
+        assert_eq!(table["appearance"]["icon-effect-direction"].as_str(), Some("up-left"));
+        assert_eq!(table["appearance"]["icon-effect-spread"].as_integer(), Some(45));
+        assert_eq!(table["appearance"]["icon-effect-block"].as_integer(), Some(6));
+        assert_eq!(table["appearance"]["notAKey"].as_bool(), Some(true));
+        assert_eq!(table["advanced"]["debug-overlay"].as_bool(), Some(true), "other sections survive");
         assert!(contents.contains("# Apply a baked effect to raster icons; glyphs and thumbnails stay plain."));
     }
 

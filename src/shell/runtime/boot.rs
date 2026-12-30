@@ -127,7 +127,7 @@ impl ShellRuntime {
         let ops = Engine::new(1, op_sink);
 
         let icon_cache = performance.icon_cache();
-        let mut icon_runtime = icons::build_icon_runtime(app, ui, icon_cache);
+        let mut icon_runtime = icons::build_icon_runtime(app, ui, icon_cache, resolved.accent);
         view.sync_terminal_close(&mut icon_runtime, icons);
         let icons_pending = icon_runtime.pending_counter();
         let graphics = icons::graphics_support_from_app(app);
