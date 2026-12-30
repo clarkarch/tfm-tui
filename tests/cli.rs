@@ -73,6 +73,75 @@ fn multiple_paths_exit_with_usage_status() -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+fn desktop_run(root: &std::path::Path, arguments: &[&str]) -> io::Result<Output> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tfm"));
+    command
+        .args(arguments)
+        .env_remove("TFM_CONFIG")
+        .env("HOME", root.join("home"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", root.join("no-bus.sock").display()))
+        .env("PATH", "/nonexistent");
+    command.output()
+}
+
+#[test]
+fn desktop_install_and_uninstall_manage_only_the_temp_tree() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "tfm-cli-desktop-{}-{}",
+        std::process::id(),
+        NEXT_CONFIG_HOME.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("home"))?;
+
+    let install = desktop_run(&root, &["desktop", "install"])?;
+    assert_eq!(install.status.code(), Some(0), "{}", String::from_utf8_lossy(&install.stderr));
+    let entry_path = root.join("data/applications/tfm.desktop");
+    assert_eq!(String::from_utf8_lossy(&install.stdout).trim(), entry_path.display().to_string());
+    let entry = std::fs::read_to_string(&entry_path)?;
+    assert!(entry.contains("X-Tfm-Managed=true"));
+    assert!(entry.contains("TryExec="));
+    assert!(entry.contains(" %u"));
+    assert!(root.join("data/icons/hicolor/scalable/apps/tfm.svg").exists());
+    assert!(root.join("data/icons/tfm.svg").exists());
+
+    let uninstall = desktop_run(&root, &["desktop", "uninstall"])?;
+    assert_eq!(uninstall.status.code(), Some(0), "{}", String::from_utf8_lossy(&uninstall.stderr));
+    let removed = String::from_utf8_lossy(&uninstall.stdout);
+    assert!(removed.contains(&entry_path.display().to_string()));
+    assert!(!entry_path.exists());
+    assert!(!root.join("data/icons/hicolor/scalable/apps/tfm.svg").exists());
+    assert!(!root.join("data/icons/tfm.svg").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn default_filemanager_status_is_headless_and_reports_unknown_bus() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "tfm-cli-status-{}-{}",
+        std::process::id(),
+        NEXT_CONFIG_HOME.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("home"))?;
+    let output = desktop_run(&root, &["default-filemanager", "status"])?;
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("default file manager for folders:"));
+    assert!(stdout.contains("recorded answer:"));
+    assert!(stdout.contains("desktop entry:"));
+    assert!(stdout.contains("service file:"));
+    assert!(stdout.contains("name owned:"));
+    assert!(stdout.contains("unknown"));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn missing_launch_paths_exit_before_starting_the_interface() -> Result<(), Box<dyn std::error::Error>> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

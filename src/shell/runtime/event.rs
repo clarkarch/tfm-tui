@@ -309,6 +309,20 @@ pub(crate) enum RuntimeEvent {
     DialogActivate(usize),
     /// Open the command editor for one command or a new one.
     OpenCommandEditor(Option<crate::config::CustomCommandId>),
+    /// One default-manager check settled.
+    DesktopChecked {
+        /// The stamped check generation.
+        generation: u64,
+        /// Whether the prompt should offer.
+        offer: bool,
+    },
+    /// One default-manager answer settled.
+    DesktopAnswerSettled {
+        /// The stamped answer generation.
+        generation: u64,
+        /// The answer outcome.
+        result: crate::desktop::default_manager::PromptAnswerResult,
+    },
     /// One update check settled.
     UpdateChecked {
         /// The stamped check generation.

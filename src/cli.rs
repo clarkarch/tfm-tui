@@ -10,8 +10,9 @@
 //! - Never touch the filesystem, environment, or terminal while parsing.
 //! - Let help take precedence over version, and let either take precedence over
 //!   a usage error.
-//! - Accept zero or one path, with `update` as the one headless subcommand
-//!   unless `--` makes it an ordinary path.
+//! - Accept zero or one path, with `update`, `desktop`, `default-filemanager`,
+//!   and hidden `--filemanager-service` as headless subcommands unless `--`
+//!   makes them ordinary paths.
 //! - Accept config files only through `-c FILE` and `--config FILE`.
 
 use crate::update::Version;
@@ -30,6 +31,38 @@ pub enum Action {
     Run(RunOptions),
     /// Run the headless update command.
     Update(UpdateOptions),
+    /// Register or remove desktop artifacts.
+    Desktop(DesktopCommand),
+    /// Manage the default folder handler.
+    DefaultFilemanager(DefaultManagerCommand),
+    /// Run the hidden `FileManager1` daemon.
+    FileManagerService,
+}
+
+/// The headless desktop registration actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopCommand {
+    /// Register the desktop entry and icon.
+    Install,
+    /// Restore the default and remove owned artifacts.
+    Uninstall,
+}
+
+/// The headless default-manager actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultManagerCommand {
+    /// Print the current status.
+    Status,
+    /// Make tfm the default folder handler.
+    Set,
+    /// Restore the saved previous handler.
+    Unset,
+    /// Clear only the recorded answer.
+    Forget,
+    /// Register the `FileManager1` activator.
+    ServiceInstall,
+    /// Remove the `FileManager1` activator.
+    ServiceRemove,
 }
 
 /// Choices for one headless `tfm update`.
@@ -185,9 +218,27 @@ where
     let mut state = ParseState::new();
     let mut arguments = arguments.into_iter().peekable();
     let mut option_phase = OptionPhase::Active;
-    if arguments.peek().is_some_and(|argument| argument.to_str() == Some("update")) {
-        let _ = arguments.next();
-        return parse_update(arguments);
+    match arguments.peek().and_then(|argument| argument.to_str()) {
+        Some("update") => {
+            let _ = arguments.next();
+            return parse_update(arguments);
+        }
+        Some("desktop") => {
+            let _ = arguments.next();
+            return parse_desktop(arguments);
+        }
+        Some("default-filemanager") => {
+            let _ = arguments.next();
+            return parse_default_filemanager(arguments);
+        }
+        Some("--filemanager-service") => {
+            let _ = arguments.next();
+            if let Some(path) = arguments.next() {
+                return Err(ParseError::UnexpectedPath { path });
+            }
+            return Ok(Action::FileManagerService);
+        }
+        _ => {}
     }
 
     while let Some(argument) = arguments.next() {
@@ -262,6 +313,87 @@ where
     Ok(Action::Update(UpdateOptions { tag, force }))
 }
 
+enum HeadlessSubcommand<T> {
+    Help,
+    Command(Option<T>),
+}
+
+fn parse_headless_subcommand<T, I>(
+    arguments: I,
+    option: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<HeadlessSubcommand<T>, ParseError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut command = None;
+    let mut unexpected = None;
+    let mut options_ended = false;
+    for argument in arguments {
+        if options_ended {
+            let _ = unexpected.get_or_insert(argument);
+            continue;
+        }
+        match argument.to_str() {
+            Some("--") => options_ended = true,
+            Some("-h" | "--help") => return Ok(HeadlessSubcommand::Help),
+            Some(value) if value.starts_with('-') && value != "-" => {
+                return Err(ParseError::UnknownOption(value.to_owned()));
+            }
+            Some(value) if command.is_none() => {
+                let Some(parsed) = parse(value) else {
+                    return Err(ParseError::InvalidValue { option: option.to_owned(), value: value.to_owned() });
+                };
+                command = Some(parsed);
+            }
+            _ => {
+                let _ = unexpected.get_or_insert(argument);
+            }
+        }
+    }
+    if let Some(path) = unexpected {
+        return Err(ParseError::UnexpectedPath { path });
+    }
+    Ok(HeadlessSubcommand::Command(command))
+}
+
+fn parse_desktop<I>(arguments: I) -> Result<Action, ParseError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    match parse_headless_subcommand(arguments, "desktop", |value| match value {
+        "install" => Some(DesktopCommand::Install),
+        "uninstall" => Some(DesktopCommand::Uninstall),
+        _ => None,
+    })? {
+        HeadlessSubcommand::Help => Ok(Action::Help),
+        HeadlessSubcommand::Command(Some(command)) => Ok(Action::Desktop(command)),
+        HeadlessSubcommand::Command(None) => {
+            Err(ParseError::InvalidValue { option: "desktop".to_owned(), value: String::new() })
+        }
+    }
+}
+
+fn parse_default_filemanager<I>(arguments: I) -> Result<Action, ParseError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    match parse_headless_subcommand(arguments, "default-filemanager", |value| match value {
+        "status" => Some(DefaultManagerCommand::Status),
+        "set" => Some(DefaultManagerCommand::Set),
+        "unset" => Some(DefaultManagerCommand::Unset),
+        "forget" => Some(DefaultManagerCommand::Forget),
+        "service-install" => Some(DefaultManagerCommand::ServiceInstall),
+        "service-remove" => Some(DefaultManagerCommand::ServiceRemove),
+        _ => None,
+    })? {
+        HeadlessSubcommand::Help => Ok(Action::Help),
+        HeadlessSubcommand::Command(command) => {
+            Ok(Action::DefaultFilemanager(command.unwrap_or(DefaultManagerCommand::Status)))
+        }
+    }
+}
+
 /// Build the usage text the user sees in `tfm --help`.
 #[must_use]
 pub fn help_text() -> String {
@@ -279,7 +411,11 @@ pub fn help_text() -> String {
          Commands:\n  \
            update            Check and install the latest release.\n  \
              --tag VERSION   Request one specific release tag.\n  \
-             --force         Reinstall even when the current version is current.\n",
+             --force         Reinstall even when the current version is current.\n  \
+           desktop install   Register the desktop entry and icon.\n  \
+           desktop uninstall Restore the default and remove owned desktop files.\n  \
+           default-filemanager [status|set|unset|forget|service-install|service-remove]\n  \
+                             Manage the default folder handler.\n",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -411,11 +547,67 @@ mod tests {
     }
 
     #[test]
+    fn parses_desktop_and_default_manager_commands() {
+        use super::{DefaultManagerCommand, DesktopCommand};
+        assert_eq!(parse(&["desktop", "install"]), Ok(Action::Desktop(DesktopCommand::Install)));
+        assert_eq!(parse(&["desktop", "uninstall"]), Ok(Action::Desktop(DesktopCommand::Uninstall)));
+        assert_eq!(parse(&["default-filemanager"]), Ok(Action::DefaultFilemanager(DefaultManagerCommand::Status)));
+        assert_eq!(
+            parse(&["default-filemanager", "status"]),
+            Ok(Action::DefaultFilemanager(DefaultManagerCommand::Status))
+        );
+        assert_eq!(parse(&["default-filemanager", "set"]), Ok(Action::DefaultFilemanager(DefaultManagerCommand::Set)));
+        assert_eq!(
+            parse(&["default-filemanager", "unset"]),
+            Ok(Action::DefaultFilemanager(DefaultManagerCommand::Unset))
+        );
+        assert_eq!(
+            parse(&["default-filemanager", "forget"]),
+            Ok(Action::DefaultFilemanager(DefaultManagerCommand::Forget))
+        );
+        assert_eq!(
+            parse(&["default-filemanager", "service-install"]),
+            Ok(Action::DefaultFilemanager(DefaultManagerCommand::ServiceInstall))
+        );
+        assert_eq!(
+            parse(&["default-filemanager", "service-remove"]),
+            Ok(Action::DefaultFilemanager(DefaultManagerCommand::ServiceRemove))
+        );
+        assert_eq!(parse(&["--filemanager-service"]), Ok(Action::FileManagerService));
+        assert_eq!(
+            parse(&["--", "desktop"]),
+            Ok(Action::Run(RunOptions { debug: false, config_override: None, path: Some(OsString::from("desktop")) }))
+        );
+        assert_eq!(
+            parse(&["desktop"]),
+            Err(ParseError::InvalidValue { option: "desktop".to_owned(), value: String::new() })
+        );
+        assert!(matches!(parse(&["desktop", "bogus"]), Err(ParseError::InvalidValue { .. })));
+        assert_eq!(
+            parse(&["default-filemanager", "bogus"]),
+            Err(ParseError::InvalidValue { option: "default-filemanager".to_owned(), value: "bogus".to_owned() })
+        );
+        assert_eq!(
+            parse(&["desktop", "install", "extra"]),
+            Err(ParseError::UnexpectedPath { path: OsString::from("extra") })
+        );
+        assert_eq!(
+            parse(&["--filemanager-service", "extra"]),
+            Err(ParseError::UnexpectedPath { path: OsString::from("extra") })
+        );
+    }
+
+    #[test]
     fn prints_the_current_version() {
         assert_eq!(version_text(), "tfm v2.0.0");
-        assert!(help_text().contains("tfm v2.0.0"));
-        assert!(help_text().contains("Usage: tfm [OPTIONS] [PATH]"));
-        assert!(help_text().contains("--config FILE"));
+        let help = help_text();
+        assert!(help.contains("tfm v2.0.0"));
+        assert!(help.contains("Usage: tfm [OPTIONS] [PATH]"));
+        assert!(help.contains("--config FILE"));
+        assert!(help.contains("desktop install"));
+        assert!(help.contains("desktop uninstall"));
+        assert!(help.contains("default-filemanager [status|set|unset|forget|service-install|service-remove]"));
+        assert!(!help.contains("--filemanager-service"));
     }
 
     #[cfg(unix)]

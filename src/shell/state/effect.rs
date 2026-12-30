@@ -52,6 +52,10 @@ pub(crate) enum ShellEffect {
     OpenUrl(String),
     /// The update row asked for a check, confirm, or install.
     UpdateRequest(crate::update::UpdateRequest),
+    /// The default-manager prompt asked for a check, offer, or answer.
+    DesktopRequest(super::DesktopPromptRequest),
+    /// One live default-manager answer settled and reports its toast.
+    DesktopAnswer(crate::desktop::default_manager::PromptAnswerResult),
     /// The top-bar toolbar mode or draft changed.
     ToolbarChanged,
     /// The sort popup chose a mode; the runtime applies the browser transition.

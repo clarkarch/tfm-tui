@@ -23,6 +23,9 @@ fn main() -> ExitCode {
         }
         Ok(tfm::cli::Action::Run(options)) => options,
         Ok(tfm::cli::Action::Update(options)) => return run_update(options),
+        Ok(tfm::cli::Action::Desktop(command)) => return run_desktop(command),
+        Ok(tfm::cli::Action::DefaultFilemanager(command)) => return run_default_filemanager(command),
+        Ok(tfm::cli::Action::FileManagerService) => return run_filemanager_service(),
         Err(error) => {
             eprintln!("tfm: {error}");
             eprintln!("Try 'tfm --help'.");
@@ -97,8 +100,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _shell =
-        tfm::shell::build(&app, &target, tfm::shell::ShellOptions { loaded: Some(&loaded), ..Default::default() });
+    let _shell = tfm::shell::build(
+        &app,
+        &target,
+        tfm::shell::ShellOptions {
+            loaded: Some(&loaded),
+            desktop: Some(tfm::shell::DesktopStartup::system()),
+            ..Default::default()
+        },
+    );
 
     match app.run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -144,6 +154,139 @@ fn run_update(options: tfm::cli::UpdateOptions) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn desktop_context() -> Result<(tfm::desktop::entry::DesktopPaths, std::path::PathBuf), String> {
+    let paths = tfm::desktop::entry::DesktopEnvironment::from_process().resolve().map_err(|error| error.to_string())?;
+    let executable = env::current_exe().map_err(|error| format!("couldn't find the executable: {error}"))?;
+    Ok((paths, executable))
+}
+
+/// Run the headless `tfm desktop` command.
+fn run_desktop(command: tfm::cli::DesktopCommand) -> ExitCode {
+    let (paths, executable) = match desktop_context() {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("tfm: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runner = tfm::update::run::UpdateRunner::system();
+    match command {
+        tfm::cli::DesktopCommand::Install => match tfm::desktop::register::install(&paths, &executable, &runner) {
+            Ok(report) => {
+                println!("{}", report.entry.display());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tfm: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        tfm::cli::DesktopCommand::Uninstall => {
+            let report = tfm::desktop::default_manager::uninstall(&paths, &executable, &runner);
+            for path in &report.removed {
+                println!("{}", path.display());
+            }
+            for failure in &report.failures {
+                eprintln!("tfm: {failure}");
+            }
+            if report.failures.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+    }
+}
+
+/// Run the headless `tfm default-filemanager` command.
+fn run_default_filemanager(command: tfm::cli::DefaultManagerCommand) -> ExitCode {
+    let (paths, executable) = match desktop_context() {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("tfm: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runner = tfm::update::run::UpdateRunner::system();
+    match command {
+        tfm::cli::DefaultManagerCommand::Status => {
+            let owned = tfm::desktop::service::probe_name_owner();
+            println!("{}", tfm::desktop::default_manager::status_report(&paths, &runner, owned));
+            ExitCode::SUCCESS
+        }
+        tfm::cli::DefaultManagerCommand::Set => {
+            match tfm::desktop::default_manager::set_default(&paths, &executable, &runner) {
+                Ok(outcome) => {
+                    println!("{}", outcome.message);
+                    if let Some(warning) = outcome.activator_warning {
+                        eprintln!(
+                            "tfm: warning: the FileManager1 activator failed: {}",
+                            warning.trim().trim_end_matches('.')
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("tfm: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        tfm::cli::DefaultManagerCommand::Unset => {
+            match tfm::desktop::default_manager::unset_default(&paths, &executable, &runner) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("tfm: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        tfm::cli::DefaultManagerCommand::Forget => match tfm::desktop::default_manager::forget_answer(&paths) {
+            Ok(()) => {
+                println!("recorded answer forgotten — the prompt will ask again");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tfm: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        tfm::cli::DefaultManagerCommand::ServiceInstall => {
+            match tfm::desktop::default_manager::service_install(&paths, &executable, &runner) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("tfm: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        tfm::cli::DefaultManagerCommand::ServiceRemove => {
+            match tfm::desktop::default_manager::service_remove(&paths, &executable, &runner) {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("tfm: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+/// Run the hidden `FileManager1` daemon with only the diagnostics sink loaded.
+fn run_filemanager_service() -> ExitCode {
+    let resolved = tfm::log::resolve_path();
+    tfm::log::init(tfm::log::Level::Info, resolved.path.as_ref());
+    install_panic_hook();
+    tfm::log::info("filemanager1", "starting");
+    let code = tfm::desktop::service::run();
+    u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 /// Parse the one path of a hidden sudo helper argument list.

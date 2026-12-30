@@ -147,6 +147,12 @@ impl ShellRuntime {
             RuntimeEvent::UpdateInstalled { generation, latest, result } => {
                 super::super::about::installed(self, cx.app(), *generation, latest, result.clone());
             }
+            RuntimeEvent::DesktopChecked { generation, offer } => {
+                super::super::desktop::checked(self, cx.app(), *generation, *offer);
+            }
+            RuntimeEvent::DesktopAnswerSettled { generation, result } => {
+                super::super::desktop::settled(self, cx.app(), *generation, result.clone());
+            }
             RuntimeEvent::InlineCopy => super::inline::copy(self, cx),
             RuntimeEvent::InlineChanged(draft) => super::inline::changed(self, cx, draft),
             RuntimeEvent::InlineType(character) => super::inline::type_char(self, cx, *character),

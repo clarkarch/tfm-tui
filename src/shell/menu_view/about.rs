@@ -673,7 +673,7 @@ mod tests {
         assert!(text.contains("OpenCode") && text.contains("themes, inspired"), "{text}");
         assert!(text.contains("Nautilus") && text.contains("inspired"), "{text}");
         assert!(!text.contains("CRATES") || text.contains("PROJECTS"), "headings paint in the scroller");
-        assert_eq!(CreditRow::ALL.len(), 44, "Back + 5 projects + 38 direct crates");
+        assert_eq!(CreditRow::ALL.len(), 45, "Back + 5 projects + 39 direct crates");
         assert_eq!(
             CreditRow::OpenCode.url(),
             Some("https://github.com/anomalyco/opencode"),

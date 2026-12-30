@@ -2,7 +2,10 @@
 
 use super::input;
 use super::theme_adapter;
-use super::{ListingBackend, RootLabel, RuntimeEvent, ShellHandle, ShellRuntime, ShellStartup, SystemListingBackend};
+use super::{
+    DesktopStartup, ListingBackend, RootLabel, RuntimeEvent, ShellHandle, ShellRuntime, ShellStartup,
+    SystemListingBackend,
+};
 use crate::config::{ConfigLocation, SidebarSettings, UiSettings};
 use crate::icons::IconSettings;
 use crate::icons::runtime::{IconRuntime, IconRuntimeDiagnostics};
@@ -61,6 +64,8 @@ pub(crate) struct ShellInstall<'a> {
     pub(crate) devices_probe: bool,
     /// The listing backend, when a test injects one.
     pub(crate) listing_backend: Option<Arc<dyn ListingBackend>>,
+    /// The desktop integration startup; disabled unless supplied.
+    pub(crate) desktop: DesktopStartup,
 }
 
 impl Default for ShellInstall<'_> {
@@ -90,6 +95,7 @@ impl Default for ShellInstall<'_> {
             root_label: RootLabel::Machine,
             devices_probe: true,
             listing_backend: None,
+            desktop: DesktopStartup::disabled(),
         }
     }
 }
@@ -151,6 +157,7 @@ pub(super) fn install_with_icon_setup(
         root_label,
         devices_probe,
         listing_backend,
+        desktop,
     } = options;
     let proxy = app.proxy();
     // A terminal that answers no query still gets icons after this deadline.
@@ -188,6 +195,7 @@ pub(super) fn install_with_icon_setup(
             fun,
             listing_backend: listing_backend
                 .unwrap_or_else(|| Arc::new(SystemListingBackend::new(archive_index_cache_mode))),
+            desktop,
         },
     );
     configure_icons(&mut runtime.icon_runtime);

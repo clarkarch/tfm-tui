@@ -700,6 +700,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: crate::shell::DesktopStartup::disabled(),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::super::terminal::TestShell));

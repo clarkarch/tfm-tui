@@ -199,6 +199,7 @@ new_case() {
     export HOME TMPDIR
     unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
     unset TFM_INSTALL_DIR TFM_VERSION TFM_CONFIG TFM_CACHE_HOME
+    unset TFM_NO_DESKTOP TFM_FAKE_LOG TFM_FAKE_DESKTOP_FAIL
     unset NO_COLOR COLORTERM LANG LC_CTYPE
     LC_ALL=C
     export LC_ALL
@@ -244,10 +245,30 @@ make_release() {
     mr_bin="$WORK/bin-$mr_version"
     cat > "$mr_bin" <<EOF
 #!/bin/sh
-if [ "\${1:-}" = "--version" ]; then
-  printf 'tfm v%s\\n' "$mr_binary_version"
-  exit 0
+if [ -n "\${TFM_FAKE_LOG:-}" ]; then
+  printf '%s\\n' "\$*" >> "\$TFM_FAKE_LOG"
 fi
+case "\${1:-}" in
+  --version)
+    printf 'tfm v%s\\n' "$mr_binary_version"
+    exit 0
+    ;;
+  desktop)
+    case "\${2:-}" in
+      install)
+        if [ "\${TFM_FAKE_DESKTOP_FAIL:-}" = "1" ]; then
+          printf 'fake desktop failure\\n' >&2
+          exit 1
+        fi
+        printf '%s\\n' "\${HOME:-/tmp}/.local/share/applications/tfm.desktop"
+        exit 0
+        ;;
+      uninstall)
+        exit 0
+        ;;
+    esac
+    ;;
+esac
 exit 1
 EOF
     mr_i=0
@@ -456,6 +477,8 @@ test_options_help_and_errors() {
     assert_eq "help stderr empty" "" "$CAP_ERR"
     assert_contains "help usage" "$CAP_OUT" "Usage:"
     assert_contains "help options" "$CAP_OUT" "--version VERSION"
+    assert_contains "help no-desktop option" "$CAP_OUT" "--no-desktop"
+    assert_contains "help no-desktop env" "$CAP_OUT" "TFM_NO_DESKTOP=1"
     assert_contains "help environment" "$CAP_OUT" "Environment:"
     assert_contains "help examples" "$CAP_OUT" "Examples:"
     long_help=$CAP_OUT
@@ -1309,6 +1332,260 @@ test_rendering_tty_progress_and_cleanup() {
     assert_no_stage_files "$HOME/bin"
 }
 
+test_desktop_install_calls_and_skips() {
+    fake_log="$CASE/fake.log"
+    capture env TFM_FAKE_LOG="$fake_log" "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$HOME/bin"
+    assert_rc "desktop install success" 0 "$CAP_RC"
+    assert_eq "desktop install plain stderr" "" "$CAP_ERR"
+    assert_contains "desktop install output path" "$CAP_OUT" "tfm: desktop $HOME/.local/share/applications/tfm.desktop"
+    assert_contains "desktop install invocation" "$(cat "$fake_log")" "desktop install"
+
+    new_case
+    fake_log="$CASE/fake.log"
+    capture env TFM_FAKE_LOG="$fake_log" TFM_NO_DESKTOP=1 \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$HOME/bin"
+    assert_rc "TFM_NO_DESKTOP install" 0 "$CAP_RC"
+    assert_contains "TFM_NO_DESKTOP skipped line" "$CAP_OUT" "tfm: desktop skipped"
+    if [ -f "$fake_log" ] && grep -q "desktop install" "$fake_log" 2>/dev/null; then
+        fail "TFM_NO_DESKTOP still invoked desktop install"
+    fi
+
+    new_case
+    fake_log="$CASE/fake.log"
+    capture env TFM_FAKE_LOG="$fake_log" "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$HOME/bin" --no-desktop
+    assert_rc "--no-desktop install" 0 "$CAP_RC"
+    assert_contains "--no-desktop skipped line" "$CAP_OUT" "tfm: desktop skipped"
+    if [ -f "$fake_log" ] && grep -q "desktop install" "$fake_log" 2>/dev/null; then
+        fail "--no-desktop still invoked desktop install"
+    fi
+
+    new_case
+    capture env TFM_FAKE_DESKTOP_FAIL=1 "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$HOME/bin"
+    assert_rc "desktop failure warns" 0 "$CAP_RC"
+    assert_contains "desktop failure warning" "$CAP_ERR" "tfm: warning: desktop"
+    assert_contains "desktop failure keeps install" "$CAP_OUT" "tfm: installed $HOME/bin/tfm"
+
+    new_case
+    fake_log="$CASE/fake.log"
+    capture env TFM_FAKE_LOG="$fake_log" "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$HOME/bin" --dry-run
+    assert_rc "desktop dry run" 0 "$CAP_RC"
+    assert_contains "desktop dry run target" "$CAP_OUT" "tfm: desktop $HOME/.local/share/applications/tfm.desktop"
+    if [ -f "$fake_log" ] && [ -s "$fake_log" ]; then
+        fail "dry-run invoked the binary: $(cat "$fake_log")"
+    fi
+    assert_file_absent "desktop dry run writes nothing" "$HOME/.local/share/applications/tfm.desktop"
+}
+
+test_desktop_uninstall_binary_and_fallback() {
+    make_data_tree
+    fake_log="$CASE/fake.log"
+    cat > "$HOME/.local/bin/tfm" <<'EOF'
+#!/bin/sh
+if [ -n "${TFM_FAKE_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$TFM_FAKE_LOG"
+fi
+exit 0
+EOF
+    chmod 0755 "$HOME/.local/bin/tfm"
+    mkdir -p "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps" \
+        "$HOME/.local/share/icons" "$HOME/.local/share/dbus-1/services" \
+        "$HOME/.local/state/tfm"
+    printf 'old entry\n' > "$HOME/.local/share/applications/tfm.desktop"
+    printf 'old icon\n' > "$HOME/.local/share/icons/hicolor/scalable/apps/tfm.svg"
+    printf 'old icon\n' > "$HOME/.local/share/icons/tfm.svg"
+    printf 'old service\n' > "$HOME/.local/share/dbus-1/services/org.freedesktop.FileManager1.service"
+    printf 'yes\n' > "$HOME/.local/state/tfm/default-file-manager"
+    printf 'old.desktop\n' > "$HOME/.local/state/tfm/default-file-manager.prev"
+    capture env TFM_FAKE_LOG="$fake_log" "$RUN_SHELL" "$SCRIPT" --uninstall
+    assert_rc "uninstall calls desktop uninstall" 0 "$CAP_RC"
+    assert_contains "uninstall desktop invocation" "$(cat "$fake_log")" "desktop uninstall"
+    assert_file_absent "uninstall fallback entry" "$HOME/.local/share/applications/tfm.desktop"
+    assert_file_absent "uninstall fallback icon" "$HOME/.local/share/icons/hicolor/scalable/apps/tfm.svg"
+    assert_file_absent "uninstall fallback bare icon" "$HOME/.local/share/icons/tfm.svg"
+    assert_file_absent "uninstall fallback service" "$HOME/.local/share/dbus-1/services/org.freedesktop.FileManager1.service"
+    assert_file_absent "uninstall fallback marker" "$HOME/.local/state/tfm/default-file-manager"
+
+    new_case
+    mkdir -p "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps" \
+        "$HOME/.local/share/icons"
+    printf 'old entry\n' > "$HOME/.local/share/applications/tfm.desktop"
+    printf 'old icon\n' > "$HOME/.local/share/icons/hicolor/scalable/apps/tfm.svg"
+    printf 'old icon\n' > "$HOME/.local/share/icons/tfm.svg"
+    capture "$RUN_SHELL" "$SCRIPT" --uninstall
+    assert_rc "uninstall absent binary fallback" 0 "$CAP_RC"
+    assert_file_absent "absent binary fallback entry" "$HOME/.local/share/applications/tfm.desktop"
+    assert_file_absent "absent binary fallback icon" "$HOME/.local/share/icons/hicolor/scalable/apps/tfm.svg"
+    assert_file_absent "absent binary fallback bare icon" "$HOME/.local/share/icons/tfm.svg"
+}
+
+make_legacy_fixture() {
+    mf_bin="$CASE/bin dir"
+    mf_data="$CASE/xdg data"
+    mf_state="$CASE/xdg state"
+    mf_config="$CASE/xdg config"
+    mkdir -p "$mf_bin" "$mf_data/applications" "$mf_data/icons/hicolor/scalable/apps" \
+        "$mf_data/icons" "$mf_data/tfm" "$mf_data/dbus-1/services" \
+        "$mf_state/tfm" "$mf_config/tfm" "$mf_config"
+    printf 'old binary\n' > "$mf_bin/tfm"
+    chmod 0755 "$mf_bin/tfm"
+    printf '[Desktop Entry]\nType=Application\nName=tfm\nExec=/old/tfm %%u\nTryExec=tfm\nIcon=tfm\nTerminal=true\nMimeType=inode/directory;\n' \
+        > "$mf_data/applications/tfm.desktop"
+    printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="3.9 5.9 18.35 14.95">\n  <!-- tfm logo: folder + >_ prompt -->\n</svg>\n' \
+        > "$mf_data/icons/hicolor/scalable/apps/tfm.svg"
+    cp "$mf_data/icons/hicolor/scalable/apps/tfm.svg" "$mf_data/icons/tfm.svg"
+    printf '{"channel":"release","version":"1.0.0","ref":"","dest":"old","installedAt":"now"}\n' \
+        > "$mf_data/tfm/install.json"
+    printf 'keep-data\n' > "$mf_data/tfm/keep"
+    printf 'yes\n' > "$mf_state/tfm/default-file-manager"
+    printf 'org.gnome.Nautilus.desktop\n' > "$mf_state/tfm/default-file-manager.prev"
+    printf 'session\n' > "$mf_state/tfm/session.json"
+    printf 'config\n' > "$mf_config/tfm/config.toml"
+    printf '[Default Applications]\ninode/directory=tfm.desktop\n' > "$mf_config/mimeapps.list"
+    cat > "$mf_data/dbus-1/services/org.freedesktop.FileManager1.service" <<EOF
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/old/tfm --filemanager-service
+EOF
+    printf 'bak\n' > "$mf_bin/tfm.bak"
+    printf 'ffmpeg\n' > "$mf_bin/tfm-ffmpeg"
+    printf 'aot\n' > "$mf_bin/tfm-aot"
+    printf 'unrelated\n' > "$mf_bin/unrelated"
+    printf 'target\n' > "$mf_bin/other-target"
+    ln -s "$mf_bin/other-target" "$mf_bin/other-link"
+    ln -s "$mf_bin/tfm" "$mf_bin/terminal-file-manager"
+    printf 'before\n# tfm PATH\nexport PATH="$HOME/oldbin:$PATH"\nafter\n' > "$HOME/.bashrc"
+    printf '#!/bin/sh\nprintf "tfm.desktop\\n"\n' > "$CASE/xdg-mime"
+    chmod 0755 "$CASE/xdg-mime"
+}
+
+test_legacy_cleanup_migrates_and_cleans_fixture() {
+    make_legacy_fixture
+    fake_log="$CASE/fake.log"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" TFM_FAKE_LOG="$fake_log" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "legacy install" 0 "$CAP_RC"
+    assert_eq "legacy install stderr" "" "$CAP_ERR"
+    assert_contains "legacy desktop install invoked" "$(cat "$fake_log")" "desktop install"
+    assert_file_absent "legacy old entry replaced or removed" "$CASE/xdg data/applications/tfm.desktop"
+    assert_file_absent "legacy old icon replaced or removed" "$CASE/xdg data/icons/hicolor/scalable/apps/tfm.svg"
+    assert_file_absent "legacy old bare icon replaced or removed" "$CASE/xdg data/icons/tfm.svg"
+    assert_file_absent "legacy dangling link removed" "$CASE/bin dir/terminal-file-manager"
+    assert_file_absent "legacy tfm.bak removed" "$CASE/bin dir/tfm.bak"
+    assert_file_absent "legacy tfm-ffmpeg removed" "$CASE/bin dir/tfm-ffmpeg"
+    assert_file_absent "legacy tfm-aot removed" "$CASE/bin dir/tfm-aot"
+    assert_file_exists "legacy unrelated file kept" "$CASE/bin dir/unrelated"
+    assert_file_exists "legacy unrelated symlink kept" "$CASE/bin dir/other-link"
+    assert_file_absent "legacy install.json removed" "$CASE/xdg data/tfm/install.json"
+    assert_file_exists "legacy data sibling kept" "$CASE/xdg data/tfm/keep"
+    assert_file_exists "config kept" "$CASE/xdg config/tfm/config.toml"
+    assert_file_exists "session kept" "$CASE/xdg state/tfm/session.json"
+    assert_file_absent "old marker removed" "$CASE/xdg state/tfm/default-file-manager"
+    assert_file_absent "old prev removed" "$CASE/xdg state/tfm/default-file-manager.prev"
+    assert_file_exists "new record migrated" "$CASE/xdg state/tfm/default-manager.json"
+    assert_contains "new record accepted" "$(cat "$CASE/xdg state/tfm/default-manager.json")" '"answer":"yes"'
+    assert_contains "new record previous" "$(cat "$CASE/xdg state/tfm/default-manager.json")" '"previous":"org.gnome.Nautilus.desktop"'
+    assert_contains "service rewritten managed" "$(cat "$CASE/xdg data/dbus-1/services/org.freedesktop.FileManager1.service")" "X-Tfm-Managed=true"
+    assert_contains "service rewritten to new binary" "$(cat "$CASE/xdg data/dbus-1/services/org.freedesktop.FileManager1.service")" "$CASE/bin dir/tfm"
+    assert_contains "mimeapps line kept" "$(cat "$CASE/xdg config/mimeapps.list")" "inode/directory=tfm.desktop"
+    assert_not_contains "old PATH block removed" "$(cat "$HOME/.bashrc")" "# tfm PATH"
+    assert_contains "other rc lines kept" "$(cat "$HOME/.bashrc")" "before"
+    assert_contains "other rc after kept" "$(cat "$HOME/.bashrc")" "after"
+
+    record_before="$(cat "$CASE/xdg state/tfm/default-manager.json")"
+    service_before="$(cat "$CASE/xdg data/dbus-1/services/org.freedesktop.FileManager1.service")"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" TFM_FAKE_LOG="$fake_log" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "legacy second install idempotent" 0 "$CAP_RC"
+    assert_eq "legacy second install record same" "$record_before" "$(cat "$CASE/xdg state/tfm/default-manager.json")"
+    assert_eq "legacy second install service same" "$service_before" \
+        "$(cat "$CASE/xdg data/dbus-1/services/org.freedesktop.FileManager1.service")"
+    assert_file_exists "legacy second install keeps data" "$CASE/xdg data/tfm/keep"
+}
+
+test_legacy_cleanup_no_desktop_clears_old_icon_and_entry() {
+    make_legacy_fixture
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir" --no-desktop
+    assert_rc "legacy no-desktop install" 0 "$CAP_RC"
+    assert_file_absent "no-desktop old entry removed" "$CASE/xdg data/applications/tfm.desktop"
+    assert_file_absent "no-desktop old icon removed" "$CASE/xdg data/icons/hicolor/scalable/apps/tfm.svg"
+    assert_file_absent "no-desktop old bare icon removed" "$CASE/xdg data/icons/tfm.svg"
+    assert_file_absent "no-desktop old service removed" "$CASE/xdg data/dbus-1/services/org.freedesktop.FileManager1.service"
+    assert_not_contains "no-desktop mimeapps line removed" "$(cat "$CASE/xdg config/mimeapps.list")" "inode/directory=tfm.desktop"
+    assert_file_exists "no-desktop record still migrated" "$CASE/xdg state/tfm/default-manager.json"
+}
+
+test_legacy_cleanup_dry_run_plans_without_writing() {
+    make_legacy_fixture
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir" --dry-run
+    assert_rc "legacy dry run" 0 "$CAP_RC"
+    assert_contains "legacy dry run entry" "$CAP_OUT" "$CASE/xdg data/applications/tfm.desktop"
+    assert_contains "legacy dry run bak" "$CAP_OUT" "$CASE/bin dir/tfm.bak"
+    assert_contains "legacy dry run install.json" "$CAP_OUT" "$CASE/xdg data/tfm/install.json"
+    assert_file_exists "dry run entry kept" "$CASE/xdg data/applications/tfm.desktop"
+    assert_file_exists "dry run icon kept" "$CASE/xdg data/icons/tfm.svg"
+    assert_file_exists "dry run marker kept" "$CASE/xdg state/tfm/default-file-manager"
+    assert_file_exists "dry run bak kept" "$CASE/bin dir/tfm.bak"
+    assert_file_absent "dry run record absent" "$CASE/xdg state/tfm/default-manager.json"
+}
+
+test_legacy_cleanup_failure_warns_without_failing() {
+    if [ "$(id -u)" -eq 0 ]; then
+        return 0
+    fi
+    make_legacy_fixture
+    chmod 0555 "$CASE/xdg state/tfm"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    chmod 0755 "$CASE/xdg state/tfm"
+    assert_rc "legacy failure still installs" 0 "$CAP_RC"
+    assert_contains "legacy failure warns" "$CAP_ERR" "tfm: warning:"
+    assert_file_exists "legacy failure keeps binary" "$CASE/bin dir/tfm"
+}
+
+test_legacy_cleanup_keeps_managed_service_when_not_default() {
+    managed_data="$CASE/managed data"
+    mkdir -p "$managed_data/dbus-1/services" "$CASE/xdg state"
+    cat > "$managed_data/dbus-1/services/org.freedesktop.FileManager1.service" <<'EOF'
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec="/old path/tfm" --filemanager-service
+X-Tfm-Managed=true
+EOF
+    printf '#!/bin/sh\nprintf "elio.desktop\\n"\n' > "$CASE/xdg-mime"
+    chmod 0755 "$CASE/xdg-mime"
+    capture env XDG_DATA_HOME="$managed_data" XDG_STATE_HOME="$CASE/xdg state" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "managed service install" 0 "$CAP_RC"
+    assert_file_exists "managed service kept" "$managed_data/dbus-1/services/org.freedesktop.FileManager1.service"
+    assert_contains "managed service refreshed" \
+        "$(cat "$managed_data/dbus-1/services/org.freedesktop.FileManager1.service")" "$CASE/bin dir/tfm"
+}
+
+test_legacy_cleanup_removes_copy_of_old_binary() {
+    make_legacy_fixture
+    rm -f "$CASE/bin dir/terminal-file-manager"
+    cp "$CASE/bin dir/tfm" "$CASE/bin dir/terminal-file-manager"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "legacy copy install" 0 "$CAP_RC"
+    assert_file_absent "legacy old binary copy removed" "$CASE/bin dir/terminal-file-manager"
+}
+
 run_test() {
     test_name=$1
     new_case
@@ -1368,6 +1645,14 @@ test_main() {
     run_test test_rendering_tty_wordmark_color_and_alignment
     run_test test_rendering_tty_ascii_symbols_and_stderr
     run_test test_rendering_tty_progress_and_cleanup
+    run_test test_desktop_install_calls_and_skips
+    run_test test_desktop_uninstall_binary_and_fallback
+    run_test test_legacy_cleanup_migrates_and_cleans_fixture
+    run_test test_legacy_cleanup_no_desktop_clears_old_icon_and_entry
+    run_test test_legacy_cleanup_dry_run_plans_without_writing
+    run_test test_legacy_cleanup_failure_warns_without_failing
+    run_test test_legacy_cleanup_keeps_managed_service_when_not_default
+    run_test test_legacy_cleanup_removes_copy_of_old_binary
     printf 'ok %s tests\n' "$TEST_COUNT"
 }
 

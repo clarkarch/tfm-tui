@@ -231,6 +231,9 @@ impl ShellEvent {
                 | Self::ThemeSettingsChanged(_)
                 | Self::UpdateChecked { .. }
                 | Self::UpdateInstalled { .. }
+                | Self::DesktopChecked { .. }
+                | Self::DesktopDismissed { .. }
+                | Self::DesktopAnswerSettled { .. }
                 | Self::AnimationsChanged(_)
                 | Self::SaveSucceeded
                 | Self::SaveFailed(_)

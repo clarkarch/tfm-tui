@@ -55,9 +55,9 @@ Choose another directory with `--dir`, or pass any flag through `sh -s --`:
 curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --dir "$HOME/bin"
 ```
 
-Re-run the installer to upgrade. It verifies SHA-256, smoke-tests the binary, and replaces it atomically without prompts.
+Re-run the installer to upgrade. It verifies SHA-256, smoke-tests the binary, and replaces it atomically without prompts. The installer also registers the desktop entry and icon, and cleans artifacts left by older tfm installers. Pass `--no-desktop` or set `TFM_NO_DESKTOP=1` to skip desktop registration.
 
-Remove the binary and its settings, sessions, and caches:
+Remove the binary and its settings, sessions, and caches, restoring the previous file manager and removing the desktop entry, icons, and FileManager1 activator:
 
 ```sh
 curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --uninstall
@@ -69,10 +69,11 @@ Keep settings, sessions, and caches:
 curl -fsSL https://github.com/clarkarch/tfm-tui/releases/latest/download/install.sh | sh -s -- --uninstall --keep-data
 ```
 
-Install from source instead:
+Install from source instead, then register the desktop entry and icon:
 
 ```sh
 cargo install --locked tfm-tui
+tfm desktop install
 ```
 
 ## Build
@@ -98,6 +99,12 @@ tfm [OPTIONS] [PATH]
 - `-d`, `--debug` verbose diagnostics.
 - `-c FILE`, `--config FILE` use a config file.
 - `--` treat the rest as a path.
+
+Commands:
+
+- `tfm desktop install` register the desktop entry and icon.
+- `tfm desktop uninstall` restore the previous default and remove owned desktop files.
+- `tfm default-filemanager [status|set|unset|forget|service-install|service-remove]` manage the default folder handler and its FileManager1 activator. `set` makes tfm the default for folders and installs the activator; `unset` restores the recorded previous handler; `forget` clears only the answer so the startup prompt asks again.
 
 ## Keys
 

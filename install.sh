@@ -31,6 +31,7 @@ DRY_RUN=0
 NO_VERIFY=0
 UNINSTALL_MODE=0
 KEEP_DATA=0
+NO_DESKTOP=0
 
 VERSION_SET=0
 VERSION_ARG=""
@@ -64,6 +65,36 @@ DATA_CONFIG=""
 DATA_DATA=""
 DATA_STATE=""
 DATA_CACHE=""
+DATA_BASE_PATH=""
+DATA_CONFIG_BASE=""
+DATA_DATA_BASE=""
+DATA_STATE_BASE=""
+DATA_CACHE_BASE=""
+DESKTOP_APPS=""
+DESKTOP_ENTRY_PATH=""
+DESKTOP_HICOLOR_ICON=""
+DESKTOP_BARE_ICON=""
+DESKTOP_SERVICE_FILE=""
+DESKTOP_STATE_DIR=""
+DESKTOP_RECORD_PATH=""
+LEGACY_MARKER_PATH=""
+LEGACY_PREV_PATH=""
+LEGACY_INSTALL_JSON=""
+DESKTOP_CONFIG_MIMEAPPS=""
+DESKTOP_DATA_MIMEAPPS=""
+LEGACY_OLD_BINARY=""
+OLD_BINARY_GZIP=""
+LEGACY_LIVE_DEFAULT=""
+LEGACY_TFM_DEFAULT=0
+LEGACY_MIMEAPPS_TFM=0
+LEGACY_CHANGED_ENTRY=0
+LEGACY_CHANGED_ICON=0
+LEGACY_CHANGED_SERVICE=0
+LEGACY_DRY_RUN=0
+DESKTOP_STATUS="skipped"
+DESKTOP_DETAIL=""
+DESKTOP_DISPLAY=""
+PATH_JOIN=""
 EXISTING_DATA=""
 REMOVED_DATA=""
 FAILED_DATA=""
@@ -104,6 +135,7 @@ Options:
   --dir DIR          Install into DIR (default: ~/.local/bin).
   --dry-run          Print the plan without changing anything.
   --no-verify        Skip the SHA-256 check.
+  --no-desktop       Do not register the desktop entry and icon.
   --uninstall        Remove tfm and its settings, sessions, and caches.
   --keep-data        With --uninstall, keep settings, sessions, and caches.
   -h, --help         Show this help.
@@ -111,6 +143,7 @@ Options:
 Environment:
   TFM_VERSION        Default for --version.
   TFM_INSTALL_DIR    Default for --dir.
+  TFM_NO_DESKTOP=1   Skip desktop entry and icon registration.
   NO_COLOR           Disable color.
 
 Examples:
@@ -150,6 +183,10 @@ parse_args() {
                 ;;
             --no-verify)
                 NO_VERIFY=1
+                shift
+                ;;
+            --no-desktop)
+                NO_DESKTOP=1
                 shift
                 ;;
             --uninstall)
@@ -691,12 +728,21 @@ preflight_destination() {
 render_dry_run() {
     display_path "$DEST"
     rd_display=$DISPLAY_PATH
+    if [ -n "$DESKTOP_ENTRY_PATH" ]; then
+        rd_desktop=$DESKTOP_ENTRY_PATH
+        if ! desktop_enabled; then
+            rd_desktop="$rd_desktop (skipped)"
+        fi
+    else
+        rd_desktop="none"
+    fi
     if [ "$IS_TTY" -eq 1 ]; then
         block_header
         block_field "version" "$TAG"
         block_field "platform" "$PLATFORM_TEXT"
         block_field "location" "$rd_display"
         block_field "archive" "$ARCHIVE"
+        block_field "desktop" "$rd_desktop"
         if [ "$NO_VERIFY" -eq 1 ]; then
             block_field "verify" "skipped"
         else
@@ -708,6 +754,7 @@ render_dry_run() {
         plain_info "platform $PLATFORM_TEXT"
         plain_info "location $DEST"
         plain_info "archive $ARCHIVE"
+        plain_info "desktop $rd_desktop"
         if [ "$NO_VERIFY" -eq 1 ]; then
             plain_info "verify skipped"
         else
@@ -1006,6 +1053,13 @@ extract_and_smoke() {
 install_binary() {
     message_path "$INSTALL_DIR"
     ib_display_dir=$MESSAGE_PATH
+    OLD_BINARY_GZIP=""
+    if [ -f "$DEST" ] && [ ! -L "$DEST" ] && [ -n "$TMP_DIR" ] &&
+        is_regular_file "$INSTALL_DIR/terminal-file-manager"; then
+        if gzip -c "$DEST" > "$TMP_DIR/tfm-old.gz" 2>/dev/null; then
+            OLD_BINARY_GZIP="$TMP_DIR/tfm-old.gz"
+        fi
+    fi
     ib_rc=0
     mkdir -p "$INSTALL_DIR" 2>"$TMP_DIR/mkdir.err" || ib_rc=$?
     if [ "$ib_rc" -ne 0 ]; then
@@ -1260,6 +1314,11 @@ render_tty_install_result() {
         block_success "verified" "SHA-256"
     fi
     block_success "installed" ""
+    if [ "$DESKTOP_STATUS" = "ok" ]; then
+        block_success "desktop" "$DESKTOP_DISPLAY"
+    elif [ "$DESKTOP_STATUS" = "skipped" ]; then
+        block_success "desktop" "skipped"
+    fi
     printf '\n'
     render_path_block
 }
@@ -1268,11 +1327,13 @@ cmd_install() {
     detect_platform
     resolve_version
     preflight_destination
+    build_data_paths
     if [ "$IS_TTY" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
         plain_info "installing $TAG for linux $ARCH (glibc $GLIBC_VERSION)"
     fi
     if [ "$DRY_RUN" -eq 1 ]; then
         render_dry_run
+        legacy_cleanup 1
         return 0
     fi
     tmp_rc=0
@@ -1297,8 +1358,15 @@ cmd_install() {
     fi
     extract_and_smoke
     install_binary
+    legacy_cleanup 0
+    install_desktop
     if [ "$IS_TTY" -eq 0 ]; then
         plain_info "installed $DEST"
+        if [ "$DESKTOP_STATUS" = "ok" ]; then
+            plain_info "desktop $DESKTOP_DETAIL"
+        elif [ "$DESKTOP_STATUS" = "skipped" ]; then
+            plain_info "desktop skipped"
+        fi
     fi
     compute_path_status
     if [ "$IS_TTY" -eq 1 ]; then
@@ -1340,25 +1408,684 @@ resolve_data_base() {
         fi
     fi
     if [ -n "$rdb_base" ]; then
+        DATA_BASE_PATH=$rdb_base
         if [ "$rdb_base" = "/" ]; then
             DATA_CHILD_PATH="/tfm"
         else
             DATA_CHILD_PATH="${rdb_base%/}/tfm"
         fi
     else
+        DATA_BASE_PATH=""
         DATA_CHILD_PATH=""
+    fi
+}
+
+join_base() {
+    jb_base=$1
+    jb_rel=$2
+    if [ "$jb_base" = "/" ]; then
+        PATH_JOIN="/$jb_rel"
+    else
+        PATH_JOIN="${jb_base%/}/$jb_rel"
     fi
 }
 
 build_data_paths() {
     resolve_data_base "${XDG_CONFIG_HOME:-}" ".config"
     DATA_CONFIG=$DATA_CHILD_PATH
+    DATA_CONFIG_BASE=$DATA_BASE_PATH
     resolve_data_base "${XDG_DATA_HOME:-}" ".local/share"
     DATA_DATA=$DATA_CHILD_PATH
+    DATA_DATA_BASE=$DATA_BASE_PATH
     resolve_data_base "${XDG_STATE_HOME:-}" ".local/state"
     DATA_STATE=$DATA_CHILD_PATH
+    DATA_STATE_BASE=$DATA_BASE_PATH
     resolve_data_base "${XDG_CACHE_HOME:-}" ".cache"
     DATA_CACHE=$DATA_CHILD_PATH
+    DATA_CACHE_BASE=$DATA_BASE_PATH
+
+    DESKTOP_APPS=""
+    DESKTOP_ENTRY_PATH=""
+    DESKTOP_HICOLOR_ICON=""
+    DESKTOP_BARE_ICON=""
+    DESKTOP_SERVICE_FILE=""
+    DESKTOP_CONFIG_MIMEAPPS=""
+    DESKTOP_DATA_MIMEAPPS=""
+    DESKTOP_STATE_DIR=""
+    DESKTOP_RECORD_PATH=""
+    LEGACY_MARKER_PATH=""
+    LEGACY_PREV_PATH=""
+    LEGACY_INSTALL_JSON=""
+    if [ -n "$DATA_DATA_BASE" ]; then
+        join_base "$DATA_DATA_BASE" "applications"
+        DESKTOP_APPS=$PATH_JOIN
+        DESKTOP_ENTRY_PATH="$DESKTOP_APPS/tfm.desktop"
+        join_base "$DATA_DATA_BASE" "icons/hicolor/scalable/apps/tfm.svg"
+        DESKTOP_HICOLOR_ICON=$PATH_JOIN
+        join_base "$DATA_DATA_BASE" "icons/tfm.svg"
+        DESKTOP_BARE_ICON=$PATH_JOIN
+        join_base "$DATA_DATA_BASE" "dbus-1/services/org.freedesktop.FileManager1.service"
+        DESKTOP_SERVICE_FILE=$PATH_JOIN
+        join_base "$DATA_DATA_BASE" "applications/mimeapps.list"
+        DESKTOP_DATA_MIMEAPPS=$PATH_JOIN
+        join_base "$DATA_DATA_BASE" "tfm/install.json"
+        LEGACY_INSTALL_JSON=$PATH_JOIN
+    fi
+    if [ -n "$DATA_STATE_BASE" ]; then
+        join_base "$DATA_STATE_BASE" "tfm"
+        DESKTOP_STATE_DIR=$PATH_JOIN
+        DESKTOP_RECORD_PATH="$DESKTOP_STATE_DIR/default-manager.json"
+        LEGACY_MARKER_PATH="$DESKTOP_STATE_DIR/default-file-manager"
+        LEGACY_PREV_PATH="$DESKTOP_STATE_DIR/default-file-manager.prev"
+    fi
+    if [ -n "$DATA_CONFIG_BASE" ]; then
+        join_base "$DATA_CONFIG_BASE" "mimeapps.list"
+        DESKTOP_CONFIG_MIMEAPPS=$PATH_JOIN
+    fi
+}
+
+desktop_enabled() {
+    if [ "$NO_DESKTOP" -eq 1 ]; then
+        return 1
+    fi
+    if [ "${TFM_NO_DESKTOP:-}" = "1" ]; then
+        return 1
+    fi
+    return 0
+}
+
+is_regular_file() {
+    [ -f "$1" ] && [ ! -L "$1" ]
+}
+
+file_contains() {
+    fc_path=$1
+    fc_needle=$2
+    [ -f "$fc_path" ] || return 1
+    while IFS= read -r fc_line || [ -n "$fc_line" ]; do
+        case $fc_line in
+            *"$fc_needle"*) return 0 ;;
+        esac
+    done < "$fc_path"
+    return 1
+}
+
+is_old_desktop_entry() {
+    iod_path=$1
+    [ -f "$iod_path" ] || return 1
+    file_contains "$iod_path" "Name=tfm" || return 1
+    file_contains "$iod_path" "Icon=tfm" || return 1
+    file_contains "$iod_path" "MimeType=inode/directory;" || return 1
+    if file_contains "$iod_path" "X-Tfm-Managed=true"; then
+        return 1
+    fi
+    return 0
+}
+
+is_old_tfm_icon() {
+    ioi_path=$1
+    [ -f "$ioi_path" ] || return 1
+    while IFS= read -r ioi_line || [ -n "$ioi_line" ]; do
+        case $ioi_line in
+            *"tfm logo"*|*"3.9 5.9 18.35 14.95"*|*"folder + >_ prompt"*) return 0 ;;
+        esac
+    done < "$ioi_path"
+    return 1
+}
+
+is_tfm_service_file() {
+    its_path=$1
+    [ -f "$its_path" ] || return 1
+    file_contains "$its_path" "Name=org.freedesktop.FileManager1" || return 1
+    file_contains "$its_path" "--filemanager-service" || return 1
+    return 0
+}
+
+is_old_install_json() {
+    ioj_path=$1
+    [ -f "$ioj_path" ] || return 1
+    file_contains "$ioj_path" '"channel"' || return 1
+    file_contains "$ioj_path" '"version"' || return 1
+    file_contains "$ioj_path" '"dest"' || return 1
+    file_contains "$ioj_path" '"installedAt"' || return 1
+    return 0
+}
+
+legacy_valid_prev() {
+    lvp_value=$1
+    [ -n "$lvp_value" ] || return 1
+    case $lvp_value in
+        -*) return 1 ;;
+        *.desktop) ;;
+        *) return 1 ;;
+    esac
+    case $lvp_value in
+        *"	"*|*"$CR"*) return 1 ;;
+    esac
+    case $lvp_value in
+        /*)
+            [ "${#lvp_value}" -le 4096 ] || return 1
+            return 0
+            ;;
+    esac
+    [ "${#lvp_value}" -le 255 ] || return 1
+    case $lvp_value in
+        *[!A-Za-z0-9._@+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+json_escape() {
+    je_in=$1
+    je_out=""
+    while [ -n "$je_in" ]; do
+        je_rest=${je_in#?}
+        je_ch=${je_in%"$je_rest"}
+        case $je_ch in
+            "\\") je_out="${je_out}\\\\" ;;
+            '"') je_out="${je_out}\\\"" ;;
+            "$CR") je_out="${je_out}\\r" ;;
+            *) je_out="${je_out}${je_ch}" ;;
+        esac
+        je_in=$je_rest
+    done
+    JE_ESCAPED=$je_out
+}
+
+write_atomic_text() {
+    wat_path=$1
+    wat_content=$2
+    wat_mode=$3
+    wat_parent=${wat_path%/*}
+    [ -n "$wat_parent" ] || wat_parent="."
+    if ! mkdir -p "$wat_parent" 2>/dev/null; then
+        plain_warn "couldn't create $wat_parent"
+        return 1
+    fi
+    wat_rc=0
+    wat_tmp=$(mktemp "$wat_parent/.tfm-desktop.XXXXXX" 2>/dev/null) || wat_rc=$?
+    if [ "$wat_rc" -ne 0 ] || [ -z "$wat_tmp" ]; then
+        plain_warn "couldn't write $wat_path"
+        return 1
+    fi
+    if printf '%s' "$wat_content" > "$wat_tmp" 2>/dev/null &&
+        chmod "$wat_mode" "$wat_tmp" 2>/dev/null &&
+        mv -f "$wat_tmp" "$wat_path" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$wat_tmp" 2>/dev/null || :
+    plain_warn "couldn't write $wat_path"
+    return 1
+}
+
+legacy_remove_file() {
+    lrf_path=$1
+    [ -e "$lrf_path" ] || [ -L "$lrf_path" ] || return 0
+    lrf_rc=0
+    rm -f "$lrf_path" 2>/dev/null || lrf_rc=$?
+    if [ "$lrf_rc" -ne 0 ] || [ -e "$lrf_path" ] || [ -L "$lrf_path" ]; then
+        plain_warn "couldn't remove legacy $lrf_path"
+    fi
+}
+
+refresh_desktop_caches() {
+    if [ -n "$DESKTOP_APPS" ] && command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$DESKTOP_APPS" >/dev/null 2>&1 || :
+    fi
+    if [ -n "$DATA_DATA_BASE" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        join_base "$DATA_DATA_BASE" "icons/hicolor"
+        rdc_icons=$PATH_JOIN
+        gtk-update-icon-cache -f -t "$rdc_icons" >/dev/null 2>&1 || :
+    fi
+}
+
+files_equal() {
+    fe_left=$1
+    fe_right=$2
+    if command -v cmp >/dev/null 2>&1; then
+        cmp -s "$fe_left" "$fe_right"
+        return $?
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        fe_a=$(sha256sum < "$fe_left" 2>/dev/null) || return 1
+        fe_b=$(sha256sum < "$fe_right" 2>/dev/null) || return 1
+        [ "$fe_a" = "$fe_b" ] && return 0
+    fi
+    return 1
+}
+
+legacy_prepare_old_binary() {
+    LEGACY_OLD_BINARY=""
+    if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+        if is_regular_file "$DEST"; then
+            LEGACY_OLD_BINARY=$DEST
+        fi
+        return 0
+    fi
+    if [ -n "$OLD_BINARY_GZIP" ] && [ -f "$OLD_BINARY_GZIP" ] && [ -n "$TMP_DIR" ]; then
+        if gzip -dc "$OLD_BINARY_GZIP" > "$TMP_DIR/tfm-old" 2>/dev/null; then
+            LEGACY_OLD_BINARY="$TMP_DIR/tfm-old"
+        fi
+    fi
+}
+
+legacy_terminal_link_owned() {
+    ltl_path=$1
+    [ -L "$ltl_path" ] || return 1
+    command -v readlink >/dev/null 2>&1 || return 1
+    ltl_target=$(readlink "$ltl_path" 2>/dev/null) || return 1
+    case $ltl_target in
+        "$DEST"|"tfm"|"./tfm"|"$INSTALL_DIR/tfm") return 0 ;;
+    esac
+    return 1
+}
+
+legacy_copy_owned() {
+    lco_path=$1
+    is_regular_file "$lco_path" || return 1
+    [ -n "$LEGACY_OLD_BINARY" ] || return 1
+    [ -f "$LEGACY_OLD_BINARY" ] || return 1
+    files_equal "$lco_path" "$LEGACY_OLD_BINARY"
+}
+
+read_first_line() {
+    rfl_path=$1
+    rfl_value=""
+    if [ -f "$rfl_path" ]; then
+        if IFS= read -r rfl_value < "$rfl_path" 2>/dev/null; then
+            :
+        else
+            rfl_value=""
+        fi
+    fi
+    trim_spaces "$rfl_value"
+    LEGACY_LINE_VALUE=$TRIMMED
+}
+
+mimeapps_has_tfm_line() {
+    maht_path=$1
+    [ -f "$maht_path" ] || return 1
+    while IFS= read -r maht_line || [ -n "$maht_line" ]; do
+        trim_spaces "$maht_line"
+        if [ "$TRIMMED" = "inode/directory=tfm.desktop" ]; then
+            return 0
+        fi
+    done < "$maht_path"
+    return 1
+}
+
+legacy_probe_default() {
+    LEGACY_LIVE_DEFAULT=""
+    if command -v xdg-mime >/dev/null 2>&1; then
+        lpd_line=$(xdg-mime query default inode/directory 2>/dev/null) || lpd_line=""
+        trim_spaces "$lpd_line"
+        LEGACY_LIVE_DEFAULT=$TRIMMED
+    fi
+    LEGACY_MIMEAPPS_TFM=0
+    if [ -n "$DESKTOP_CONFIG_MIMEAPPS" ] && mimeapps_has_tfm_line "$DESKTOP_CONFIG_MIMEAPPS"; then
+        LEGACY_MIMEAPPS_TFM=1
+    fi
+    if [ -n "$DESKTOP_DATA_MIMEAPPS" ] && mimeapps_has_tfm_line "$DESKTOP_DATA_MIMEAPPS"; then
+        LEGACY_MIMEAPPS_TFM=1
+    fi
+    LEGACY_TFM_DEFAULT=0
+    if [ -n "$LEGACY_LIVE_DEFAULT" ]; then
+        if [ "$LEGACY_LIVE_DEFAULT" = "tfm.desktop" ]; then
+            LEGACY_TFM_DEFAULT=1
+        fi
+    elif [ "$LEGACY_MIMEAPPS_TFM" -eq 1 ]; then
+        LEGACY_TFM_DEFAULT=1
+    fi
+}
+
+legacy_plan_remove() {
+    printf 'tfm: would remove %s\n' "$1"
+}
+
+legacy_import_marker() {
+    lim_marker=0
+    lim_prev=0
+    if [ -n "$LEGACY_MARKER_PATH" ] && { [ -e "$LEGACY_MARKER_PATH" ] || [ -L "$LEGACY_MARKER_PATH" ]; }; then
+        lim_marker=1
+    fi
+    if [ -n "$LEGACY_PREV_PATH" ] && { [ -e "$LEGACY_PREV_PATH" ] || [ -L "$LEGACY_PREV_PATH" ]; }; then
+        lim_prev=1
+    fi
+    if [ "$lim_marker" -eq 0 ] && [ "$lim_prev" -eq 0 ]; then
+        if [ "$LEGACY_TFM_DEFAULT" -eq 1 ] && [ -n "$DESKTOP_RECORD_PATH" ] && [ ! -e "$DESKTOP_RECORD_PATH" ]; then
+            : # live tfm default without old files still gets an accepted record below
+        else
+            return 0
+        fi
+    fi
+    if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+        if [ "$lim_marker" -eq 1 ]; then
+            printf 'tfm: would migrate legacy %s\n' "$LEGACY_MARKER_PATH"
+        fi
+        if [ "$lim_prev" -eq 1 ]; then
+            legacy_plan_remove "$LEGACY_PREV_PATH"
+        fi
+        return 0
+    fi
+    lim_ok=1
+    if [ -n "$DESKTOP_RECORD_PATH" ] && [ ! -e "$DESKTOP_RECORD_PATH" ]; then
+        lim_answer=""
+        if [ "$LEGACY_TFM_DEFAULT" -eq 1 ] || [ "$LEGACY_OLD_ANSWER" = "yes" ]; then
+            lim_answer="yes"
+        elif [ "$LEGACY_OLD_ANSWER" = "no" ]; then
+            lim_answer="no"
+        elif [ "$LEGACY_OLD_ANSWER" = "failed" ]; then
+            lim_answer="failed"
+        fi
+        lim_prev_json=""
+        if legacy_valid_prev "$LEGACY_OLD_PREV"; then
+            json_escape "$LEGACY_OLD_PREV"
+            lim_prev_json=$JE_ESCAPED
+        fi
+        if [ -n "$lim_answer" ] && [ -n "$lim_prev_json" ]; then
+            lim_json=$(printf '{"version":1,"answer":"%s","previous":"%s"}' "$lim_answer" "$lim_prev_json")
+        elif [ -n "$lim_answer" ]; then
+            lim_json=$(printf '{"version":1,"answer":"%s"}' "$lim_answer")
+        elif [ -n "$lim_prev_json" ]; then
+            lim_json=$(printf '{"version":1,"previous":"%s"}' "$lim_prev_json")
+        else
+            lim_json='{"version":1}'
+        fi
+        lim_json="$lim_json
+"
+        if ! write_atomic_text "$DESKTOP_RECORD_PATH" "$lim_json" 0600; then
+            lim_ok=0
+        fi
+    fi
+    if [ "$lim_ok" -eq 1 ]; then
+        if [ "$lim_marker" -eq 1 ]; then
+            legacy_remove_file "$LEGACY_MARKER_PATH"
+        fi
+        if [ "$lim_prev" -eq 1 ]; then
+            legacy_remove_file "$LEGACY_PREV_PATH"
+        fi
+    fi
+}
+
+legacy_write_service() {
+    dq_escape "$DEST"
+    lws_exec=$DQ_ESCAPED
+    lws_body="[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=\"$lws_exec\" --filemanager-service
+X-Tfm-Managed=true
+"
+    write_atomic_text "$DESKTOP_SERVICE_FILE" "$lws_body" 0644
+}
+
+legacy_remove_mimeapps_line() {
+    lrm_path=$1
+    [ -f "$lrm_path" ] || return 0
+    lrm_parent=${lrm_path%/*}
+    [ -n "$lrm_parent" ] || lrm_parent="."
+    lrm_rc=0
+    lrm_tmp=$(mktemp "$lrm_parent/.tfm-mimeapps.XXXXXX" 2>/dev/null) || lrm_rc=$?
+    if [ "$lrm_rc" -ne 0 ] || [ -z "$lrm_tmp" ]; then
+        plain_warn "couldn't edit $lrm_path"
+        return 0
+    fi
+    lrm_changed=0
+    while IFS= read -r lrm_line || [ -n "$lrm_line" ]; do
+        trim_spaces "$lrm_line"
+        if [ "$TRIMMED" = "inode/directory=tfm.desktop" ]; then
+            lrm_changed=1
+        else
+            printf '%s\n' "$lrm_line" >> "$lrm_tmp"
+        fi
+    done < "$lrm_path"
+    if [ "$lrm_changed" -eq 1 ]; then
+        chmod 0644 "$lrm_tmp" 2>/dev/null || :
+        if ! mv -f "$lrm_tmp" "$lrm_path" 2>/dev/null; then
+            rm -f "$lrm_tmp" 2>/dev/null || :
+            plain_warn "couldn't edit $lrm_path"
+            return 0
+        fi
+    else
+        rm -f "$lrm_tmp" 2>/dev/null || :
+    fi
+}
+
+legacy_block_matches_install() {
+    lbmi_line=$1
+    case $lbmi_line in
+        *"$INSTALL_DIR"*|*"$DEST"*) return 0 ;;
+    esac
+    if [ -n "$HOME_REAL" ]; then
+        case $INSTALL_DIR in
+            "$HOME_REAL")
+                case $lbmi_line in
+                    *'$HOME'*|*'~'*) return 0 ;;
+                esac
+                ;;
+            "$HOME_REAL"/*)
+                lbmi_rel=${INSTALL_DIR#"$HOME_REAL"/}
+                case $lbmi_line in
+                    *"\$HOME/$lbmi_rel"*|*"~/$lbmi_rel"*) return 0 ;;
+                esac
+                ;;
+        esac
+    fi
+    return 1
+}
+
+legacy_cleanup_path_block_in() {
+    lcpb_rcfile=$1
+    [ -f "$lcpb_rcfile" ] || return 0
+    file_contains "$lcpb_rcfile" "# tfm PATH" || return 0
+    if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+        printf 'tfm: would check PATH block in %s\n' "$lcpb_rcfile"
+        return 0
+    fi
+    lcpb_parent=${lcpb_rcfile%/*}
+    [ -n "$lcpb_parent" ] || lcpb_parent="."
+    lcpb_rc=0
+    lcpb_tmp=$(mktemp "$lcpb_parent/.tfm-rc.XXXXXX" 2>/dev/null) || lcpb_rc=$?
+    if [ "$lcpb_rc" -ne 0 ] || [ -z "$lcpb_tmp" ]; then
+        plain_warn "couldn't edit $lcpb_rcfile"
+        return 0
+    fi
+    lcpb_marker=0
+    lcpb_changed=0
+    while IFS= read -r lcpb_line || [ -n "$lcpb_line" ]; do
+        if [ "$lcpb_marker" -eq 1 ]; then
+            lcpb_marker=0
+            if legacy_block_matches_install "$lcpb_line"; then
+                printf '# tfm PATH\n' >> "$lcpb_tmp"
+                printf '%s\n' "$lcpb_line" >> "$lcpb_tmp"
+            else
+                lcpb_changed=1
+            fi
+            continue
+        fi
+        if [ "$lcpb_line" = "# tfm PATH" ]; then
+            lcpb_marker=1
+        else
+            printf '%s\n' "$lcpb_line" >> "$lcpb_tmp"
+        fi
+    done < "$lcpb_rcfile"
+    if [ "$lcpb_marker" -eq 1 ]; then
+        printf '# tfm PATH\n' >> "$lcpb_tmp"
+    fi
+    if [ "$lcpb_changed" -eq 1 ]; then
+        if ! mv -f "$lcpb_tmp" "$lcpb_rcfile" 2>/dev/null; then
+            rm -f "$lcpb_tmp" 2>/dev/null || :
+            plain_warn "couldn't edit $lcpb_rcfile"
+        fi
+    else
+        rm -f "$lcpb_tmp" 2>/dev/null || :
+    fi
+}
+
+legacy_cleanup_path_blocks() {
+    if [ -n "${HOME:-}" ]; then
+        legacy_cleanup_path_block_in "$HOME/.bashrc"
+        legacy_cleanup_path_block_in "$HOME/.bash_profile"
+        legacy_cleanup_path_block_in "$HOME/.profile"
+        legacy_cleanup_path_block_in "${ZDOTDIR:-$HOME}/.zshrc"
+        legacy_cleanup_path_block_in "$HOME/.config/fish/config.fish"
+    fi
+    if [ -n "$DATA_CONFIG_BASE" ]; then
+        join_base "$DATA_CONFIG_BASE" "fish/config.fish"
+        legacy_cleanup_path_block_in "$PATH_JOIN"
+    fi
+}
+
+legacy_cleanup() {
+    LEGACY_DRY_RUN=$1
+    LEGACY_CHANGED_ENTRY=0
+    LEGACY_CHANGED_ICON=0
+    LEGACY_CHANGED_SERVICE=0
+    legacy_prepare_old_binary
+    read_first_line "$LEGACY_MARKER_PATH"
+    LEGACY_OLD_ANSWER=$LEGACY_LINE_VALUE
+    read_first_line "$LEGACY_PREV_PATH"
+    LEGACY_OLD_PREV=$LEGACY_LINE_VALUE
+    legacy_probe_default
+    if [ -z "$LEGACY_LIVE_DEFAULT" ] && [ "$LEGACY_OLD_ANSWER" = "yes" ]; then
+        LEGACY_TFM_DEFAULT=1
+    fi
+
+    if [ -n "$DESKTOP_ENTRY_PATH" ] && is_old_desktop_entry "$DESKTOP_ENTRY_PATH"; then
+        if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+            if desktop_enabled; then
+                printf 'tfm: would replace %s\n' "$DESKTOP_ENTRY_PATH"
+            else
+                legacy_plan_remove "$DESKTOP_ENTRY_PATH"
+            fi
+        else
+            legacy_remove_file "$DESKTOP_ENTRY_PATH"
+        fi
+        LEGACY_CHANGED_ENTRY=1
+    fi
+    for lc_icon in "$DESKTOP_HICOLOR_ICON" "$DESKTOP_BARE_ICON"; do
+        [ -n "$lc_icon" ] || continue
+        if is_old_tfm_icon "$lc_icon"; then
+            if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+                if desktop_enabled; then
+                    printf 'tfm: would replace %s\n' "$lc_icon"
+                else
+                    legacy_plan_remove "$lc_icon"
+                fi
+            else
+                legacy_remove_file "$lc_icon"
+            fi
+            LEGACY_CHANGED_ICON=1
+        fi
+    done
+
+    if [ -n "$LEGACY_INSTALL_JSON" ] && is_old_install_json "$LEGACY_INSTALL_JSON"; then
+        if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+            legacy_plan_remove "$LEGACY_INSTALL_JSON"
+        else
+            legacy_remove_file "$LEGACY_INSTALL_JSON"
+        fi
+    fi
+
+    lc_second="$INSTALL_DIR/terminal-file-manager"
+    if legacy_terminal_link_owned "$lc_second" || legacy_copy_owned "$lc_second"; then
+        if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+            legacy_plan_remove "$lc_second"
+        else
+            legacy_remove_file "$lc_second"
+        fi
+    fi
+    for lc_file in "$INSTALL_DIR/tfm.bak" "$INSTALL_DIR/tfm-ffmpeg" "$INSTALL_DIR/tfm-aot"; do
+        [ -n "$lc_file" ] || continue
+        if is_regular_file "$lc_file"; then
+            if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+                legacy_plan_remove "$lc_file"
+            else
+                legacy_remove_file "$lc_file"
+            fi
+        fi
+    done
+
+    legacy_import_marker
+
+    if [ -n "$DESKTOP_SERVICE_FILE" ] && is_tfm_service_file "$DESKTOP_SERVICE_FILE"; then
+        lc_service_managed=0
+        if file_contains "$DESKTOP_SERVICE_FILE" "X-Tfm-Managed=true"; then
+            lc_service_managed=1
+        fi
+        if desktop_enabled && { [ "$LEGACY_TFM_DEFAULT" -eq 1 ] || [ "$lc_service_managed" -eq 1 ]; }; then
+            if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+                printf 'tfm: would rewrite %s\n' "$DESKTOP_SERVICE_FILE"
+            else
+                if legacy_write_service; then
+                    LEGACY_CHANGED_SERVICE=1
+                fi
+            fi
+        else
+            if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+                legacy_plan_remove "$DESKTOP_SERVICE_FILE"
+            else
+                legacy_remove_file "$DESKTOP_SERVICE_FILE"
+            fi
+            LEGACY_CHANGED_SERVICE=1
+        fi
+    fi
+
+    lc_keep_mime=0
+    if desktop_enabled && [ "$LEGACY_TFM_DEFAULT" -eq 1 ]; then
+        lc_keep_mime=1
+    fi
+    if [ "$lc_keep_mime" -eq 0 ]; then
+        for lc_mime in "$DESKTOP_CONFIG_MIMEAPPS" "$DESKTOP_DATA_MIMEAPPS"; do
+            [ -n "$lc_mime" ] || continue
+            if mimeapps_has_tfm_line "$lc_mime"; then
+                if [ "$LEGACY_DRY_RUN" -eq 1 ]; then
+                    printf 'tfm: would remove inode/directory=tfm.desktop from %s\n' "$lc_mime"
+                else
+                    legacy_remove_mimeapps_line "$lc_mime"
+                fi
+            fi
+        done
+    fi
+
+    legacy_cleanup_path_blocks
+
+    if [ "$LEGACY_DRY_RUN" -eq 0 ]; then
+        if [ "$LEGACY_CHANGED_ENTRY" -eq 1 ] || [ "$LEGACY_CHANGED_ICON" -eq 1 ] || [ "$LEGACY_CHANGED_SERVICE" -eq 1 ]; then
+            refresh_desktop_caches
+        fi
+    fi
+}
+
+install_desktop() {
+    DESKTOP_STATUS="skipped"
+    DESKTOP_DETAIL=""
+    DESKTOP_DISPLAY=""
+    if ! desktop_enabled; then
+        return 0
+    fi
+    id_rc=0
+    "$DEST" desktop install >"$TMP_DIR/desktop.out" 2>"$TMP_DIR/desktop.err" || id_rc=$?
+    if [ "$id_rc" -eq 0 ]; then
+        read_first_line "$TMP_DIR/desktop.out"
+        DESKTOP_STATUS="ok"
+        DESKTOP_DETAIL=$LEGACY_LINE_VALUE
+        if [ -n "$DESKTOP_DETAIL" ]; then
+            display_path "$DESKTOP_DETAIL"
+            DESKTOP_DISPLAY=$DISPLAY_PATH
+        else
+            display_path "$DESKTOP_ENTRY_PATH"
+            DESKTOP_DISPLAY=$DISPLAY_PATH
+        fi
+    else
+        DESKTOP_STATUS="warn"
+        read_first_line "$TMP_DIR/desktop.err"
+        if [ -n "$LEGACY_LINE_VALUE" ]; then
+            DESKTOP_DETAIL=$LEGACY_LINE_VALUE
+        else
+            DESKTOP_DETAIL="tfm desktop install exited with status $id_rc"
+        fi
+        plain_warn "desktop $DESKTOP_DETAIL"
+    fi
 }
 
 collect_existing_data() {
@@ -1406,6 +2133,22 @@ render_uninstall_dry_run() {
             fi
             rud_fields=1
         fi
+        rud_desktop_first=1
+        for rud_path in "$DESKTOP_ENTRY_PATH" "$DESKTOP_HICOLOR_ICON" "$DESKTOP_BARE_ICON" \
+            "$DESKTOP_SERVICE_FILE" "$LEGACY_MARKER_PATH" "$LEGACY_PREV_PATH" "$DESKTOP_RECORD_PATH" \
+            "$LEGACY_INSTALL_JSON" "$INSTALL_DIR/terminal-file-manager" "$INSTALL_DIR/tfm.bak" \
+            "$INSTALL_DIR/tfm-ffmpeg" "$INSTALL_DIR/tfm-aot"; do
+            [ -n "$rud_path" ] || continue
+            [ -e "$rud_path" ] || [ -L "$rud_path" ] || continue
+            display_path "$rud_path"
+            if [ "$rud_desktop_first" -eq 1 ]; then
+                block_field "desktop" "$DISPLAY_PATH"
+                rud_desktop_first=0
+            else
+                printf '             %s\n' "$DISPLAY_PATH"
+            fi
+            rud_fields=1
+        done
         if [ "$rud_fields" -eq 1 ]; then
             printf '\n'
         fi
@@ -1426,6 +2169,14 @@ render_uninstall_dry_run() {
 $EXISTING_DATA
 EOF
         fi
+        for rdr_path in "$DESKTOP_ENTRY_PATH" "$DESKTOP_HICOLOR_ICON" "$DESKTOP_BARE_ICON" \
+            "$DESKTOP_SERVICE_FILE" "$LEGACY_MARKER_PATH" "$LEGACY_PREV_PATH" "$DESKTOP_RECORD_PATH" \
+            "$LEGACY_INSTALL_JSON" "$INSTALL_DIR/terminal-file-manager" "$INSTALL_DIR/tfm.bak" \
+            "$INSTALL_DIR/tfm-ffmpeg" "$INSTALL_DIR/tfm-aot"; do
+            [ -n "$rdr_path" ] || continue
+            [ -e "$rdr_path" ] || [ -L "$rdr_path" ] || continue
+            plain_info "would remove $rdr_path"
+        done
         plain_info "dry run, nothing changed"
     fi
 }
@@ -1536,6 +2287,136 @@ binary_failure_promise_text() {
     fi
 }
 
+uninstall_restore_previous() {
+    read_first_line "$LEGACY_PREV_PATH"
+    ur_prev=$LEGACY_LINE_VALUE
+    if ! legacy_valid_prev "$ur_prev"; then
+        return 0
+    fi
+    legacy_probe_default
+    if [ "$LEGACY_LIVE_DEFAULT" != "tfm.desktop" ]; then
+        return 0
+    fi
+    if command -v xdg-mime >/dev/null 2>&1; then
+        xdg-mime default "$ur_prev" inode/directory >/dev/null 2>&1 || :
+    fi
+}
+
+uninstall_remove_plain() {
+    urp_path=$1
+    [ -e "$urp_path" ] || [ -L "$urp_path" ] || return 0
+    if [ -d "$urp_path" ] && [ ! -L "$urp_path" ]; then
+        return 0
+    fi
+    urp_rc=0
+    rm -f "$urp_path" 2>/dev/null || urp_rc=$?
+    if [ "$urp_rc" -eq 0 ] && [ ! -e "$urp_path" ] && [ ! -L "$urp_path" ]; then
+        plain_info "removed $urp_path"
+    else
+        plain_warn "couldn't remove $urp_path"
+    fi
+}
+
+uninstall_remove_regular() {
+    urr_path=$1
+    if is_regular_file "$urr_path"; then
+        uninstall_remove_plain "$urr_path"
+    fi
+}
+
+uninstall_remove_path_blocks() {
+    [ -n "${HOME:-}" ] || return 0
+    for urpb_rcfile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile" \
+        "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.config/fish/config.fish"; do
+        [ -f "$urpb_rcfile" ] || continue
+        file_contains "$urpb_rcfile" "# tfm PATH" || continue
+        urpb_changed=${urpb_rcfile%/*}
+        [ -n "$urpb_changed" ] || urpb_changed="."
+        urpb_rc=0
+        urpb_tmp=$(mktemp "$urpb_changed/.tfm-rc.XXXXXX" 2>/dev/null) || urpb_rc=$?
+        if [ "$urpb_rc" -ne 0 ] || [ -z "$urpb_tmp" ]; then
+            plain_warn "couldn't edit $urpb_rcfile"
+            continue
+        fi
+        urpb_marker=0
+        urpb_removed=0
+        while IFS= read -r urpb_line || [ -n "$urpb_line" ]; do
+            if [ "$urpb_marker" -eq 1 ]; then
+                urpb_marker=0
+                urpb_removed=1
+                continue
+            fi
+            if [ "$urpb_line" = "# tfm PATH" ]; then
+                urpb_marker=1
+            else
+                printf '%s\n' "$urpb_line" >> "$urpb_tmp"
+            fi
+        done < "$urpb_rcfile"
+        if [ "$urpb_removed" -eq 1 ]; then
+            if ! mv -f "$urpb_tmp" "$urpb_rcfile" 2>/dev/null; then
+                rm -f "$urpb_tmp" 2>/dev/null || :
+                plain_warn "couldn't edit $urpb_rcfile"
+            else
+                plain_info "removed the PATH line from $urpb_rcfile"
+            fi
+        else
+            rm -f "$urpb_tmp" 2>/dev/null || :
+        fi
+    done
+}
+
+desktop_uninstall() {
+    DESKTOP_UNINSTALL_CHANGED=0
+    if [ "$DRY_RUN" -eq 1 ]; then
+        return 0
+    fi
+    if [ -f "$DEST" ] && [ -x "$DEST" ]; then
+        "$DEST" desktop uninstall >/dev/null 2>&1 || :
+    fi
+    uninstall_restore_previous
+    if [ -n "$DESKTOP_ENTRY_PATH" ]; then
+        if [ -e "$DESKTOP_ENTRY_PATH" ] || [ -L "$DESKTOP_ENTRY_PATH" ]; then
+            uninstall_remove_plain "$DESKTOP_ENTRY_PATH"
+            DESKTOP_UNINSTALL_CHANGED=1
+        fi
+    fi
+    for du_icon in "$DESKTOP_HICOLOR_ICON" "$DESKTOP_BARE_ICON"; do
+        [ -n "$du_icon" ] || continue
+        if [ -e "$du_icon" ] || [ -L "$du_icon" ]; then
+            uninstall_remove_plain "$du_icon"
+            DESKTOP_UNINSTALL_CHANGED=1
+        fi
+    done
+    if [ -n "$DESKTOP_SERVICE_FILE" ] && { [ -e "$DESKTOP_SERVICE_FILE" ] || [ -L "$DESKTOP_SERVICE_FILE" ]; }; then
+        uninstall_remove_plain "$DESKTOP_SERVICE_FILE"
+        DESKTOP_UNINSTALL_CHANGED=1
+    fi
+    if [ -n "$LEGACY_MARKER_PATH" ] && { [ -e "$LEGACY_MARKER_PATH" ] || [ -L "$LEGACY_MARKER_PATH" ]; }; then
+        uninstall_remove_plain "$LEGACY_MARKER_PATH"
+    fi
+    if [ -n "$LEGACY_PREV_PATH" ] && { [ -e "$LEGACY_PREV_PATH" ] || [ -L "$LEGACY_PREV_PATH" ]; }; then
+        uninstall_remove_plain "$LEGACY_PREV_PATH"
+    fi
+    if [ -n "$DESKTOP_RECORD_PATH" ] && { [ -e "$DESKTOP_RECORD_PATH" ] || [ -L "$DESKTOP_RECORD_PATH" ]; }; then
+        uninstall_remove_plain "$DESKTOP_RECORD_PATH"
+    fi
+    if [ -n "$LEGACY_INSTALL_JSON" ] && is_old_install_json "$LEGACY_INSTALL_JSON"; then
+        uninstall_remove_plain "$LEGACY_INSTALL_JSON"
+    fi
+    if [ -n "$INSTALL_DIR" ]; then
+        if [ -L "$INSTALL_DIR/terminal-file-manager" ] || [ -f "$INSTALL_DIR/terminal-file-manager" ]; then
+            uninstall_remove_plain "$INSTALL_DIR/terminal-file-manager"
+        fi
+        uninstall_remove_regular "$INSTALL_DIR/tfm.bak"
+        uninstall_remove_regular "$INSTALL_DIR/tfm-ffmpeg"
+        uninstall_remove_regular "$INSTALL_DIR/tfm-aot"
+    fi
+    uninstall_remove_path_blocks
+    if [ "$DESKTOP_UNINSTALL_CHANGED" -eq 1 ]; then
+        refresh_desktop_caches
+    fi
+}
+
 cmd_uninstall() {
     build_data_paths
     collect_existing_data
@@ -1547,6 +2428,7 @@ cmd_uninstall() {
         render_uninstall_dry_run
         return 0
     fi
+    desktop_uninstall
     REMOVED_DATA=""
     FAILED_DATA=""
     if [ "$KEEP_DATA" -eq 0 ]; then

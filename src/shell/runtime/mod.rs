@@ -37,6 +37,7 @@ mod boot;
 mod clipboard;
 mod context_menu;
 mod credential;
+mod desktop;
 mod dialogs;
 mod dispatch;
 mod dnd;
@@ -113,6 +114,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use desktop::DesktopStartup;
 /// The runtime event enum, one owner of every accepted message.
 pub(crate) use event::RuntimeEvent;
 pub use handle::ShellHandle;
@@ -213,6 +215,8 @@ pub(super) struct ShellStartup<'a> {
     pub(super) fun: crate::config::FunSettings,
     /// The listing backend. Production uses the real filesystem.
     pub(super) listing_backend: Arc<dyn ListingBackend>,
+    /// The desktop integration inputs and boot-offer switch.
+    pub(super) desktop: DesktopStartup,
 }
 
 /// The state and mounted widgets owned by one shell runtime.
@@ -365,6 +369,12 @@ struct ShellRuntime {
     /// The update command seam and its one-worker job pool.
     update_runner: crate::update::run::UpdateRunner,
     update_pool: Option<Arc<WorkPool<about::UpdateJob>>>,
+    /// The desktop integration seam and its one-worker job pool.
+    desktop_environment: crate::desktop::entry::DesktopEnvironment,
+    desktop_runner: crate::update::run::UpdateRunner,
+    desktop_executable: PathBuf,
+    desktop_pool: Option<Arc<WorkPool<desktop::DesktopJob>>>,
+    desktop_enabled: bool,
 }
 
 impl ShellRuntime {
@@ -628,6 +638,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -702,6 +713,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -757,6 +769,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         )));
         runtime.borrow_mut().terminal.replace_shell(Box::new(super::terminal::TestShell));
@@ -2127,6 +2140,7 @@ mod tests {
                 root_label: RootLabel::Fixed("Root".to_owned()),
                 devices_probe: false,
                 listing_backend: Some(Arc::new(SystemListingBackend::default())),
+                desktop: super::DesktopStartup::disabled(),
             },
             |icons| icons.force_unavailable(RuntimeUnavailable::Font(FontError::Load("test failure"))),
         );
@@ -2174,6 +2188,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.device_generation = 7;
@@ -2322,6 +2337,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.device_generation = 1;
@@ -2496,6 +2512,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2542,6 +2559,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2633,6 +2651,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.push_info(&app, "Copied 1 item.");
@@ -2683,6 +2702,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.icon_runtime.set_graphics_support(GraphicsSupport::default());
@@ -2742,6 +2762,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
 
@@ -3029,6 +3050,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.icon_runtime.settle();
@@ -3523,6 +3545,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
 
@@ -3653,6 +3676,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: crate::config::FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         runtime.icon_runtime.settle();
@@ -8394,6 +8418,7 @@ mod tests {
                 animations: crate::config::AnimationSettings::default(),
                 fun: FunSettings::default(),
                 listing_backend: Arc::new(SystemListingBackend::default()),
+                desktop: super::DesktopStartup::disabled(),
             },
         );
         assert_eq!(runtime.icon_runtime.icon_effect(), icon_effect);

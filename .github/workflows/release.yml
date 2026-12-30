@@ -61,17 +61,31 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           archive="tfm-${version}-linux-${{ matrix.arch }}.gz"
           fixture="$RUNNER_TEMP/tfm-fixture"
-          install_dir="$RUNNER_TEMP/tfm-local"
-          rm -rf "$fixture" "$install_dir"
-          mkdir -p "$fixture/releases/download/v${version}" "$install_dir"
+          install_dir="$RUNNER_TEMP/tfm local"
+          test_home="$RUNNER_TEMP/tfm home"
+          data_home="$RUNNER_TEMP/tfm data"
+          rm -rf "$fixture" "$install_dir" "$test_home" "$data_home"
+          mkdir -p "$fixture/releases/download/v${version}" "$install_dir" "$test_home"
           cp "dist/${archive}" "$fixture/releases/download/v${version}/"
           (
             cd "$fixture/releases/download/v${version}"
             sha256sum "${archive}" > SHA256SUMS
           )
           sed "s|^RELEASE_BASE_URL=.*|RELEASE_BASE_URL=\"file://${fixture}/releases\"|" install.sh > "$RUNNER_TEMP/install-local.sh"
-          sh "$RUNNER_TEMP/install-local.sh" --version "${version}" --dir "${install_dir}"
+          HOME="$test_home" XDG_DATA_HOME="$data_home" \
+            XDG_CONFIG_HOME="$test_home/config" XDG_STATE_HOME="$test_home/state" \
+            XDG_CACHE_HOME="$test_home/cache" \
+            sh "$RUNNER_TEMP/install-local.sh" --version "${version}" --dir "${install_dir}"
           test "$("${install_dir}/tfm" --version)" = "tfm v${version}"
+          entry="$data_home/applications/tfm.desktop"
+          test -f "$entry"
+          test -f "$data_home/icons/hicolor/scalable/apps/tfm.svg"
+          test -f "$data_home/icons/tfm.svg"
+          grep -Fq "Exec=\"${install_dir}/tfm\" %u" "$entry"
+          grep -Fq "TryExec=${install_dir}/tfm" "$entry"
+          if command -v desktop-file-validate >/dev/null 2>&1; then
+            desktop-file-validate "$entry"
+          fi
 
       - name: Upload archive
         uses: actions/upload-artifact@v4

@@ -99,6 +99,8 @@ impl ShellRuntime {
             ShellEffect::MenuChanged => super::menu::changed(self, app),
             ShellEffect::OpenUrl(url) => super::super::about::open_url(self, app, &url),
             ShellEffect::UpdateRequest(request) => super::super::about::update_request(self, app, request),
+            ShellEffect::DesktopRequest(request) => super::super::desktop::request(self, app, request),
+            ShellEffect::DesktopAnswer(result) => super::super::desktop::answer(self, app, result),
             ShellEffect::ToolbarChanged => super::toolbar::changed(self, app),
             ShellEffect::SortChosen(mode) => super::files::sort_chosen(self, app, mode),
             ShellEffect::NavigatePath(location) => super::navigation::navigate(self, app, location),

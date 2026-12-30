@@ -66,6 +66,7 @@ mod about;
 mod capture;
 mod construct;
 mod context_menu;
+mod desktop;
 mod dialog;
 mod effect;
 mod focus;
@@ -82,6 +83,7 @@ mod toolbar;
 mod update;
 mod workspace;
 
+pub(crate) use desktop::{DesktopPromptRequest, DesktopPromptState};
 pub(crate) use effect::ShellEffect;
 pub(crate) use focus::{FocusTarget, KeyboardOwner};
 pub(crate) use lifecycle::OverlayPhase;
@@ -196,6 +198,34 @@ pub(crate) enum ShellEvent {
         generation: u64,
         /// Whether the installer exited successfully.
         ok: bool,
+    },
+    /// Start the one boot default-manager offer check.
+    StartDesktopOffer,
+    /// Settle one stamped default-manager check.
+    DesktopChecked {
+        /// The stamped check generation.
+        generation: u64,
+        /// Whether the check asks the user.
+        offer: bool,
+    },
+    /// Answer the open default-manager offer.
+    DesktopAnswer {
+        /// The offering generation the dialog belongs to.
+        offer_generation: u64,
+        /// Whether the user chose Yes.
+        accepted: bool,
+    },
+    /// Dismiss the offer without recording an answer.
+    DesktopDismissed {
+        /// The offering generation.
+        generation: u64,
+    },
+    /// Settle one stamped default-manager answer job.
+    DesktopAnswerSettled {
+        /// The stamped answer generation.
+        generation: u64,
+        /// The answer outcome.
+        result: crate::desktop::default_manager::PromptAnswerResult,
     },
     /// Change the close-button hover state.
     HoverClose(HeaderButtonState),
@@ -534,6 +564,10 @@ pub(crate) struct ShellState {
     update: crate::update::UpdateStatus,
     /// The last update check or install generation handed out.
     update_generation: u64,
+    /// The boot default-manager offer lifecycle.
+    desktop_prompt: DesktopPromptState,
+    /// The last default-manager check or answer generation handed out.
+    desktop_generation: u64,
 }
 
 impl ShellState {
@@ -594,6 +628,11 @@ impl ShellState {
             ShellEvent::UpdateChecked { generation, outcome } => self.update_checked(generation, outcome),
             ShellEvent::InstallUpdate(latest) => self.install_update(latest),
             ShellEvent::UpdateInstalled { generation, ok } => self.update_installed(generation, ok),
+            ShellEvent::StartDesktopOffer => self.start_desktop_offer(),
+            ShellEvent::DesktopChecked { generation, offer } => self.desktop_checked(generation, offer),
+            ShellEvent::DesktopAnswer { offer_generation, accepted } => self.desktop_answer(offer_generation, accepted),
+            ShellEvent::DesktopDismissed { generation } => self.desktop_dismissed(generation),
+            ShellEvent::DesktopAnswerSettled { generation, result } => self.desktop_answer_settled(generation, result),
             ShellEvent::HoverClose(state) => self.hover_close(state),
             ShellEvent::HoverSearch(state) => self.hover_search(state),
             ShellEvent::HoverCategory { category, hovered } => self.hover_category(category, hovered),

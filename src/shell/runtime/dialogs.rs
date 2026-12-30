@@ -55,6 +55,11 @@ pub(super) enum DialogFollowup {
     ResetAllMenus,
     /// Install one confirmed update release.
     Update(crate::update::Version),
+    /// Answer the default-manager boot offer.
+    DesktopOffer {
+        /// The offering generation the dialog belongs to.
+        generation: u64,
+    },
     /// Add execute bits to a file and run it.
     MakeExecutableAndRun(PathBuf),
 }
@@ -211,6 +216,12 @@ impl ShellRuntime {
                     if let Some(followup) = self.pending_dialog.take() {
                         self.run_followup(cx, followup);
                     }
+                } else if matches!(self.pending_dialog, Some(DialogFollowup::DesktopOffer { .. })) {
+                    // The Cancel button is the offer's explicit No answer;
+                    // dismissal through Escape or a scrim stays unanswered.
+                    if let Some(DialogFollowup::DesktopOffer { generation }) = self.pending_dialog.take() {
+                        self.desktop_answer(cx, generation, false);
+                    }
                 }
                 self.close_dialog(cx);
             }
@@ -345,7 +356,7 @@ impl ShellRuntime {
 
     pub(super) fn replace_dialog(&mut self, cx: &mut Cx<'_>, dialog: Dialog) {
         // A followup belongs to the dialog being replaced.
-        self.pending_dialog = None;
+        self.dismiss_pending_followup();
         for effect in self.state.transition(ShellEvent::CloseDialog) {
             self.apply_effect(cx.app(), effect);
         }
@@ -417,8 +428,16 @@ impl ShellRuntime {
         self.props_pending_chmod = None;
         // The same rule for a confirm's followup: a canceled confirm must not
         // leave a destructive action armed for the next one.
-        self.pending_dialog = None;
+        self.dismiss_pending_followup();
         self.pending_commands = None;
+    }
+
+    /// Drop one pending confirm follow-up, settling a desktop offer as a
+    /// dismissal without recording an answer.
+    fn dismiss_pending_followup(&mut self) {
+        if let Some(DialogFollowup::DesktopOffer { generation }) = self.pending_dialog.take() {
+            self.desktop_dismissed(generation);
+        }
     }
 
     fn conflict_answer(&mut self, cx: &mut Cx<'_>, answer: Option<ConflictChoice>) {
@@ -451,6 +470,7 @@ impl ShellRuntime {
                 self.push_info(cx.app(), "Deleted the command; every menu was updated.");
             }
             DialogFollowup::Update(latest) => self.start_update_install(cx.app(), latest),
+            DialogFollowup::DesktopOffer { generation } => self.desktop_answer(cx, generation, true),
             DialogFollowup::MakeExecutableAndRun(path) => self.make_executable_and_run(cx, &path),
             DialogFollowup::ResetAllMenus => {
                 let count = self.state.context_settings().commands().len();

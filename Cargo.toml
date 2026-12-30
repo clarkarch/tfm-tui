@@ -66,6 +66,9 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 sevenz-rust2 = { version = "0.24.2", default-features = false, features = ["aes256", "bzip2", "ppmd", "util", "compress"] }
 rar-reader = "0.1.0"
 resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
+# FileManager1 daemon. The blocking API runs on zbus's non-tokio executor, so
+# project code stays synchronous and no async runtime enters the build.
+zbus = "5.19"
 
 [lints.rust]
 warnings = "deny"

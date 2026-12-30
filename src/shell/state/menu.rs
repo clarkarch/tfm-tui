@@ -401,6 +401,7 @@ credit_rows! {
     SevenzRust2 => "sevenz-rust2";
     RarReader => "rar-reader";
     Resvg => "resvg";
+    Zbus => "zbus";
 }
 
 /// A root item in the floating Escape menu.
@@ -750,7 +751,7 @@ mod tests {
                     .map_or_else(|| name.clone(), str::to_owned)
             })
             .collect();
-        assert_eq!(direct.len(), 38, "Cargo.toml lists 38 direct packages");
+        assert_eq!(direct.len(), 39, "Cargo.toml lists 39 direct packages");
 
         let mut seen = BTreeSet::new();
         let mut crate_rows = 0_usize;
@@ -771,7 +772,7 @@ mod tests {
             assert_eq!(row.url(), Some(expected.as_str()));
             assert!(direct.contains(label), "stale crate credit {label} is not a direct dependency");
         }
-        assert_eq!(crate_rows, 38, "one crate row per direct package");
+        assert_eq!(crate_rows, 39, "one crate row per direct package");
         let credited: BTreeSet<String> = CreditRow::ALL
             .iter()
             .filter_map(|row| row.url())

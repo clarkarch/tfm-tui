@@ -44,6 +44,20 @@ impl AppDirs<'_> {
             self.home.join(".local/share/flatpak/exports/share/applications"),
         ]
     }
+
+    /// Every application directory in order, with extra XDG data homes.
+    ///
+    /// When `data_dirs` is non-empty, it replaces the built-in system list so
+    /// an injected `XDG_DATA_DIRS` is authoritative.
+    #[must_use]
+    pub fn list_with_data_dirs(self, data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+        if data_dirs.is_empty() {
+            return self.list().to_vec();
+        }
+        let mut directories = vec![self.data_home.join("applications")];
+        directories.extend(data_dirs.iter().map(|base| base.join("applications")));
+        directories
+    }
 }
 
 /// One desktop application id, for example `org.gnome.TextEditor.desktop`.
@@ -167,10 +181,20 @@ fn desktop_id_byte(byte: u8) -> bool {
 /// Resolves a desktop id in application-directory order.
 #[must_use]
 pub fn desktop_path(dirs: AppDirs<'_>, id: &AppId) -> Option<PathBuf> {
+    desktop_path_in(dirs.list(), id)
+}
+
+/// Resolves a desktop id across application directories plus extra XDG data homes.
+#[must_use]
+pub fn desktop_path_with_data_dirs(dirs: AppDirs<'_>, id: &AppId, data_dirs: &[PathBuf]) -> Option<PathBuf> {
+    desktop_path_in(dirs.list_with_data_dirs(data_dirs), id)
+}
+
+fn desktop_path_in(directories: impl IntoIterator<Item = PathBuf>, id: &AppId) -> Option<PathBuf> {
     if id.as_str().is_empty() || id.as_str().contains('/') {
         return None;
     }
-    dirs.list()
+    directories
         .into_iter()
         .map(|directory| directory.join(id.as_str()))
         .find(|path| stat(path).is_ok_and(|stat| crate::sys::stat::is_file(&stat)))

@@ -96,6 +96,8 @@ impl ShellState {
             fun,
             update: crate::update::UpdateStatus::Idle,
             update_generation: 0,
+            desktop_prompt: super::desktop::DesktopPromptState::Idle,
+            desktop_generation: 0,
         }
     }
 }

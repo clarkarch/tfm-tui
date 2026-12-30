@@ -59,7 +59,9 @@ impl CommandRequest {
         Self { program: program.into(), args, timeout: INSTALL_DEADLINE, output_cap: OUTPUT_CAP }
     }
 
-    fn with_timeout(mut self, timeout: Duration) -> Self {
+    /// Set the command deadline.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
@@ -173,6 +175,15 @@ impl UpdateRunner {
     #[must_use]
     pub fn with(run: impl Fn(&CommandRequest) -> Result<CommandOutput, String> + Send + Sync + 'static) -> Self {
         Self { run: std::sync::Arc::new(run) }
+    }
+
+    /// Run one generic command request through the injected seam.
+    ///
+    /// # Errors
+    ///
+    /// Return the runner's spawn or deadline failure text.
+    pub fn run_command(&self, request: &CommandRequest) -> Result<CommandOutput, String> {
+        (self.run)(request)
     }
 
     /// Run one check and return its parsed outcome.

@@ -116,7 +116,7 @@ mod view;
 mod view_window;
 
 pub use probe::{MountCounts, grid_ticker, list_ticker, mount_counts, scroll_reports};
-pub use runtime::{ListingBackend, ShellHandle, SystemListingBackend};
+pub use runtime::{DesktopStartup, ListingBackend, ShellHandle, SystemListingBackend};
 
 use crate::config::{ConfigLocation, LoadedConfig};
 use crate::launch::Target;
@@ -147,6 +147,8 @@ pub struct ShellOptions<'a> {
     pub root_label: Option<String>,
     /// The device-probe override; `None` probes only without injected places.
     pub devices_probe: Option<bool>,
+    /// The desktop integration startup; `None` keeps the boot offer off.
+    pub desktop: Option<DesktopStartup>,
 }
 
 impl std::fmt::Debug for ShellOptions<'_> {
@@ -175,6 +177,7 @@ pub fn build(app: &App, target: &Target, options: ShellOptions<'_>) -> ShellHand
         listing_backend,
         root_label,
         devices_probe,
+        desktop,
     } = options;
     let mut install = if let Some(loaded) = loaded {
         let warnings = if startup_warnings.is_empty() {
@@ -196,6 +199,9 @@ pub fn build(app: &App, target: &Target, options: ShellOptions<'_>) -> ShellHand
     let injected = install.places.is_some();
     install.devices_probe = devices_probe.unwrap_or(!injected);
     install.root_label = root_label.map_or_else(|| root_label_for(injected), runtime::RootLabel::Fixed);
+    if let Some(desktop) = desktop {
+        install.desktop = desktop;
+    }
     runtime::install(app, target, install)
 }
 

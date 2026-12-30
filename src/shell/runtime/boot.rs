@@ -43,6 +43,7 @@ impl ShellRuntime {
             animations,
             fun,
             listing_backend,
+            desktop,
         } = startup;
         // Extra preview grammars register lazily; each query compiles the first
         // time a preview shows its language, never here at boot.
@@ -295,6 +296,11 @@ impl ShellRuntime {
             post,
             update_runner: crate::update::run::UpdateRunner::system(),
             update_pool: None,
+            desktop_environment: desktop.environment,
+            desktop_runner: desktop.runner,
+            desktop_executable: desktop.executable,
+            desktop_pool: None,
+            desktop_enabled: desktop.enabled,
         };
         runtime.state.set_binding_errors(Vec::new());
         runtime.publish_focus(initial_focus);
@@ -324,6 +330,9 @@ impl ShellRuntime {
             for effect in runtime.state.transition(ShellEvent::NoticeChanged(Some(notice))) {
                 runtime.apply_effect(app, effect);
             }
+        }
+        if runtime.desktop_enabled {
+            runtime.start_desktop_offer(app);
         }
         runtime
     }
