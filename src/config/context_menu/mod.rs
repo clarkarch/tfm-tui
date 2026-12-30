@@ -510,11 +510,7 @@ impl MenuLayout {
                     MenuEntry::builtin(BuiltinCommand::Duplicate),
                     MenuEntry::builtin(BuiltinCommand::Paste),
                 ],
-                &[
-                    MenuEntry::builtin(BuiltinCommand::Rename),
-                    MenuEntry::builtin(BuiltinCommand::Run),
-                    MenuEntry::builtin(BuiltinCommand::Bookmark),
-                ],
+                &[MenuEntry::builtin(BuiltinCommand::Rename)],
                 &[MenuEntry::builtin(BuiltinCommand::Compress), MenuEntry::builtin(BuiltinCommand::Extract)],
                 &[MenuEntry::builtin(BuiltinCommand::Trash)],
                 &[MenuEntry::builtin(BuiltinCommand::Properties)],
@@ -522,11 +518,7 @@ impl MenuLayout {
             background: grouped(&[
                 &[MenuEntry::builtin(BuiltinCommand::NewFile), MenuEntry::builtin(BuiltinCommand::NewFolder)],
                 &[MenuEntry::builtin(BuiltinCommand::SelectAll), MenuEntry::builtin(BuiltinCommand::Paste)],
-                &[
-                    MenuEntry::builtin(BuiltinCommand::OpenTerminalHere),
-                    MenuEntry::builtin(BuiltinCommand::Refresh),
-                    MenuEntry::builtin(BuiltinCommand::Help),
-                ],
+                &[MenuEntry::builtin(BuiltinCommand::OpenTerminalHere)],
                 &[MenuEntry::builtin(BuiltinCommand::Properties)],
             ]),
             trash: grouped(&[
@@ -832,7 +824,7 @@ mod tests {
             MenuSurface::Files => vec![
                 vec!["menu:open", "open-with-other"],
                 vec!["copy", "cut", "duplicate", "paste"],
-                vec!["rename", "run", "bookmark"],
+                vec!["rename"],
                 vec!["compress", "extract"],
                 vec!["trash"],
                 vec!["properties"],
@@ -840,7 +832,7 @@ mod tests {
             MenuSurface::Background => vec![
                 vec!["new-file", "new-folder"],
                 vec!["select-all", "paste"],
-                vec!["open-terminal-here", "refresh", "help"],
+                vec!["open-terminal-here"],
                 vec!["properties"],
             ],
             MenuSurface::Trash => {

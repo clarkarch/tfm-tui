@@ -1672,20 +1672,25 @@ mod tests {
     }
 
     #[test]
-    fn the_background_menu_exposes_refresh_and_help_for_the_mouse() {
+    fn default_menus_omit_run_bookmark_refresh_and_help() {
         let document = ContextMenuSettings::default();
-        let menu = build_with(
+        let background = build_with(
             &document,
             MenuSurface::Background,
             MenuTargets::EmptyArea { directory: Some(std::env::temp_dir()) },
             None,
             false,
         );
-        let labels: Vec<&str> = menu.rows().iter().map(super::MenuRow::label).collect();
-        assert!(labels.contains(&"Refresh"), "{labels:?}");
-        assert!(labels.contains(&"Help"), "{labels:?}");
+        let labels: Vec<&str> = background.rows().iter().map(super::MenuRow::label).collect();
+        assert!(!labels.contains(&"Refresh"), "{labels:?}");
+        assert!(!labels.contains(&"Help"), "{labels:?}");
         assert_eq!(super::action_for(BuiltinCommand::Refresh), Some(crate::keys::action::Action::RefreshListing));
         assert_eq!(super::action_for(BuiltinCommand::Help), Some(crate::keys::action::Action::Help));
+
+        let files = build(&document, MenuSurface::Files, Some("a"), &["a"]);
+        let labels: Vec<&str> = files.rows().iter().map(super::MenuRow::label).collect();
+        assert!(!labels.contains(&"Run"), "{labels:?}");
+        assert!(!labels.contains(&"Bookmark"), "{labels:?}");
     }
 
     #[test]
@@ -1701,19 +1706,7 @@ mod tests {
         assert_canonical_dividers(background.rows());
         assert_eq!(
             row_shape(background.rows()),
-            [
-                "New File",
-                "New Folder",
-                "|",
-                "Select All",
-                "Paste",
-                "|",
-                "Open Terminal Here",
-                "Refresh",
-                "Help",
-                "|",
-                "Properties…",
-            ]
+            ["New File", "New Folder", "|", "Select All", "Paste", "|", "Open Terminal Here", "|", "Properties…",]
         );
 
         let trash_item = build_with(
@@ -1780,7 +1773,7 @@ mod tests {
             build_with(&document, MenuSurface::Background, MenuTargets::EmptyArea { directory: None }, None, false);
         assert_canonical_dividers(virtual_background.rows());
         let labels = row_shape(virtual_background.rows());
-        assert_eq!(labels, ["Select All", "|", "Refresh", "Help"]);
+        assert_eq!(labels, ["Select All"]);
     }
 
     #[test]
