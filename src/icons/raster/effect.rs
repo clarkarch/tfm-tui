@@ -189,8 +189,8 @@ pub(super) fn render(
             let icon = chromatic_icon(base, width, height, &palette, intensity, direction, spread);
             composite_image(&mut canvas, &icon);
         }
-        IconEffectLook::Rainbow { intensity, spread } => {
-            let icon = rainbow_icon(base, width, height, tint, intensity, spread);
+        IconEffectLook::Rainbow => {
+            let icon = rainbow_icon(base, width, height, tint);
             composite_image(&mut canvas, &icon);
         }
     }
@@ -430,9 +430,8 @@ fn chromatic_icon(
     pixels
 }
 
-fn rainbow_icon(base: &[u8], width: u32, height: u32, tint: Color, intensity: u8, spread: u8) -> Vec<Color> {
+fn rainbow_icon(base: &[u8], width: u32, height: u32, tint: Color) -> Vec<Color> {
     let span = width.saturating_sub(1).saturating_add(height.saturating_sub(1)).max(1);
-    let reach = f32::from(spread) / 100.0 * (f32::from(intensity) / 50.0);
     let mut pixels = vec![Color::from_rgba(0, 0, 0, 0); base.len()];
     for y in 0..height {
         for x in 0..width {
@@ -443,7 +442,7 @@ fn rainbow_icon(base: &[u8], width: u32, height: u32, tint: Color, intensity: u8
             }
             let t = f32::from(u16::try_from(x.saturating_add(y)).unwrap_or(u16::MAX))
                 / f32::from(u16::try_from(span).unwrap_or(u16::MAX));
-            let color = hue_swept(tint, tint, t * reach);
+            let color = hue_swept(tint, tint, t);
             if let Some(slot) = pixels.get_mut(index) {
                 *slot = Color::from_rgba(color.red(), color.green(), color.blue(), alpha);
             }
@@ -592,7 +591,7 @@ mod tests {
         }
         let base = coverage(32, 32, alpha);
         for effect in IconEffect::ALL {
-            if effect == IconEffect::None {
+            if matches!(effect, IconEffect::None | IconEffect::Rainbow) {
                 continue;
             }
             let reference = IconEffectSettings::default().with_effect(effect).look();
@@ -608,6 +607,9 @@ mod tests {
         let base = simple_coverage(12, 12);
         let none = render_effect(&base, IconEffectLook::Off, RasterTransparency::Flatten);
         for effect in IconEffect::ALL {
+            if effect == IconEffect::Rainbow {
+                continue;
+            }
             let settings = IconEffectSettings::default().with_effect(effect).with_intensity(0);
             let zero = render_effect(&base, settings.look(), RasterTransparency::Flatten);
             assert_eq!(zero, none, "{effect:?}");
@@ -663,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn rainbow_sweeps_hue_and_responds_to_intensity_and_spread() {
+    fn rainbow_always_sweeps_the_full_hue_wheel() {
         let base = simple_coverage(16, 16);
         let reference = IconEffectSettings::default().with_effect(IconEffect::Rainbow);
         let render_with =
@@ -673,11 +675,16 @@ mod tests {
         let first = colors.first().copied().expect("visible pixels");
         let last = colors.last().copied().expect("visible pixels");
         assert_ne!(first, last, "the hue sweep changes across the pixel box");
-
-        let strong = render_with(reference.with_intensity(100));
-        let wide = render_with(reference.with_spread(60));
-        assert_ne!(pixels, strong, "rainbow responds to intensity");
-        assert_ne!(pixels, wide, "rainbow responds to spread");
+        assert_eq!(
+            pixels,
+            render_with(reference.with_intensity(1).with_spread(1)),
+            "rainbow ignores hidden intensity and spread values"
+        );
+        assert_eq!(
+            pixels,
+            render_with(reference.with_intensity(0)),
+            "rainbow stays active even when hidden intensity is zero"
+        );
     }
 
     #[test]

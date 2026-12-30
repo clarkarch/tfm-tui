@@ -2274,8 +2274,14 @@ mod tests {
         });
         let rows = model().rows("", &rainbow, Some(SettingsCategory::Appearance));
         assert_eq!(value(&rows, SettingsRowId::IconEffect), "Rainbow");
-        assert!(rows.iter().any(|row| row.id == SettingsRowId::IconEffectSpread));
-        assert!(!rows.iter().any(|row| row.id == SettingsRowId::IconEffectDirection));
+        for hidden in [
+            SettingsRowId::IconEffectIntensity,
+            SettingsRowId::IconEffectDirection,
+            SettingsRowId::IconEffectSpread,
+            SettingsRowId::IconEffectBlock,
+        ] {
+            assert!(!rows.iter().any(|row| row.id == hidden), "rainbow hides {hidden:?}");
+        }
 
         let found = model().rows("up-left", &shadow, None);
         assert!(

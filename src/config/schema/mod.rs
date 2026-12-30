@@ -2108,7 +2108,7 @@ mod tests {
         );
         assert_eq!(
             gate(ConfigKey::IconEffectIntensity),
-            Some(SettingGate { key: ConfigKey::IconEffect, allowed: crate::config::IconEffect::active_names() })
+            Some(SettingGate { key: ConfigKey::IconEffect, allowed: crate::config::IconEffect::intensity_names() })
         );
         assert_eq!(
             gate(ConfigKey::IconEffectDirection),

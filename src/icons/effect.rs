@@ -21,7 +21,8 @@
 //! ## Invariants
 //!
 //! - Every range is clamped by [`IconEffectSettings::new`].
-//! - `None` and intensity `0` both resolve to [`IconEffectLook::Off`].
+//! - `None` and intensity `0` resolve to [`IconEffectLook::Off`]; `Rainbow`
+//!   ignores intensity and always resolves to its full hue sweep.
 //! - A look never carries a parameter its effect ignores.
 //! - [`IconEffectLook::frame`] is `EffectInset` exactly while the look is
 //!   active, and `Full` for `Off`.
@@ -91,10 +92,7 @@ const ACTIVE_NAMES: [&str; ICON_EFFECT_COUNT - 1] = [
     "rainbow",
 ];
 
-const DIRECTION_NAMES: [&str; 7] =
-    ["shadow", "bevel", "sticker", "gradient", "reflection", "inner-shadow", "chromatic"];
-
-const SPREAD_NAMES: [&str; 11] = [
+const INTENSITY_NAMES: [&str; 11] = [
     "shadow",
     "glow",
     "outline",
@@ -104,9 +102,15 @@ const SPREAD_NAMES: [&str; 11] = [
     "gradient",
     "reflection",
     "inner-shadow",
+    "pixelate",
     "chromatic",
-    "rainbow",
 ];
+
+const DIRECTION_NAMES: [&str; 7] =
+    ["shadow", "bevel", "sticker", "gradient", "reflection", "inner-shadow", "chromatic"];
+
+const SPREAD_NAMES: [&str; 10] =
+    ["shadow", "glow", "outline", "bevel", "sticker", "neon", "gradient", "reflection", "inner-shadow", "chromatic"];
 
 const BLOCK_NAMES: [&str; 1] = ["pixelate"];
 
@@ -128,10 +132,16 @@ impl IconEffect {
         Self::Rainbow,
     ];
 
-    /// Every non-`None` effect name, for the intensity gate.
+    /// Every non-`None` effect name.
     #[must_use]
     pub const fn active_names() -> &'static [&'static str] {
         &ACTIVE_NAMES
+    }
+
+    /// The effects that consume the intensity parameter, for its gate.
+    #[must_use]
+    pub const fn intensity_names() -> &'static [&'static str] {
+        &INTENSITY_NAMES
     }
 
     /// The effects that consume the direction parameter, for its gate.
@@ -439,7 +449,13 @@ impl IconEffectSettings {
     /// The resolved look, the only place an effect pairs with its parameters.
     #[must_use]
     pub const fn look(self) -> IconEffectLook {
-        if matches!(self.effect, IconEffect::None) || self.intensity == 0 {
+        if matches!(self.effect, IconEffect::None) {
+            return IconEffectLook::Off;
+        }
+        if matches!(self.effect, IconEffect::Rainbow) {
+            return IconEffectLook::Rainbow;
+        }
+        if self.intensity == 0 {
             return IconEffectLook::Off;
         }
         match self.effect {
@@ -471,7 +487,7 @@ impl IconEffectSettings {
             IconEffect::Chromatic => {
                 IconEffectLook::Chromatic { intensity: self.intensity, direction: self.direction, spread: self.spread }
             }
-            IconEffect::Rainbow => IconEffectLook::Rainbow { intensity: self.intensity, spread: self.spread },
+            IconEffect::Rainbow => IconEffectLook::Rainbow,
         }
     }
 
@@ -593,13 +609,8 @@ pub enum IconEffectLook {
         /// Fringe offset.
         spread: u8,
     },
-    /// Hue-swept tint across the pixel box.
-    Rainbow {
-        /// Overall strength.
-        intensity: u8,
-        /// Hue sweep span as a percent of the full hue wheel.
-        spread: u8,
-    },
+    /// Full hue-swept tint across the pixel box.
+    Rainbow,
 }
 
 impl IconEffectLook {
@@ -625,7 +636,7 @@ impl IconEffectLook {
             | Self::InnerShadow { .. }
             | Self::Pixelate { .. }
             | Self::Chromatic { .. }
-            | Self::Rainbow { .. } => ArtFrame::EffectInset,
+            | Self::Rainbow => ArtFrame::EffectInset,
         }
     }
 }
@@ -659,6 +670,7 @@ mod tests {
         for effect in IconEffect::ALL {
             let settings = IconEffectSettings::default().with_effect(effect);
             let look = settings.look();
+            let consumes_intensity = !matches!(look, IconEffectLook::Off | IconEffectLook::Rainbow);
             let consumes_direction = !matches!(
                 look,
                 IconEffectLook::Off
@@ -666,10 +678,16 @@ mod tests {
                     | IconEffectLook::Outline { .. }
                     | IconEffectLook::Neon { .. }
                     | IconEffectLook::Pixelate { .. }
-                    | IconEffectLook::Rainbow { .. }
+                    | IconEffectLook::Rainbow
             );
-            let consumes_spread = !matches!(look, IconEffectLook::Off | IconEffectLook::Pixelate { .. });
+            let consumes_spread =
+                !matches!(look, IconEffectLook::Off | IconEffectLook::Pixelate { .. } | IconEffectLook::Rainbow);
             let consumes_block = matches!(look, IconEffectLook::Pixelate { .. });
+            assert_eq!(
+                IconEffect::intensity_names().contains(&effect.as_str()),
+                consumes_intensity && effect != IconEffect::None,
+                "{effect:?}"
+            );
             assert_eq!(
                 IconEffect::direction_names().contains(&effect.as_str()),
                 consumes_direction && effect != IconEffect::None,
@@ -691,6 +709,22 @@ mod tests {
     #[test]
     fn gate_lists_hold_the_expected_names_in_order() {
         assert_eq!(
+            IconEffect::intensity_names(),
+            &[
+                "shadow",
+                "glow",
+                "outline",
+                "bevel",
+                "sticker",
+                "neon",
+                "gradient",
+                "reflection",
+                "inner-shadow",
+                "pixelate",
+                "chromatic"
+            ]
+        );
+        assert_eq!(
             IconEffect::direction_names(),
             &["shadow", "bevel", "sticker", "gradient", "reflection", "inner-shadow", "chromatic"]
         );
@@ -706,8 +740,7 @@ mod tests {
                 "gradient",
                 "reflection",
                 "inner-shadow",
-                "chromatic",
-                "rainbow"
+                "chromatic"
             ]
         );
         assert_eq!(IconEffect::block_names(), &["pixelate"]);
@@ -750,6 +783,9 @@ mod tests {
     fn look_maps_none_and_zero_intensity_to_off_and_never_pairs_unused_parameters() {
         assert_eq!(IconEffectSettings::default().look(), IconEffectLook::Off);
         for effect in IconEffect::ALL {
+            if effect == IconEffect::Rainbow {
+                continue;
+            }
             let zero = IconEffectSettings::default().with_effect(effect).with_intensity(0);
             assert_eq!(zero.look(), IconEffectLook::Off, "{effect:?}");
         }
@@ -792,12 +828,14 @@ mod tests {
     }
 
     #[test]
-    fn rainbow_is_an_active_effect_with_intensity_and_spread_only() {
+    fn rainbow_ignores_intensity_spread_and_direction() {
         let look = IconEffectSettings::default()
             .with_effect(IconEffect::Rainbow)
+            .with_intensity(0)
+            .with_spread(1)
             .with_direction(IconEffectDirection::Up)
             .look();
-        assert_eq!(look, IconEffectLook::Rainbow { intensity: 50, spread: 5 });
+        assert_eq!(look, IconEffectLook::Rainbow);
         assert_eq!(look.frame(), ArtFrame::EffectInset);
     }
 

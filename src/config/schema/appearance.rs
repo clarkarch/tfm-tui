@@ -111,7 +111,7 @@ pub(super) const ICON_EFFECT_INTENSITY_SPEC: SettingSpec = SettingSpec {
     help: "Effect strength, 50 is the reference look; 0 is off.",
     tradeoff: None,
     presentation: SettingsPresentation::Choice,
-    gate: Some(SettingGate { key: ConfigKey::IconEffect, allowed: IconEffect::active_names() }),
+    gate: Some(SettingGate { key: ConfigKey::IconEffect, allowed: IconEffect::intensity_names() }),
 };
 
 pub(super) const ICON_EFFECT_DIRECTION_SPEC: SettingSpec = SettingSpec {
@@ -249,7 +249,7 @@ mod tests {
         let gate = |spec: crate::config::schema::SettingSpec| spec.gate.expect("the row is gated");
         assert_eq!(
             gate(ICON_EFFECT_INTENSITY_SPEC),
-            SettingGate { key: ConfigKey::IconEffect, allowed: IconEffect::active_names() }
+            SettingGate { key: ConfigKey::IconEffect, allowed: IconEffect::intensity_names() }
         );
         assert_eq!(
             gate(ICON_EFFECT_DIRECTION_SPEC),
@@ -264,8 +264,9 @@ mod tests {
             SettingGate { key: ConfigKey::IconEffect, allowed: IconEffect::block_names() }
         );
         assert!(IconEffect::active_names().contains(&"rainbow"));
+        assert!(!IconEffect::intensity_names().contains(&"rainbow"));
         assert!(!IconEffect::direction_names().contains(&"rainbow"));
-        assert!(IconEffect::spread_names().contains(&"rainbow"));
+        assert!(!IconEffect::spread_names().contains(&"rainbow"));
     }
 
     #[test]
