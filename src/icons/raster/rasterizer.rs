@@ -1,8 +1,12 @@
 //! The pure rasterizer for glyph and procedural icon recipes.
 
+use super::super::effect::{ArtFrame, IconEffectLook};
 use super::super::glyph::BundledFont;
 use super::super::{FileCategory, IconRecipe, RasterTransparency};
-use super::alpha::{PasteTarget, art_box, crop_alpha, normalize_glyph, paste_alpha, resample_alpha, scale_alpha};
+use super::alpha::{
+    PasteTarget, crop_alpha, glyph_art_box, normalize_glyph, paste_alpha, procedural_art_box, resample_alpha,
+    scale_alpha,
+};
 use super::badge::{BadgeRect, badge_path, badge_rect, document_path};
 use super::errors::RasterError;
 use super::pixel_float;
@@ -53,13 +57,13 @@ impl Rasterizer {
     /// # Errors
     ///
     /// Return [`RasterError`] when the recipe cannot produce visible pixels.
-    pub fn coverage(&self, recipe: &IconRecipe, pixel_box: PixelBox) -> Result<Coverage, RasterError> {
+    pub fn coverage(&self, recipe: &IconRecipe, pixel_box: PixelBox, frame: ArtFrame) -> Result<Coverage, RasterError> {
         #[cfg(test)]
         if self.fail_next.load(std::sync::atomic::Ordering::Relaxed) > 0 {
             self.fail_next.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             return Err(RasterError::Paint("injected raster failure"));
         }
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.coverage_inner(recipe, pixel_box))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.coverage_inner(recipe, pixel_box, frame))) {
             Ok(result) => result,
             Err(payload) => {
                 crate::log::error(
@@ -71,11 +75,16 @@ impl Rasterizer {
         }
     }
 
-    fn coverage_inner(&self, recipe: &IconRecipe, pixel_box: PixelBox) -> Result<Coverage, RasterError> {
+    fn coverage_inner(
+        &self,
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        frame: ArtFrame,
+    ) -> Result<Coverage, RasterError> {
         match recipe {
-            IconRecipe::Glyph { codepoint, .. } => self.glyph_coverage(*codepoint, pixel_box),
+            IconRecipe::Glyph { codepoint, .. } => self.glyph_coverage(*codepoint, pixel_box, frame),
             IconRecipe::ProceduralFile { extension, category } => {
-                self.procedural_coverage(extension, *category, pixel_box)
+                self.procedural_coverage(extension, *category, pixel_box, frame)
             }
         }
     }
@@ -92,9 +101,10 @@ impl Rasterizer {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
     ) -> Result<RgbaPixels, RasterError> {
-        let coverage = self.coverage(recipe, pixel_box)?;
-        self.finalize(coverage, tint, background, transparency)
+        let coverage = self.coverage(recipe, pixel_box, look.frame())?;
+        self.finalize(&coverage, tint, background, transparency, look)
     }
 
     /// Tint normalized coverage and apply the selected transparency mode.
@@ -104,13 +114,14 @@ impl Rasterizer {
     /// Return [`RasterError::Paint`] when a pixel buffer cannot be allocated.
     pub fn finalize(
         &self,
-        coverage: Coverage,
+        coverage: &Coverage,
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
     ) -> Result<RgbaPixels, RasterError> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Self::finalize_inner(coverage, tint, background, transparency)
+            Self::finalize_inner(coverage, tint, background, transparency, look)
         })) {
             Ok(pixels) => Ok(pixels),
             Err(payload) => {
@@ -124,7 +135,22 @@ impl Rasterizer {
     }
 
     fn finalize_inner(
-        coverage: Coverage,
+        coverage: &Coverage,
+        tint: Color,
+        background: Color,
+        transparency: RasterTransparency,
+        look: IconEffectLook,
+    ) -> RgbaPixels {
+        if !look.is_off()
+            && let Some(pixels) = super::effect::render(coverage, tint, background, transparency, look)
+        {
+            return pixels;
+        }
+        Self::plain_pixels(coverage, tint, background, transparency)
+    }
+
+    fn plain_pixels(
+        coverage: &Coverage,
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
@@ -133,7 +159,7 @@ impl Rasterizer {
             .unwrap_or_default()
             .saturating_mul(usize::try_from(coverage.height).unwrap_or_default());
         let mut bytes = Vec::with_capacity(pixel_count.saturating_mul(4));
-        for alpha in coverage.alpha {
+        for &alpha in &coverage.alpha {
             match transparency {
                 RasterTransparency::Alpha => {
                     bytes.extend_from_slice(&[tint.red(), tint.green(), tint.blue(), alpha]);
@@ -159,11 +185,11 @@ impl Rasterizer {
         RgbaPixels { width: coverage.width, height: coverage.height, bytes }
     }
 
-    fn glyph_coverage(&self, codepoint: char, pixel_box: PixelBox) -> Result<Coverage, RasterError> {
-        let (art_width, art_height) = art_box(pixel_box);
-        let raster_em = art_width.max(art_height).saturating_mul(GLYPH_OVERSAMPLE_FACTOR).max(1);
+    fn glyph_coverage(&self, codepoint: char, pixel_box: PixelBox, frame: ArtFrame) -> Result<Coverage, RasterError> {
+        let art = glyph_art_box(pixel_box, frame);
+        let raster_em = art.width.max(art.height).saturating_mul(GLYPH_OVERSAMPLE_FACTOR).max(1);
         let bitmap = self.font.rasterize(codepoint, pixel_float(raster_em))?;
-        let coverage = normalize_glyph(&bitmap, pixel_box, art_width, art_height)?;
+        let coverage = normalize_glyph(&bitmap, pixel_box, art.width, art.height)?;
         if coverage.is_empty() {
             return Err(RasterError::EmptyGlyph { codepoint });
         }
@@ -175,9 +201,11 @@ impl Rasterizer {
         extension: &str,
         category: FileCategory,
         pixel_box: PixelBox,
+        frame: ArtFrame,
     ) -> Result<Coverage, RasterError> {
-        let width = pixel_box.width;
-        let height = pixel_box.height;
+        let art = procedural_art_box(pixel_box, frame);
+        let width = art.width;
+        let height = art.height;
         let render_width = width.saturating_mul(PROCEDURAL_OVERSAMPLE_FACTOR).max(1);
         let render_height = height.saturating_mul(PROCEDURAL_OVERSAMPLE_FACTOR).max(1);
         let mut shape =
@@ -215,6 +243,21 @@ impl Rasterizer {
 
         let alpha = resample_alpha(&shape_alpha, render_width, render_height, width, height)
             .ok_or(RasterError::Paint("cannot resample procedural artwork"))?;
+        if matches!(frame, ArtFrame::EffectInset) {
+            let mut canvas = vec![
+                0_u8;
+                usize::try_from(pixel_box.width).unwrap_or_default()
+                    * usize::try_from(pixel_box.height).unwrap_or_default()
+            ];
+            paste_alpha(
+                &mut canvas,
+                &alpha,
+                width,
+                height,
+                PasteTarget { x: art.x, y: art.y, width: pixel_box.width, height: pixel_box.height },
+            );
+            return Ok(Coverage { width: pixel_box.width, height: pixel_box.height, alpha: canvas });
+        }
         Ok(Coverage { width, height, alpha })
     }
 

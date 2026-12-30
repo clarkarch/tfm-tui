@@ -18,10 +18,11 @@
 //! their configured treatment, an opaque slot surface, and full placement
 //! opacity.
 //!
-//! A background-mode, scrim, or capability change advances the cache generation
-//! so every mounted icon re-presents even when its tint and flatten backdrop are
-//! unchanged. Settled pixels survive a scrim toggle because the dim is part of
-//! the final key, so only the missing variant renders.
+//! A background-mode, scrim, effect, or capability change advances the cache
+//! generation so every mounted icon re-presents even when its tint and flatten
+//! backdrop are unchanged. Settled pixels survive a scrim or effect toggle
+//! because both are part of the final key, so only the missing variant renders
+//! and coverage stays shared across active effects with the same art frame.
 //! The graphics flags settle from terminal setup replies after startup, so the
 //! caller feeds a refreshed capability once the terminal reports itself; a
 //! capability change advances the generation the same way.
@@ -105,6 +106,7 @@ use self::jobs::{
 };
 pub(crate) use self::jobs::{DiskResult, RasterResult};
 use super::disk::IconDiskTier;
+use super::effect::IconEffectSettings;
 use super::raster::Coverage;
 use super::view::IconView;
 use super::{IconMode, IconRecipe};
@@ -159,6 +161,7 @@ pub struct IconRuntime {
     transparent_bg: TransparentBg,
     scrim_shade: Option<ScrimShade>,
     post_tint: Option<PostTint>,
+    icon_effect: IconEffectSettings,
     settlement: ProtocolSettlement,
     workers: Option<RasterWorkers>,
     disk: Option<WorkPool<DiskJob>>,
@@ -180,6 +183,7 @@ impl fmt::Debug for IconRuntime {
             .field("transparent_bg", &self.transparent_bg)
             .field("scrim_shade", &self.scrim_shade)
             .field("post_tint", &self.post_tint)
+            .field("icon_effect", &self.icon_effect)
             .field("settlement", &self.settlement)
             .field("pending", &self.pending.len())
             .field("workers", &self.workers.is_some())
@@ -212,6 +216,7 @@ impl IconRuntime {
             transparent_bg: TransparentBg::Off,
             scrim_shade: None,
             post_tint: None,
+            icon_effect: IconEffectSettings::default(),
             settlement: ProtocolSettlement::Pending,
             workers: None,
             disk: None,
@@ -391,7 +396,8 @@ impl IconRuntime {
             RuntimeBackend::Ready { engine, .. } => engine.rasterizer(),
             RuntimeBackend::Unavailable(_) => return false,
         };
-        let Ok(pixels) = rasterizer.finalize(coverage.clone(), spec.tint, spec.background, spec.transparency) else {
+        let Ok(pixels) = rasterizer.finalize(&coverage, spec.tint, spec.background, spec.transparency, spec.look)
+        else {
             self.fall_through_to_raster(spec, false);
             return false;
         };
@@ -717,6 +723,29 @@ impl IconRuntime {
         self.post_tint
     }
 
+    /// The validated icon effect settings.
+    #[must_use]
+    pub const fn icon_effect(&self) -> IconEffectSettings {
+        self.icon_effect
+    }
+
+    /// Apply validated icon effect settings.
+    ///
+    /// A change cancels pending work, advances the generation, and keeps both
+    /// coverage and settled final variants, so switching back to an earlier
+    /// effect is a cache hit. Returns whether the settings changed.
+    pub fn set_icon_effect(&mut self, settings: IconEffectSettings) -> bool {
+        if self.icon_effect == settings {
+            return false;
+        }
+        self.icon_effect = settings;
+        self.cancel_pending();
+        if let RuntimeBackend::Ready { engine, .. } = &mut self.backend {
+            engine.effect_changed();
+        }
+        true
+    }
+
     /// The runtime diagnostics.
     #[must_use]
     pub fn diagnostics(&self) -> IconRuntimeDiagnostics {
@@ -765,6 +794,7 @@ mod tests {
     use crate::cache::CacheMode;
     use crate::config::{ScrimSettings, ScrimStyle, TransparentBg};
     use crate::icons::catalog::{Catalog, INFORMATION_ROLE};
+    use crate::icons::effect::{IconEffect, IconEffectSettings};
     use crate::icons::glyph::FontError;
     use crate::icons::raster::PixelBox;
     use crate::icons::state::ColorChange;
@@ -1179,6 +1209,131 @@ mod tests {
             hits(&cache_runtime) > hits_before,
             "switching back reuses the cached plain pixels instead of rasterizing again"
         );
+    }
+
+    #[test]
+    fn icon_effect_setter_is_no_op_on_equal_settings_and_advances_once() {
+        let mut runtime = IconRuntime::new();
+        let before = runtime.generation();
+        let settings = IconEffectSettings::default();
+        assert!(!runtime.set_icon_effect(settings));
+        assert_eq!(runtime.generation(), before, "the default effect does not churn the cache");
+        assert_eq!(runtime.icon_effect(), settings);
+
+        let shadow = settings.with_effect(IconEffect::Shadow);
+        assert!(runtime.set_icon_effect(shadow));
+        let changed = runtime.generation();
+        assert!(changed > before, "a new effect advances the generation");
+        assert!(!runtime.set_icon_effect(shadow));
+        assert_eq!(runtime.generation(), changed, "an equal effect advances once");
+        assert!(runtime.set_icon_effect(settings));
+        assert!(runtime.generation() > changed);
+    }
+
+    #[test]
+    fn switching_the_icon_effect_reuses_coverage_and_the_other_final_variant() {
+        let app = TestApp::new(20, 5);
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        let recipe = recipe();
+        let request = IconRenderRequest::new(
+            &recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 120, 60),
+            Color::from_rgb(30, 40, 50),
+            false,
+        );
+        let shadow = IconEffectSettings::default().with_effect(IconEffect::Shadow);
+        let glow = IconEffectSettings::default().with_effect(IconEffect::Glow);
+
+        runtime.set_icon_effect(shadow);
+        let mut first = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut first, request).expect("the shadow presents");
+        let shadow_bytes = first.mounted_pixels().expect("the shadow mounts").clone();
+        assert_eq!(runtime.coverage_count(), 1);
+        assert_eq!(runtime.final_pixel_count(), 1);
+
+        runtime.set_icon_effect(glow);
+        if let RuntimeBackend::Ready { engine, .. } = &mut runtime.backend {
+            engine.rasterizer().fail_next_for_test(1);
+        }
+        let mut second = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut second, request).expect("the glow finalizes cached coverage");
+        let glow_bytes = second.mounted_pixels().expect("the glow mounts").clone();
+        assert_ne!(glow_bytes, shadow_bytes, "each effect has distinct final pixels");
+        assert_eq!(runtime.coverage_count(), 1, "active effects share the inset coverage");
+        assert_eq!(runtime.final_pixel_count(), 2);
+
+        let hits_before = hits(&runtime);
+        runtime.set_icon_effect(shadow);
+        let mut restored = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut restored, request).expect("the shadow re-presents");
+        assert_eq!(restored.mounted_pixels().expect("mounted"), shadow_bytes.as_slice());
+        assert!(hits(&runtime) > hits_before, "switching back hits the settled shadow variant");
+    }
+
+    #[test]
+    fn post_tint_and_scrim_transforms_reach_effect_palette_inputs() {
+        let app = TestApp::new(20, 5);
+        let kitty = GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS);
+        let mut runtime = policy_runtime(kitty, TransparentBg::Off);
+        runtime.set_terminal_metrics(100, 50, Some((1000, 800)));
+        runtime.set_icon_effect(IconEffectSettings::default().with_effect(IconEffect::Shadow));
+        let recipe = recipe();
+        let request = IconRenderRequest::new(
+            &recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default(),
+            Color::from_rgb(200, 120, 60),
+            Color::from_rgb(30, 40, 50),
+            false,
+        );
+        let brightness = |bytes: &[u8]| -> u64 {
+            let total: u64 = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2]))
+                .sum();
+            total / u64::try_from(bytes.len() / 4 * 3).unwrap_or(u64::MAX)
+        };
+        let mut plain = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut plain, request).expect("the plain effect presents");
+        let plain_bytes = plain.mounted_pixels().expect("mounted").clone();
+
+        runtime.set_scrim_shade(Some(crate::config::ScrimShade::uniform(166)));
+        let mut dimmed = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut dimmed, request).expect("the dimmed effect presents");
+        let dimmed_bytes = dimmed.mounted_pixels().expect("mounted").clone();
+        assert!(brightness(&dimmed_bytes) < brightness(&plain_bytes), "the shadow palette sees the scrim shade");
+
+        runtime.set_scrim_shade(None);
+        runtime.set_post_tint(Some(PostTint::new(ColorMatrix::SEPIA, None)));
+        let mut filtered = IconView::new(&app, 2, 2);
+        let _ = runtime.present(&mut filtered, request).expect("the filtered effect presents");
+        let filtered_bytes = filtered.mounted_pixels().expect("mounted").clone();
+        assert_ne!(filtered_bytes, plain_bytes, "the effect palette sees the post-filtered tint");
+    }
+
+    #[test]
+    fn glyph_mode_ignores_the_active_icon_effect() {
+        let app = TestApp::new(20, 5);
+        let mut runtime = policy_runtime(GraphicsSupport::raster(CapabilityFlags::KITTY_GRAPHICS), TransparentBg::Off);
+        runtime.set_icon_effect(IconEffectSettings::default().with_effect(IconEffect::Glow));
+        let recipe = recipe();
+        let request = IconRenderRequest::new(
+            &recipe,
+            IconSlotSize::new(2, 2),
+            IconSettings::default().with_mode(IconMode::Glyph),
+            Color::from_rgb(200, 120, 60),
+            Color::from_rgb(30, 40, 50),
+            false,
+        );
+        let mut view = IconView::new(&app, 2, 2);
+        let presentation = runtime.present(&mut view, request).expect("the glyph mounts");
+        assert!(matches!(presentation, IconPresentation::Glyph { .. }), "glyph mode stays a glyph");
     }
 
     #[test]
@@ -1991,6 +2146,7 @@ mod tests {
                 Color::from_rgb(200, 200, 200),
                 Color::from_rgb(0, 0, 0),
                 crate::icons::RasterTransparency::Flatten,
+                crate::icons::effect::IconEffectLook::Off,
             ),
             "the fallback record is Failed instead of stuck Rendering"
         );
@@ -2251,6 +2407,7 @@ mod tests {
         let key = super::super::state::RasterKey::new(
             &recipe,
             runtime.physical_pixel_box(IconSlotSize::new(2, 2)).expect("the box is valid"),
+            crate::icons::effect::ArtFrame::Full,
             crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
             super::super::state::RENDERER_VERSION,
         );
@@ -2259,6 +2416,7 @@ mod tests {
             Color::from_rgb(200, 200, 200),
             Color::from_rgb(20, 20, 20),
             crate::icons::RasterTransparency::Flatten,
+            crate::icons::effect::IconEffectLook::Off,
             super::super::state::RENDERER_VERSION,
         );
         let coverage = crate::icons::raster::Coverage::test_fixture(32, 32);
@@ -2272,6 +2430,7 @@ mod tests {
             tint: Color::from_rgb(200, 200, 200),
             background: Color::from_rgb(20, 20, 20),
             transparency: crate::icons::RasterTransparency::Flatten,
+            look: crate::icons::effect::IconEffectLook::Off,
             generation,
             live: super::RasterToken::new(),
         };
@@ -2285,6 +2444,7 @@ mod tests {
                 spec.background,
                 IconTransparency::Flatten,
                 false,
+                crate::icons::effect::IconEffectLook::Off,
                 true,
             );
             engine.invalidate();
@@ -2305,6 +2465,7 @@ mod tests {
         let key = super::super::state::RasterKey::new(
             &recipe,
             pixel_box,
+            crate::icons::effect::ArtFrame::Full,
             crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
             super::super::state::RENDERER_VERSION,
         );
@@ -2313,6 +2474,7 @@ mod tests {
             request.tint(),
             request.background(),
             crate::icons::RasterTransparency::Flatten,
+            crate::icons::effect::IconEffectLook::Off,
             super::super::state::RENDERER_VERSION,
         );
         let token = super::RasterToken::new();
@@ -2325,6 +2487,7 @@ mod tests {
             tint: request.tint(),
             background: request.background(),
             transparency: crate::icons::RasterTransparency::Flatten,
+            look: crate::icons::effect::IconEffectLook::Off,
             generation: runtime.generation(),
             live: token.clone(),
         };
@@ -2336,6 +2499,7 @@ mod tests {
                 request.background(),
                 IconTransparency::Flatten,
                 false,
+                crate::icons::effect::IconEffectLook::Off,
                 true,
             );
         }
@@ -2364,6 +2528,7 @@ mod tests {
         let key = super::super::state::RasterKey::new(
             &recipe(),
             pixel_box,
+            crate::icons::effect::ArtFrame::Full,
             crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
             super::super::state::RENDERER_VERSION,
         );
@@ -2516,6 +2681,7 @@ mod tests {
         let key = super::super::state::RasterKey::new(
             &recipe(),
             PixelBox::new(8, 8).expect("the box is valid"),
+            crate::icons::effect::ArtFrame::Full,
             crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
             super::super::state::RENDERER_VERSION,
         );

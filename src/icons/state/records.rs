@@ -1,5 +1,6 @@
 //! Cache lifecycle records, engine events, and transition outcomes.
 
+use super::super::effect::IconEffectLook;
 use super::super::raster::PixelBox;
 use super::super::raster::{Coverage, RasterError, RgbaPixels};
 use super::super::{IconRecipe, RasterTransparency};
@@ -92,6 +93,8 @@ pub enum IconEvent {
         background: Color,
         /// The requested transparency mode.
         transparency: RasterTransparency,
+        /// The canonical effect look.
+        look: IconEffectLook,
         /// The request generation.
         generation: u64,
     },
@@ -167,6 +170,11 @@ pub enum IconEvent {
         /// The new generation.
         generation: u64,
     },
+    /// Advance the generation for an icon effect change that keeps pixels.
+    EffectChanged {
+        /// The new generation.
+        generation: u64,
+    },
 }
 
 pub(super) struct RenderSpec {
@@ -175,6 +183,7 @@ pub(super) struct RenderSpec {
     pub(super) tint: Color,
     pub(super) background: Color,
     pub(super) transparency: RasterTransparency,
+    pub(super) look: IconEffectLook,
     pub(super) generation: u64,
 }
 

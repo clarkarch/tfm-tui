@@ -396,4 +396,34 @@ impl ValidationError {
     pub(super) fn fun_intensity() -> Self {
         Self { expected: "an integer from 0 to 100", fallback: "50" }
     }
+
+    pub(super) fn fun_icon_effect() -> Self {
+        Self {
+            expected: "one of none, shadow, glow, outline, bevel, sticker, neon, gradient, reflection, inner-shadow, pixelate, chromatic",
+            fallback: "'none'",
+        }
+    }
+
+    pub(super) fn fun_icon_effect_intensity() -> Self {
+        Self { expected: "an integer from 0 to 100", fallback: "50" }
+    }
+
+    pub(super) fn fun_icon_effect_direction() -> Self {
+        Self {
+            expected: "one of up, up-right, right, down-right, down, down-left, left, up-left",
+            fallback: "'down-right'",
+        }
+    }
+
+    pub(super) fn fun_icon_effect_spread() -> Self {
+        Self { expected: "an integer from 0 to 100", fallback: "30" }
+    }
+
+    pub(super) fn fun_icon_effect_block() -> Self {
+        Self { expected: "an integer from 1 to 16", fallback: "2" }
+    }
+
+    pub(super) fn fun_icon_effect_rainbow() -> Self {
+        Self { expected: "true or false", fallback: "false" }
+    }
 }

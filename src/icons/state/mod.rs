@@ -8,6 +8,8 @@
 //! ## Events
 //!
 //! - `CacheModeChanged { mode, generation }`.
+//! - `EffectChanged { generation }` advances while keeping settled pixels
+//!   and coverage.
 //! - A request, coverage completion, render start/finish/failure, and the
 //!   generation-advancing invalidation events.
 //!
@@ -40,7 +42,7 @@ pub use records::{CacheRecord, IconEvent, TransitionReason, TransitionResult};
 use crate::theme::Color;
 
 /// The rasterizer version folded into every cache key.
-pub const RENDERER_VERSION: u32 = 2;
+pub const RENDERER_VERSION: u32 = 3;
 
 /// The default number of entries kept in each icon cache layer.
 pub const DEFAULT_CACHE_CAPACITY: usize = 512;
@@ -65,9 +67,10 @@ impl ColorChange {
 
 #[cfg(test)]
 mod tests {
-    use super::{FinalRasterKey, IconCache, IconEvent, RasterKey, TransitionReason};
+    use super::{FallbackRaster, FinalRasterKey, IconCache, IconEvent, RasterKey, TransitionReason};
     use crate::icons::catalog::Catalog;
-    use crate::icons::raster::{PixelBox, RgbaPixels};
+    use crate::icons::effect::{ArtFrame, IconEffect, IconEffectLook, IconEffectSettings};
+    use crate::icons::raster::{Coverage, PixelBox, RgbaPixels};
     use crate::icons::{IconRecipe, IconStyle, RasterTransparency};
     use crate::theme::Color;
 
@@ -82,7 +85,7 @@ mod tests {
     }
 
     fn key(recipe: &IconRecipe, pixel_box: PixelBox) -> RasterKey {
-        RasterKey::new(recipe, pixel_box, "font-v1", 1)
+        RasterKey::new(recipe, pixel_box, ArtFrame::Full, "font-v1", 1)
     }
 
     /// The final key every test uses for its request tint pair.
@@ -92,6 +95,7 @@ mod tests {
             Color::from_rgb(1, 2, 3),
             Color::from_rgb(4, 5, 6),
             RasterTransparency::Flatten,
+            IconEffectLook::Off,
             1,
         )
     }
@@ -112,6 +116,198 @@ mod tests {
     }
 
     #[test]
+    fn effect_look_changes_the_final_key_but_ignored_parameters_do_not() {
+        let recipe = recipe();
+        let box_ = PixelBox::new(32, 32).expect("the size should be valid");
+        let tint = Color::from_rgb(1, 2, 3);
+        let background = Color::from_rgb(4, 5, 6);
+        let shadow = IconEffectSettings::default().with_effect(IconEffect::Shadow);
+        let look = shadow.look();
+        assert_eq!(look.frame(), ArtFrame::EffectInset);
+        let shadow_key = FinalRasterKey::new(
+            RasterKey::new(&recipe, box_, look.frame(), "font-v1", 1),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            look,
+            1,
+        );
+        let edited_block = shadow.with_block(9);
+        assert_eq!(edited_block.look(), look, "shadow ignores block");
+        let same_key = FinalRasterKey::new(
+            RasterKey::new(&recipe, box_, look.frame(), "font-v1", 1),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            edited_block.look(),
+            1,
+        );
+        assert_eq!(shadow_key, same_key);
+
+        let glow = IconEffectSettings::default().with_effect(IconEffect::Glow);
+        let glow_key = FinalRasterKey::new(
+            RasterKey::new(&recipe, box_, glow.look().frame(), "font-v1", 1),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            glow.look(),
+            1,
+        );
+        assert_ne!(shadow_key, glow_key, "a different canonical look changes the final key");
+
+        let pixelate = IconEffectSettings::default()
+            .with_effect(IconEffect::Pixelate)
+            .with_direction(crate::icons::effect::IconEffectDirection::Left)
+            .with_spread(100);
+        let pixelate_edited = pixelate.with_direction(crate::icons::effect::IconEffectDirection::Up).with_spread(0);
+        assert_eq!(pixelate.look(), pixelate_edited.look(), "pixelate ignores direction and spread");
+
+        let zero = shadow.with_intensity(0);
+        assert_eq!(zero.look(), IconEffectLook::Off);
+        let off_key = FinalRasterKey::new(
+            RasterKey::new(&recipe, box_, ArtFrame::Full, "font-v1", 1),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            IconEffectLook::Off,
+            1,
+        );
+        let zero_key = FinalRasterKey::new(
+            RasterKey::new(&recipe, box_, zero.frame(), "font-v1", 1),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            zero.look(),
+            1,
+        );
+        assert_eq!(off_key, zero_key, "intensity zero canonicalizes to off");
+    }
+
+    #[test]
+    fn effect_change_keeps_coverage_and_settled_pixels_and_reuses_the_other_variant() {
+        let mut cache = IconCache::new(4);
+        let recipe = recipe();
+        let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
+        let shadow = IconEffectSettings::default().with_effect(IconEffect::Shadow).look();
+        let glow = IconEffectSettings::default().with_effect(IconEffect::Glow).look();
+        let coverage_key = |look: IconEffectLook| RasterKey::new(&recipe, pixel_box, look.frame(), "font-v1", 1);
+        let final_key = |look: IconEffectLook| {
+            FinalRasterKey::new(
+                coverage_key(look),
+                Color::from_rgb(1, 2, 3),
+                Color::from_rgb(4, 5, 6),
+                RasterTransparency::Flatten,
+                look,
+                1,
+            )
+        };
+        let request = |look: IconEffectLook, generation| IconEvent::Request {
+            key: coverage_key(look),
+            recipe: recipe.clone(),
+            pixel_box,
+            tint: Color::from_rgb(1, 2, 3),
+            background: Color::from_rgb(4, 5, 6),
+            transparency: RasterTransparency::Flatten,
+            look,
+            generation,
+        };
+        cache.transition(request(shadow, 0));
+        let id = request_id_for(&cache, &final_key(shadow));
+        cache.transition(IconEvent::CoverageReady {
+            key: coverage_key(shadow),
+            coverage: Coverage::test_fixture(32, 32),
+        });
+        cache.transition(IconEvent::RenderStarted { key: final_key(shadow), generation: 0, request_id: id });
+        cache.transition(IconEvent::RenderFinished {
+            key: final_key(shadow),
+            generation: 0,
+            request_id: id,
+            pixels: pixels(32, 32),
+        });
+        assert_eq!(cache.coverage_count(), 1);
+        assert_eq!(cache.final_pixel_count(), 1);
+
+        let changed = cache.transition(IconEvent::EffectChanged { generation: 1 });
+        assert!(changed.changed());
+        assert_eq!(cache.generation(), 1);
+        assert_eq!(cache.coverage_count(), 1, "coverage stays");
+        assert_eq!(cache.final_pixel_count(), 1, "the shadow variant stays settled");
+        assert!(matches!(cache.record(&final_key(shadow)), Some(super::CacheRecord::Ready { .. })));
+
+        cache.transition(request(glow, 1));
+        let glow_id = request_id_for(&cache, &final_key(glow));
+        cache.transition(IconEvent::RenderStarted { key: final_key(glow), generation: 1, request_id: glow_id });
+        cache.transition(IconEvent::RenderFinished {
+            key: final_key(glow),
+            generation: 1,
+            request_id: glow_id,
+            pixels: pixels(32, 32),
+        });
+        assert_eq!(cache.coverage_count(), 1, "the frame is shared across active effects");
+        assert_eq!(cache.final_pixel_count(), 2);
+
+        cache.transition(IconEvent::EffectChanged { generation: 2 });
+        assert!(cache.final_pixels(&final_key(shadow)).is_some());
+        cache.transition(request(shadow, 2));
+        assert_eq!(cache.diagnostics().cache_hits(), 1, "switching back reuses the shadow variant");
+    }
+
+    #[test]
+    fn a_fallback_raster_carries_the_active_effect_look() {
+        let mut engine = super::IconEngine::new(4).expect("the bundled font loads");
+        let recipe =
+            IconRecipe::ProceduralFile { extension: String::new(), category: crate::icons::FileCategory::Generic };
+        let look = IconEffectSettings::default().with_effect(IconEffect::Shadow).look();
+        let pixel_box = PixelBox::new(32, 32).expect("the size is valid");
+        let tint = Color::from_rgb(200, 120, 60);
+        let background = Color::from_rgb(10, 20, 30);
+        let coverage = Coverage::test_fixture(32, 32);
+        let pixels = RgbaPixels::test_fixture(32, 32);
+        let finished = engine.finish_fallback(FallbackRaster {
+            recipe: recipe.clone(),
+            pixel_box,
+            tint,
+            background,
+            transparency: RasterTransparency::Flatten,
+            look,
+            coverage,
+            pixels,
+        });
+        assert!(finished);
+        let key = FinalRasterKey::new(
+            RasterKey::new(
+                &recipe,
+                pixel_box,
+                look.frame(),
+                crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+                super::RENDERER_VERSION,
+            ),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            look,
+            super::RENDERER_VERSION,
+        );
+        assert!(matches!(engine.cache().record(&key), Some(super::CacheRecord::Ready { .. })));
+
+        let off_key = FinalRasterKey::new(
+            RasterKey::new(
+                &recipe,
+                pixel_box,
+                ArtFrame::Full,
+                crate::icons::glyph::BUNDLED_FONT_CACHE_SALT,
+                super::RENDERER_VERSION,
+            ),
+            tint,
+            background,
+            RasterTransparency::Flatten,
+            IconEffectLook::Off,
+            super::RENDERER_VERSION,
+        );
+        assert!(engine.cache().record(&off_key).is_none(), "the fallback did not use the off look");
+    }
+
+    #[test]
     fn the_final_key_ignores_background_in_alpha_mode() {
         let recipe = recipe();
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
@@ -121,6 +317,7 @@ mod tests {
             Color::from_rgb(1, 2, 3),
             Color::from_rgb(4, 5, 6),
             RasterTransparency::Alpha,
+            IconEffectLook::Off,
             1,
         );
         let second = FinalRasterKey::new(
@@ -128,6 +325,7 @@ mod tests {
             Color::from_rgb(1, 2, 3),
             Color::from_rgb(40, 50, 60),
             RasterTransparency::Alpha,
+            IconEffectLook::Off,
             1,
         );
 
@@ -148,6 +346,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
@@ -178,6 +377,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         assert_eq!(cache.record_count(), 1);
@@ -192,6 +392,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 1,
         });
 
@@ -214,13 +415,11 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
-        cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
-        });
+        cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(32, 32) });
         cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id });
         cache.transition(IconEvent::RenderFinished {
             key: record_key.clone(),
@@ -248,6 +447,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 1,
         });
         assert!(outcome.changed());
@@ -269,14 +469,13 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 1,
         });
         let request_id = request_id(&cache, &key);
 
-        let stored = cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
-        });
+        let stored =
+            cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(32, 32) });
         assert!(stored.changed());
         assert_eq!(cache.coverage_count(), 0);
 
@@ -307,6 +506,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 1,
         });
         let request_id = request_id(&cache, &key);
@@ -354,6 +554,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
@@ -378,13 +579,16 @@ mod tests {
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
 
-        cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
-        });
+        cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(32, 32) });
         for tint in [Color::from_rgb(1, 2, 3), Color::from_rgb(20, 30, 40)] {
-            let record =
-                FinalRasterKey::new(key.clone(), tint, Color::from_rgb(4, 5, 6), RasterTransparency::Flatten, 1);
+            let record = FinalRasterKey::new(
+                key.clone(),
+                tint,
+                Color::from_rgb(4, 5, 6),
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            );
             cache.transition(IconEvent::Request {
                 key: key.clone(),
                 recipe: recipe.clone(),
@@ -392,6 +596,7 @@ mod tests {
                 tint,
                 background: Color::from_rgb(4, 5, 6),
                 transparency: RasterTransparency::Flatten,
+                look: IconEffectLook::Off,
                 generation: 0,
             });
             let request_id = request_id_for(&cache, &record);
@@ -434,45 +639,64 @@ mod tests {
         let other_size = PixelBox::new(33, 32).expect("the size should be valid");
         let tint = Color::from_rgb(1, 2, 3);
         let background = Color::from_rgb(4, 5, 6);
-        let base = RasterKey::new(&rust, size, "font-v1", 1);
+        let base = RasterKey::new(&rust, size, ArtFrame::Full, "font-v1", 1);
         let keys = [
-            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Flatten, 1),
+            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Flatten, IconEffectLook::Off, 1),
             FinalRasterKey::new(
-                RasterKey::new(&python, size, "font-v1", 1),
+                RasterKey::new(&python, size, ArtFrame::Full, "font-v1", 1),
                 tint,
                 background,
                 RasterTransparency::Flatten,
+                IconEffectLook::Off,
                 1,
             ),
             FinalRasterKey::new(
-                RasterKey::new(&outline, size, "font-v1", 1),
+                RasterKey::new(&outline, size, ArtFrame::Full, "font-v1", 1),
                 tint,
                 background,
                 RasterTransparency::Flatten,
+                IconEffectLook::Off,
                 1,
             ),
             FinalRasterKey::new(
-                RasterKey::new(&rust, other_size, "font-v1", 1),
+                RasterKey::new(&rust, other_size, ArtFrame::Full, "font-v1", 1),
                 tint,
                 background,
                 RasterTransparency::Flatten,
-                1,
-            ),
-            FinalRasterKey::new(base.clone(), Color::from_rgb(7, 8, 9), background, RasterTransparency::Flatten, 1),
-            FinalRasterKey::new(base.clone(), tint, Color::from_rgb(9, 10, 11), RasterTransparency::Flatten, 1),
-            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Alpha, 1),
-            FinalRasterKey::new(
-                RasterKey::new(&rust, size, "font-v2", 1),
-                tint,
-                background,
-                RasterTransparency::Flatten,
+                IconEffectLook::Off,
                 1,
             ),
             FinalRasterKey::new(
-                RasterKey::new(&rust, size, "font-v1", 2),
+                base.clone(),
+                Color::from_rgb(7, 8, 9),
+                background,
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            ),
+            FinalRasterKey::new(
+                base.clone(),
+                tint,
+                Color::from_rgb(9, 10, 11),
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            ),
+            FinalRasterKey::new(base.clone(), tint, background, RasterTransparency::Alpha, IconEffectLook::Off, 1),
+            FinalRasterKey::new(
+                RasterKey::new(&rust, size, ArtFrame::Full, "font-v2", 1),
                 tint,
                 background,
                 RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            ),
+            FinalRasterKey::new(
+                RasterKey::new(&rust, size, ArtFrame::Full, "font-v1", 2),
+                tint,
+                background,
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
                 1,
             ),
         ];
@@ -494,6 +718,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         assert!(request.changed());
@@ -526,10 +751,8 @@ mod tests {
             cache.transition(IconEvent::RenderStarted { key: record_key.clone(), generation: 0, request_id: 1 });
         assert_eq!(missing.reason(), TransitionReason::InvalidTransition);
 
-        let wrong_coverage = cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(16, 16),
-        });
+        let wrong_coverage =
+            cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(16, 16) });
         assert_eq!(wrong_coverage.reason(), TransitionReason::InvalidTransition);
 
         let mismatched = cache.transition(IconEvent::Request {
@@ -542,6 +765,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         assert_eq!(mismatched.reason(), TransitionReason::InvalidTransition);
@@ -553,6 +777,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let wrong_id =
@@ -578,10 +803,7 @@ mod tests {
         let pixel_box = PixelBox::new(32, 32).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
         let record_key = record_key(&key);
-        cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(32, 32),
-        });
+        cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(32, 32) });
         cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe,
@@ -589,6 +811,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id(&cache, &key);
@@ -631,6 +854,7 @@ mod tests {
                 tint: Color::from_rgb(1, 2, 3),
                 background: Color::from_rgb(4, 5, 6),
                 transparency: RasterTransparency::Flatten,
+                look: IconEffectLook::Off,
                 generation: 0,
             });
             if let Some(super::CacheRecord::Queued { request }) = cache.record(&record_key) {
@@ -657,10 +881,7 @@ mod tests {
         for width in [32, 33, 34] {
             let size = PixelBox::new(width, 32).expect("the size should be valid");
             let key = key(&recipe, size);
-            cache.transition(IconEvent::CoverageReady {
-                key,
-                coverage: crate::icons::raster::Coverage::test_fixture(width, 32),
-            });
+            cache.transition(IconEvent::CoverageReady { key, coverage: Coverage::test_fixture(width, 32) });
         }
 
         assert_eq!(cache.coverage_count(), 2);
@@ -675,8 +896,14 @@ mod tests {
         let key = key(&recipe, pixel_box);
 
         for tint in [Color::from_rgb(1, 2, 3), Color::from_rgb(4, 5, 6), Color::from_rgb(7, 8, 9)] {
-            let record =
-                FinalRasterKey::new(key.clone(), tint, Color::from_rgb(10, 11, 12), RasterTransparency::Flatten, 1);
+            let record = FinalRasterKey::new(
+                key.clone(),
+                tint,
+                Color::from_rgb(10, 11, 12),
+                RasterTransparency::Flatten,
+                IconEffectLook::Off,
+                1,
+            );
             cache.transition(IconEvent::Request {
                 key: key.clone(),
                 recipe: recipe.clone(),
@@ -684,6 +911,7 @@ mod tests {
                 tint,
                 background: Color::from_rgb(10, 11, 12),
                 transparency: RasterTransparency::Flatten,
+                look: IconEffectLook::Off,
                 generation: 0,
             });
             let request_id = request_id_for(&cache, &record);
@@ -708,10 +936,7 @@ mod tests {
         let pixel_box = PixelBox::new(8, 8).expect("the size should be valid");
         let key = key(&recipe, pixel_box);
         let record_key = record_key(&key);
-        cache.transition(IconEvent::CoverageReady {
-            key: key.clone(),
-            coverage: crate::icons::raster::Coverage::test_fixture(8, 8),
-        });
+        cache.transition(IconEvent::CoverageReady { key: key.clone(), coverage: Coverage::test_fixture(8, 8) });
         cache.transition(IconEvent::Request {
             key: key.clone(),
             recipe,
@@ -719,6 +944,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id_for(&cache, &record_key);
@@ -748,6 +974,7 @@ mod tests {
             tint: Color::from_rgb(1, 2, 3),
             background: Color::from_rgb(4, 5, 6),
             transparency: RasterTransparency::Flatten,
+            look: IconEffectLook::Off,
             generation: 0,
         });
         let request_id = request_id_for(&cache, &record_key);

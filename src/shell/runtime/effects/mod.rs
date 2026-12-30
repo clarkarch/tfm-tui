@@ -7,6 +7,7 @@ pub(super) mod context;
 pub(super) mod dialog;
 pub(super) mod files;
 pub(super) mod focus;
+pub(super) mod icon;
 pub(super) mod inline;
 pub(super) mod layout;
 pub(super) mod menu;

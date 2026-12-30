@@ -303,6 +303,7 @@ impl ShellRuntime {
         let (visible, corner) = (runtime.state.overlay().visible(), runtime.state.overlay().corner());
         effects::overlay::apply(&mut runtime, app, visible, corner);
         let _ = effects::post::refresh(&mut runtime);
+        effects::icon::sync(&mut runtime, app);
         runtime.sync_file_area(app);
         runtime.sync_watch(app);
         let restored = runtime.state.restore_session() && !target.explicit && runtime.restore_session(app);

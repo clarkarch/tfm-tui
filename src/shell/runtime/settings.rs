@@ -420,6 +420,7 @@ impl ShellRuntime {
             }
             ConfigChange::Fun(_) => {
                 super::effects::post::sync(self, cx.app());
+                super::effects::icon::sync(self, cx.app());
                 self.sync_menu();
             }
             ConfigChange::StreamedLoading(_) | ConfigChange::ContextMenuDocument(_) => self.sync_menu(),

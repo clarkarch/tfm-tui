@@ -8323,6 +8323,96 @@ mod tests {
     }
 
     #[test]
+    fn boot_applies_the_saved_icon_effect() {
+        use crate::config::{FunSettings, IconEffect, IconEffectSettings};
+
+        let app = TestApp::new(120, 24);
+        let proxy = app.proxy();
+        let tree = TempTree::new();
+        let target = tree.target();
+        let settings = ThemeSettings::default();
+        let icon_effect = IconEffectSettings::default().with_effect(IconEffect::Shadow);
+        let runtime = ShellRuntime::new(
+            &app,
+            &target,
+            &proxy,
+            ShellStartup {
+                settings: &settings,
+                ui: crate::config::UiSettings::default(),
+                sidebar: crate::config::SidebarSettings::default(),
+                icons: IconSettings::default(),
+                browser: BrowserSettings::default(),
+                behavior: crate::config::BehaviorSettings::default(),
+                preview: crate::config::PreviewSettings::default(),
+                terminal: crate::config::TerminalSettings::default(),
+                status_bar: crate::config::StatusBarSettings::default(),
+                advanced: crate::config::AdvancedSettings::default(),
+                performance: crate::config::PerformanceSettings::default(),
+                notifications: crate::config::NotificationSettings::default(),
+                context_menu: crate::config::ContextMenuSettings::default(),
+                keys: KeyConfig::default(),
+                startup_notice: None,
+                config_location: None,
+                places: Some(tree.places()),
+                root_label: RootLabel::Fixed("Root".to_owned()),
+                devices_probe: false,
+                animations: crate::config::AnimationSettings::default(),
+                fun: FunSettings::with_icon_effect(crate::config::PostEffect::None, false, 50, icon_effect),
+                listing_backend: Arc::new(SystemListingBackend::default()),
+            },
+        );
+        assert_eq!(runtime.icon_runtime.icon_effect(), icon_effect);
+        assert!(runtime.icon_runtime.generation() > 0, "boot applies the effect once");
+    }
+
+    #[test]
+    fn a_fun_config_change_updates_the_icon_runtime_and_post_only_changes_no_op() {
+        use crate::config::{IconEffect, IconEffectSettings};
+
+        let app = TestApp::new(120, 24);
+        let tree = TempTree::new();
+        let path = tree.root.join("config.toml");
+        std::fs::write(&path, "[fun]\nicon-effect = \"none\"\n").expect("the initial config writes");
+        let runtime = thumbnail_runtime(&app, &tree);
+        {
+            let mut runtime = runtime.borrow_mut();
+            runtime.writer =
+                Some(Arc::new(ConfigWriter::new(ConfigLocation { path: path.clone(), origin: ConfigOrigin::Default })));
+            runtime.start_config_watch(&app);
+        }
+        let before = runtime.borrow().icon_runtime.generation();
+        std::fs::write(&path, "[fun]\nicon-effect = \"shadow\"\n").expect("the icon effect writes");
+
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().icon_runtime.icon_effect().effect() == IconEffect::Shadow
+            }),
+            "the live reload applies the icon effect"
+        );
+        let expected = IconEffectSettings::default().with_effect(IconEffect::Shadow);
+        assert_eq!(runtime.borrow().icon_runtime.icon_effect(), expected);
+        let changed = runtime.borrow().icon_runtime.generation();
+        assert!(changed > before, "the icon effect change repaints through a new generation");
+        assert_eq!(
+            runtime.borrow().state.fun().icon_effect().effect(),
+            IconEffect::Shadow,
+            "the Fun state holds the loaded icon effect"
+        );
+        std::fs::write(&path, "[fun]\nicon-effect = \"shadow\"\nanimated-effect = true\n")
+            .expect("the post-only change writes");
+        assert!(
+            app.wait_until(Duration::from_secs(5), || {
+                app.advance(Duration::from_millis(200));
+                runtime.borrow().state.fun().animated()
+            }),
+            "the live reload applies the post-only change"
+        );
+        assert_eq!(runtime.borrow().icon_runtime.icon_effect(), expected, "a post-only change keeps the icon effect");
+        assert_eq!(runtime.borrow().icon_runtime.generation(), changed, "the unchanged icon setter is a no-op");
+    }
+
+    #[test]
     fn the_resize_gate_hides_the_handles_and_a_press_then_starts_nothing() {
         use crate::shell::resize::ResizeEdge;
 

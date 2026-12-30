@@ -19,6 +19,8 @@
 //! - A render finish accepts matching pixels for a rendering key.
 //! - A render failure accepts a matching error for a rendering key.
 //! - A theme change invalidates affected final pixels but keeps coverage.
+//! - An icon effect change advances the generation while keeping coverage and
+//!   settled final variants.
 //! - A pixel-size, icon-size, or explicit invalidation event advances the
 //!   generation and discards work from older generations.
 //!
@@ -29,6 +31,7 @@
 //! - A failed render never becomes successful without a new request.
 //! - A result from an older generation is discarded.
 //! - A theme change keeps reusable glyph coverage.
+//! - An icon effect change keeps reusable coverage and settled final variants.
 //! - A size change creates size-specific cache keys.
 //! - Every cache key names every input that can change its pixels.
 //! - A failed raster never claims that pixels were painted.
@@ -37,6 +40,7 @@
 
 pub mod catalog;
 pub mod disk;
+pub mod effect;
 pub mod folder;
 pub mod glyph;
 pub mod raster;

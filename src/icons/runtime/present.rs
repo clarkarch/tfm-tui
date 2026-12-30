@@ -1,5 +1,6 @@
 //! Presenting one icon request through the cache, disk tier, and workers.
 
+use super::super::effect::IconEffectLook;
 use super::super::raster::{PixelBox, RgbaPixels};
 use super::super::state::{FinalRasterKey, IconEngine, LookupOutcome};
 use super::super::view::{IconView, MountOutcome};
@@ -29,6 +30,8 @@ pub(super) struct IconPaint {
     pub(super) background: Color,
     /// Whether the placement opts out of the scrim's own opacity.
     pub(super) exempt_from_dim: bool,
+    /// The canonical icon effect look.
+    pub(super) look: IconEffectLook,
 }
 
 /// What one present pass should do after its cache lookup.
@@ -108,7 +111,14 @@ impl IconRuntime {
         // the cell background after paint, just like its neighbours.
         let opaque = matches!(transparency, RasterTransparency::Flatten);
         let surface = (floating || (shade.is_some() && opaque)).then(|| request.background());
-        IconPaint { transparency, surface, tint, background, exempt_from_dim: floating || shade.is_some() }
+        IconPaint {
+            transparency,
+            surface,
+            tint,
+            background,
+            exempt_from_dim: floating || shade.is_some(),
+            look: self.icon_effect.look(),
+        }
     }
 
     /// Render one recipe and mount the selected presentation.
@@ -171,6 +181,7 @@ impl IconRuntime {
         let tint = paint.tint;
         let background = paint.background;
         let raster_transparency = paint.transparency;
+        let look = paint.look;
         let settled = matches!(self.settlement, ProtocolSettlement::Settled);
         let (generation, step) = {
             let RuntimeBackend::Ready { engine, .. } = &mut self.backend else {
@@ -196,16 +207,18 @@ impl IconRuntime {
             // as a primary cache hit.
             let fallback = procedural_fallback_recipe(request.recipe());
             let retrying_fallback =
-                engine.last_failed(request.recipe(), pixel_box, tint, background, raster_transparency);
+                engine.last_failed(request.recipe(), pixel_box, tint, background, raster_transparency, look);
             let selected = if retrying_fallback { &fallback } else { request.recipe() };
-            let mut outcome = engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, false);
+            let mut outcome =
+                engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, look, false);
             // A cancelled request can leave its cache record queued with no job
             // behind it, so a join against a dead request id is retried as new.
             if async_workers
                 && let LookupOutcome::Join { request_id, .. } = &outcome
                 && !self.pending.contains_key(request_id)
             {
-                outcome = engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, true);
+                outcome =
+                    engine.lookup_resolved(selected, pixel_box, tint, background, raster_transparency, look, true);
             }
             match outcome {
                 LookupOutcome::Hit(pixels) => {
@@ -220,6 +233,7 @@ impl IconRuntime {
                         tint,
                         background,
                         raster_transparency,
+                        look,
                         request_id,
                         stamped,
                     ) {
@@ -238,6 +252,7 @@ impl IconRuntime {
                         tint,
                         background,
                         raster_transparency,
+                        look,
                         request_id,
                         stamped,
                     );
@@ -250,7 +265,7 @@ impl IconRuntime {
                         match tier.read_coverage(record_key.coverage()) {
                             Ok(Some(coverage)) => {
                                 let rasterizer = engine.rasterizer();
-                                match rasterizer.finalize(coverage.clone(), tint, background, raster_transparency) {
+                                match rasterizer.finalize(&coverage, tint, background, raster_transparency, look) {
                                     Ok(pixels) => {
                                         if !engine.start(&record_key, stamped, request_id) {
                                             return Err(IconRuntimeError::StaleGeneration);
@@ -287,6 +302,7 @@ impl IconRuntime {
                             tint,
                             background,
                             raster_transparency,
+                            look,
                         ) {
                             Ok((coverage, pixels)) => {
                                 if !engine.finish(&record_key, stamped, request_id, coverage.clone(), pixels.clone()) {
@@ -305,6 +321,7 @@ impl IconRuntime {
                                     tint,
                                     background,
                                     raster_transparency,
+                                    look,
                                     false,
                                 ) {
                                     LookupOutcome::Hit(pixels) => {
@@ -323,6 +340,7 @@ impl IconRuntime {
                                             tint,
                                             background,
                                             raster_transparency,
+                                            look,
                                         ) {
                                             Ok(pair) => pair,
                                             Err(error) => {
@@ -361,6 +379,7 @@ impl IconRuntime {
                     tint,
                     background,
                     transparency: raster_transparency,
+                    look,
                     generation,
                     live: RasterToken::new(),
                 };
@@ -489,17 +508,19 @@ impl IconRuntime {
 }
 
 /// Finalize cached coverage for one request and settle the mount.
+#[allow(clippy::too_many_arguments, reason = "the helper names one complete finalization request")]
 fn cached_coverage_pixels(
     engine: &mut IconEngine,
     key: &FinalRasterKey,
     tint: Color,
     background: Color,
     transparency: RasterTransparency,
+    look: IconEffectLook,
     request_id: u64,
     generation: u64,
 ) -> Option<RgbaPixels> {
     let coverage = engine.cached_coverage(key.coverage())?;
-    let pixels = engine.rasterizer().finalize(coverage.clone(), tint, background, transparency).ok()?;
+    let pixels = engine.rasterizer().finalize(&coverage, tint, background, transparency, look).ok()?;
     if !engine.start(key, generation, request_id) {
         return None;
     }

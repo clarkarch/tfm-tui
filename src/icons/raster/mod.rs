@@ -2,12 +2,15 @@
 
 mod alpha;
 mod badge;
+mod effect;
 mod errors;
+mod mask;
+mod palette;
 mod pixels;
 mod rasterizer;
 
 #[cfg(test)]
-use alpha::{alpha_bounds, art_box, crop_alpha, fit_dimensions, resample_alpha};
+use alpha::{alpha_bounds, crop_alpha, fit_dimensions, glyph_art_box, procedural_art_box, resample_alpha};
 pub use errors::RasterError;
 pub use pixels::{Coverage, PixelBox, RgbaPixels};
 pub use rasterizer::{Rasterizer, procedural_badge_text};
@@ -19,13 +22,18 @@ fn pixel_float(value: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Coverage, PixelBox, Rasterizer, alpha_bounds, art_box, crop_alpha, fit_dimensions, procedural_badge_text,
-        resample_alpha,
+        Coverage, PixelBox, Rasterizer, alpha_bounds, crop_alpha, fit_dimensions, glyph_art_box, procedural_art_box,
+        procedural_badge_text, resample_alpha,
     };
     use crate::icons::catalog::Catalog;
+    use crate::icons::effect::{ArtFrame, IconEffectLook};
     use crate::icons::glyph::BundledFont;
     use crate::icons::{IconRecipe, RasterTransparency};
     use crate::theme::Color;
+
+    fn no_effect() -> IconEffectLook {
+        IconEffectLook::Off
+    }
 
     fn rasterizer() -> Rasterizer {
         Rasterizer::new(BundledFont::load().expect("the bundled font should load"))
@@ -54,7 +62,7 @@ mod tests {
     #[test]
     fn a_glyph_produces_nonzero_coverage() {
         let coverage = rasterizer()
-            .coverage(&rust_recipe(), PixelBox::new(32, 32).expect("the size should be valid"))
+            .coverage(&rust_recipe(), PixelBox::new(32, 32).expect("the size should be valid"), ArtFrame::Full)
             .expect("the glyph should rasterize");
 
         assert!(!coverage.is_empty());
@@ -70,10 +78,11 @@ mod tests {
         let IconRecipe::Glyph { codepoint, .. } = recipe else {
             panic!("the Rust recipe should be a glyph");
         };
-        let coverage = rasterizer.coverage(&recipe, pixel_box).expect("the glyph should rasterize");
+        let coverage = rasterizer.coverage(&recipe, pixel_box, ArtFrame::Full).expect("the glyph should rasterize");
         let bounds =
             alpha_bounds(coverage.alpha(), coverage.width(), coverage.height()).expect("the glyph should be visible");
-        let (art_width, art_height) = art_box(pixel_box);
+        let art = glyph_art_box(pixel_box, ArtFrame::Full);
+        let (art_width, art_height) = (art.width, art.height);
         assert!(bounds.x >= pixel_box.width.saturating_sub(art_width) / 2);
         assert!(bounds.y >= pixel_box.height.saturating_sub(art_height) / 2);
         assert!(bounds.x.saturating_add(bounds.width) <= pixel_box.width - (pixel_box.width - art_width) / 2);
@@ -106,7 +115,7 @@ mod tests {
     #[test]
     fn a_small_glyph_keeps_antialiased_edge_coverage() {
         let coverage = rasterizer()
-            .coverage(&rust_recipe(), PixelBox::new(16, 16).expect("the size should be valid"))
+            .coverage(&rust_recipe(), PixelBox::new(16, 16).expect("the size should be valid"), ArtFrame::Full)
             .expect("the glyph should rasterize");
         let partial = coverage.alpha().iter().filter(|alpha| **alpha > 0 && **alpha < 255).count();
 
@@ -130,6 +139,7 @@ mod tests {
                 Color::from_rgb(200, 40, 20),
                 Color::from_rgb(10, 10, 10),
                 RasterTransparency::Alpha,
+                no_effect(),
             )
             .expect("the glyph should rasterize");
         let second = rasterizer
@@ -139,6 +149,7 @@ mod tests {
                 Color::from_rgb(20, 180, 220),
                 Color::from_rgb(10, 10, 10),
                 RasterTransparency::Alpha,
+                no_effect(),
             )
             .expect("the glyph should rasterize");
 
@@ -164,6 +175,7 @@ mod tests {
                 Color::from_rgb(200, 40, 20),
                 Color::from_rgb(10, 10, 10),
                 RasterTransparency::Flatten,
+                no_effect(),
             )
             .expect("the glyph should rasterize");
 
@@ -195,6 +207,7 @@ mod tests {
                 Color::from_rgb(200, 40, 20),
                 Color::from_rgb(10, 10, 10),
                 RasterTransparency::Alpha,
+                no_effect(),
             )
             .expect("the glyph should rasterize");
 
@@ -213,6 +226,7 @@ mod tests {
                         category: crate::icons::FileCategory::Generic,
                     },
                     PixelBox::new(width, height).expect("the size should be valid"),
+                    ArtFrame::Full,
                 )
                 .expect("the procedural icon should rasterize");
 
@@ -231,6 +245,7 @@ mod tests {
                     category: crate::icons::FileCategory::Generic,
                 },
                 pixel_box,
+                ArtFrame::Full,
             )
             .expect("the generic procedural icon should rasterize");
         let image = rasterizer
@@ -240,6 +255,7 @@ mod tests {
                     category: crate::icons::FileCategory::Image,
                 },
                 pixel_box,
+                ArtFrame::Full,
             )
             .expect("the image procedural icon should rasterize");
 
@@ -254,9 +270,40 @@ mod tests {
     }
 
     #[test]
+    fn effect_frame_insets_glyph_and_procedural_art_inside_the_inner_box() {
+        let rasterizer = rasterizer();
+        let pixel_box = PixelBox::new(48, 32).expect("the size should be valid");
+        let glyph_full = rasterizer.coverage(&rust_recipe(), pixel_box, ArtFrame::Full).expect("glyph");
+        let glyph_inset = rasterizer.coverage(&rust_recipe(), pixel_box, ArtFrame::EffectInset).expect("glyph");
+        let glyph_bounds =
+            alpha_bounds(glyph_inset.alpha(), glyph_inset.width(), glyph_inset.height()).expect("visible");
+        let inner = glyph_art_box(pixel_box, ArtFrame::EffectInset);
+        assert!(glyph_bounds.x >= inner.x);
+        assert!(glyph_bounds.y >= inner.y);
+        assert!(glyph_bounds.x + glyph_bounds.width <= inner.x + inner.width);
+        assert!(glyph_bounds.y + glyph_bounds.height <= inner.y + inner.height);
+        assert_ne!(glyph_full.alpha(), glyph_inset.alpha());
+
+        let procedural =
+            IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: crate::icons::FileCategory::Code };
+        let full = rasterizer.coverage(&procedural, pixel_box, ArtFrame::Full).expect("procedural");
+        let inset = rasterizer.coverage(&procedural, pixel_box, ArtFrame::EffectInset).expect("procedural");
+        let bounds = alpha_bounds(inset.alpha(), inset.width(), inset.height()).expect("visible");
+        let inner = procedural_art_box(pixel_box, ArtFrame::EffectInset);
+        assert!(bounds.x >= inner.x);
+        assert!(bounds.y >= inner.y);
+        assert!(bounds.x + bounds.width <= inner.x + inner.width);
+        assert!(bounds.y + bounds.height <= inner.y + inner.height);
+        assert!(bounds.x > 0 || bounds.y > 0, "the inset art is centered inside the slot");
+        assert_ne!(full.alpha(), inset.alpha());
+        let full_procedural = rasterizer.coverage(&procedural, pixel_box, ArtFrame::Full).expect("procedural");
+        assert_eq!(full.alpha(), full_procedural.alpha(), "full frame is stable");
+    }
+
+    #[test]
     fn normalized_coverage_stays_inside_the_canvas() {
         let coverage: Coverage = rasterizer()
-            .coverage(&rust_recipe(), PixelBox::new(48, 32).expect("the size should be valid"))
+            .coverage(&rust_recipe(), PixelBox::new(48, 32).expect("the size should be valid"), ArtFrame::Full)
             .expect("the glyph should rasterize");
 
         assert_eq!(coverage.alpha().len(), 48 * 32);

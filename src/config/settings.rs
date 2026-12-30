@@ -899,7 +899,7 @@ mod tests {
 
         let rows = model().rows("", &context(UiStyle::Solid), None);
 
-        assert_eq!(rows.len(), 192);
+        assert_eq!(rows.len(), 193);
         // Appearance leads, and the file-view preferences follow the theme rows.
         let leading: Vec<SettingsRowId> = rows.iter().take(14).map(|row| row.id).collect();
         assert_eq!(
@@ -2143,29 +2143,86 @@ mod tests {
     #[test]
     fn the_fun_category_gates_its_rows_on_a_selected_effect() {
         use crate::config::schema::{FunKey, SettingsCategory};
-        use crate::config::{FunSettings, PostEffect};
+        use crate::config::{FunSettings, IconEffect, IconEffectDirection, IconEffectSettings, PostEffect};
 
         let none = context(UiStyle::Solid);
         let rows = model().rows("", &none, Some(SettingsCategory::Fun));
-        assert_eq!(rows.len(), 1, "none shows only the effect row");
+        assert_eq!(rows.len(), 2, "none shows the post effect and icon effect rows only");
         assert_eq!(rows[0].id, SettingsRowId::Fun(FunKey::PostProcessing));
+        assert_eq!(rows[1].id, SettingsRowId::Fun(FunKey::IconEffect));
 
         let selected = SettingsContext::new(SettingsInputs {
             fun: FunSettings::new(PostEffect::Scanlines, false, 50),
             ..inputs()
         });
         let rows = model().rows("", &selected, Some(SettingsCategory::Fun));
-        assert_eq!(rows.len(), 3, "an effect opens the mode and intensity rows");
-        let value = |id| rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows");
-        assert_eq!(value(SettingsRowId::Fun(FunKey::PostProcessing)), "Scanlines");
-        assert_eq!(value(SettingsRowId::Fun(FunKey::AnimatedEffect)), "Off");
-        assert_eq!(value(SettingsRowId::Fun(FunKey::Intensity)), "50%");
+        assert_eq!(rows.len(), 4, "a post effect opens the mode and intensity rows plus the icon effect row");
+        let value = |rows: &[super::SettingsRow], id| {
+            rows.iter().find(|row| row.id == id).map(|row| row.value.clone()).expect("the row shows")
+        };
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::PostProcessing)), "Scanlines");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::AnimatedEffect)), "Off");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::Intensity)), "50%");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffect)), "None");
+
+        let shadow = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::new(IconEffect::Shadow, 70, IconEffectDirection::UpLeft, 45, 9, true),
+            ),
+            ..inputs()
+        });
+        let rows = model().rows("", &shadow, Some(SettingsCategory::Fun));
+        assert_eq!(rows.len(), 6, "a shadow opens intensity, direction, spread, and rainbow");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffect)), "Shadow");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffectIntensity)), "70%");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffectDirection)), "up-left");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffectSpread)), "45%");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffectRainbow)), "On");
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::Fun(FunKey::IconEffectBlock)));
+
+        let glow = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::default().with_effect(IconEffect::Glow),
+            ),
+            ..inputs()
+        });
+        let rows = model().rows("", &glow, Some(SettingsCategory::Fun));
+        assert_eq!(rows.len(), 5, "glow opens intensity, spread, and rainbow, not direction or block");
+        assert!(rows.iter().any(|row| row.id == SettingsRowId::Fun(FunKey::IconEffectSpread)));
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::Fun(FunKey::IconEffectDirection)));
+
+        let pixelate = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::default().with_effect(IconEffect::Pixelate).with_block(9),
+            ),
+            ..inputs()
+        });
+        let rows = model().rows("", &pixelate, Some(SettingsCategory::Fun));
+        assert_eq!(rows.len(), 5, "pixelate opens intensity, block, and rainbow, not direction or spread");
+        assert_eq!(value(&rows, SettingsRowId::Fun(FunKey::IconEffectBlock)), "9 px");
+        assert!(!rows.iter().any(|row| row.id == SettingsRowId::Fun(FunKey::IconEffectSpread)));
+
+        let found = model().rows("up-left", &shadow, None);
+        assert!(
+            found.iter().any(|row| row.id == SettingsRowId::Fun(FunKey::IconEffectDirection)),
+            "the direction spelling is searchable"
+        );
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one test covers every Fun row control")]
     fn the_fun_rows_cycle_toggle_and_step() {
         use crate::config::schema::FunKey;
-        use crate::config::{FunChange, FunSettings, PostEffect};
+        use crate::config::{FunChange, FunSettings, IconEffect, IconEffectDirection, IconEffectSettings, PostEffect};
 
         let context = SettingsContext::new(SettingsInputs {
             fun: FunSettings::new(PostEffect::Scanlines, false, 50),
@@ -2217,6 +2274,179 @@ mod tests {
             ConfigChange::Fun(FunChange::Intensity(0)),
             "the intensity uses the shared bounded step"
         );
+
+        let icon = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::new(IconEffect::Shadow, 50, IconEffectDirection::DownRight, 30, 2, false),
+            ),
+            ..inputs()
+        });
+        let icon_changed =
+            |key, direction| model.adjust(SettingsRowId::Fun(key), direction, &icon).expect("adjusts").change;
+        assert_eq!(
+            icon_changed(FunKey::IconEffect, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffect(IconEffect::Glow))
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffect, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::IconEffect(IconEffect::None))
+        );
+        let icon_first = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::default().with_effect(IconEffect::None),
+            ),
+            ..inputs()
+        });
+        let icon_last = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::default()
+                    .with_effect(IconEffect::Chromatic)
+                    .with_intensity(100)
+                    .with_direction(IconEffectDirection::UpLeft)
+                    .with_spread(100)
+                    .with_block(16)
+                    .with_rainbow(true),
+            ),
+            ..inputs()
+        });
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffect), SettingDirection::Previous, &icon_first)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffect(IconEffect::Chromatic)),
+            "the icon effect list wraps backward"
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffect), SettingDirection::Next, &icon_last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffect(IconEffect::None)),
+            "the icon effect list wraps forward"
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectIntensity, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffectIntensity(60))
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectIntensity, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::IconEffectIntensity(40))
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectIntensity), SettingDirection::Next, &icon_last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectIntensity(0)),
+            "the icon intensity wraps at the top"
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectDirection, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffectDirection(IconEffectDirection::Down))
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectDirection, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::IconEffectDirection(IconEffectDirection::Right))
+        );
+        let up = SettingsContext::new(SettingsInputs {
+            fun: FunSettings::with_icon_effect(
+                PostEffect::None,
+                false,
+                50,
+                IconEffectSettings::default().with_effect(IconEffect::Shadow).with_direction(IconEffectDirection::Up),
+            ),
+            ..inputs()
+        });
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectDirection), SettingDirection::Previous, &up)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectDirection(IconEffectDirection::UpLeft)),
+            "the direction list wraps backward"
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectDirection), SettingDirection::Next, &icon_last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectDirection(IconEffectDirection::Up)),
+            "the direction list wraps forward"
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectSpread, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffectSpread(35))
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectSpread, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::IconEffectSpread(25))
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectSpread), SettingDirection::Next, &icon_last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectSpread(0)),
+            "the spread wraps at the top"
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectBlock, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffectBlock(3))
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectBlock, SettingDirection::Previous),
+            ConfigChange::Fun(FunChange::IconEffectBlock(1))
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectBlock), SettingDirection::Previous, &icon)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectBlock(1)),
+            "the block clamps at one"
+        );
+        assert_eq!(
+            model
+                .adjust(SettingsRowId::Fun(FunKey::IconEffectBlock), SettingDirection::Next, &icon_last)
+                .expect("adjusts")
+                .change,
+            ConfigChange::Fun(FunChange::IconEffectBlock(1)),
+            "the block wraps at sixteen"
+        );
+        assert_eq!(
+            icon_changed(FunKey::IconEffectRainbow, SettingDirection::Next),
+            ConfigChange::Fun(FunChange::IconEffectRainbow(true))
+        );
+
+        let mut settings = FunSettings::with_icon_effect(
+            PostEffect::None,
+            false,
+            50,
+            IconEffectSettings::default()
+                .with_effect(IconEffect::Chromatic)
+                .with_intensity(100)
+                .with_direction(IconEffectDirection::UpLeft)
+                .with_spread(100)
+                .with_block(16)
+                .with_rainbow(true),
+        );
+        settings.apply(FunChange::IconEffect(IconEffect::Gradient));
+        assert_eq!(settings.icon_effect().intensity(), 100, "hidden intensity stays stored");
+        assert_eq!(settings.icon_effect().direction(), IconEffectDirection::UpLeft, "hidden direction stays stored");
+        assert_eq!(settings.icon_effect().spread(), 100, "hidden spread stays stored");
+        assert_eq!(settings.icon_effect().block(), 16, "hidden block stays stored");
+        assert!(settings.icon_effect().rainbow(), "rainbow stays stored");
+        assert_eq!(settings.icon_effect().effect(), IconEffect::Gradient);
     }
 }
 

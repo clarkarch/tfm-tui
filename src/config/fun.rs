@@ -7,7 +7,8 @@
 //! - [`PostLook`]: the resolved pairing of an effect and a mode. It is `Off`,
 //!   `Still(effect)`, or `Animated(effect)`, and the two payloads are never
 //!   `None`.
-//! - [`FunSettings`]: the effect, the animated flag, and the intensity.
+//! - [`FunSettings`]: the post effect, its mode and intensity, and the icon
+//!   effect settings.
 //! - [`FunChange`]: one key paired with one correctly typed value.
 //!
 //! ## Invariants
@@ -21,6 +22,13 @@
 //!   non-`None` names.
 //! - [`PostEffect::is_animated`] reports whether the underlying `OpenTUI` filter
 //!   requests frames.
+//! - Icon effect settings are always a validated [`IconEffectSettings`]
+//!   snapshot.
+
+pub use crate::icons::effect::{
+    ICON_EFFECT_BLOCK_DEFAULT, ICON_EFFECT_BLOCK_RANGE, ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_INTENSITY_RANGE,
+    ICON_EFFECT_SPREAD_DEFAULT, ICON_EFFECT_SPREAD_RANGE, IconEffect, IconEffectDirection, IconEffectSettings,
+};
 
 /// The default post-processing intensity, the reference look.
 pub const FUN_INTENSITY_DEFAULT: u8 = 50;
@@ -39,11 +47,33 @@ pub enum FunKey {
     AnimatedEffect,
     /// The strength mapped into the effect.
     Intensity,
+    /// The selected icon effect.
+    IconEffect,
+    /// The overall icon effect strength.
+    IconEffectIntensity,
+    /// The icon effect direction.
+    IconEffectDirection,
+    /// The icon effect reach, thickness, blur, or offset.
+    IconEffectSpread,
+    /// The pixelate block size.
+    IconEffectBlock,
+    /// Whether effect-generated icon colors cycle hue.
+    IconEffectRainbow,
 }
 
 impl FunKey {
     /// Every field in schema order.
-    pub const ALL: [Self; 3] = [Self::PostProcessing, Self::AnimatedEffect, Self::Intensity];
+    pub const ALL: [Self; 9] = [
+        Self::PostProcessing,
+        Self::AnimatedEffect,
+        Self::Intensity,
+        Self::IconEffect,
+        Self::IconEffectIntensity,
+        Self::IconEffectDirection,
+        Self::IconEffectSpread,
+        Self::IconEffectBlock,
+        Self::IconEffectRainbow,
+    ];
 
     /// The field's TOML key.
     #[must_use]
@@ -52,6 +82,12 @@ impl FunKey {
             Self::PostProcessing => "post-processing",
             Self::AnimatedEffect => "animated-effect",
             Self::Intensity => "intensity",
+            Self::IconEffect => "icon-effect",
+            Self::IconEffectIntensity => "icon-effect-intensity",
+            Self::IconEffectDirection => "icon-effect-direction",
+            Self::IconEffectSpread => "icon-effect-spread",
+            Self::IconEffectBlock => "icon-effect-block",
+            Self::IconEffectRainbow => "icon-effect-rainbow",
         }
     }
 
@@ -62,6 +98,12 @@ impl FunKey {
             Self::PostProcessing => "Post-processing",
             Self::AnimatedEffect => "Animated",
             Self::Intensity => "Intensity",
+            Self::IconEffect => "Icon effect",
+            Self::IconEffectIntensity => "Icon intensity",
+            Self::IconEffectDirection => "Icon direction",
+            Self::IconEffectSpread => "Icon spread",
+            Self::IconEffectBlock => "Icon block",
+            Self::IconEffectRainbow => "Icon rainbow",
         }
     }
 
@@ -316,6 +358,18 @@ pub enum FunChange {
     AnimatedEffect(bool),
     /// Change the intensity in percent.
     Intensity(u8),
+    /// Change the selected icon effect.
+    IconEffect(IconEffect),
+    /// Change the icon effect intensity in percent.
+    IconEffectIntensity(u8),
+    /// Change the icon effect direction.
+    IconEffectDirection(IconEffectDirection),
+    /// Change the icon effect spread.
+    IconEffectSpread(u8),
+    /// Change the pixelate block size.
+    IconEffectBlock(u8),
+    /// Change whether effect colors cycle hue.
+    IconEffectRainbow(bool),
 }
 
 impl FunChange {
@@ -326,35 +380,72 @@ impl FunChange {
             Self::PostProcessing(_) => FunKey::PostProcessing,
             Self::AnimatedEffect(_) => FunKey::AnimatedEffect,
             Self::Intensity(_) => FunKey::Intensity,
+            Self::IconEffect(_) => FunKey::IconEffect,
+            Self::IconEffectIntensity(_) => FunKey::IconEffectIntensity,
+            Self::IconEffectDirection(_) => FunKey::IconEffectDirection,
+            Self::IconEffectSpread(_) => FunKey::IconEffectSpread,
+            Self::IconEffectBlock(_) => FunKey::IconEffectBlock,
+            Self::IconEffectRainbow(_) => FunKey::IconEffectRainbow,
         }
     }
 }
 
-/// The validated post-processing settings.
+/// The validated post-processing and icon effect settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunSettings {
     effect: PostEffect,
     animated: bool,
     intensity: u8,
+    icon_effect: IconEffectSettings,
 }
 
 impl Default for FunSettings {
     fn default() -> Self {
-        Self { effect: PostEffect::None, animated: false, intensity: FUN_INTENSITY_DEFAULT }
+        Self {
+            effect: PostEffect::None,
+            animated: false,
+            intensity: FUN_INTENSITY_DEFAULT,
+            icon_effect: IconEffectSettings::default(),
+        }
     }
 }
 
 impl FunSettings {
-    /// Build settings, clamping the intensity into its range.
+    /// Build post-processing settings with the default icon effect.
+    ///
+    /// Clamps the intensity into its range.
     #[must_use]
     pub fn new(effect: PostEffect, animated: bool, intensity: u8) -> Self {
-        Self { effect, animated, intensity: intensity.min(u8::try_from(FUN_INTENSITY_RANGE.1).unwrap_or(u8::MAX)) }
+        Self::with_icon_effect(effect, animated, intensity, IconEffectSettings::default())
+    }
+
+    /// Build settings with explicit icon effect settings, clamping the post
+    /// intensity into its range.
+    #[must_use]
+    pub fn with_icon_effect(
+        effect: PostEffect,
+        animated: bool,
+        intensity: u8,
+        icon_effect: IconEffectSettings,
+    ) -> Self {
+        Self {
+            effect,
+            animated,
+            intensity: intensity.min(u8::try_from(FUN_INTENSITY_RANGE.1).unwrap_or(u8::MAX)),
+            icon_effect,
+        }
     }
 
     /// The selected effect.
     #[must_use]
     pub const fn effect(self) -> PostEffect {
         self.effect
+    }
+
+    /// The validated icon effect settings.
+    #[must_use]
+    pub const fn icon_effect(self) -> IconEffectSettings {
+        self.icon_effect
     }
 
     /// Whether the selected effect is animated.
@@ -379,13 +470,31 @@ impl FunSettings {
         }
     }
 
-    /// Apply one validated change, clamping the intensity.
+    /// Apply one validated change, clamping every numeric field.
     pub fn apply(&mut self, change: FunChange) {
         match change {
             FunChange::PostProcessing(effect) => self.effect = effect,
             FunChange::AnimatedEffect(animated) => self.animated = animated,
             FunChange::Intensity(intensity) => {
                 self.intensity = intensity.min(u8::try_from(FUN_INTENSITY_RANGE.1).unwrap_or(u8::MAX));
+            }
+            FunChange::IconEffect(effect) => {
+                self.icon_effect = self.icon_effect.with_effect(effect);
+            }
+            FunChange::IconEffectIntensity(intensity) => {
+                self.icon_effect = self.icon_effect.with_intensity(intensity);
+            }
+            FunChange::IconEffectDirection(direction) => {
+                self.icon_effect = self.icon_effect.with_direction(direction);
+            }
+            FunChange::IconEffectSpread(spread) => {
+                self.icon_effect = self.icon_effect.with_spread(spread);
+            }
+            FunChange::IconEffectBlock(block) => {
+                self.icon_effect = self.icon_effect.with_block(block);
+            }
+            FunChange::IconEffectRainbow(rainbow) => {
+                self.icon_effect = self.icon_effect.with_rainbow(rainbow);
             }
         }
     }
@@ -402,13 +511,36 @@ impl FunSettings {
         if self.intensity != wanted.intensity {
             changes.push(FunChange::Intensity(wanted.intensity));
         }
+        let icon = wanted.icon_effect;
+        if self.icon_effect.effect() != icon.effect() {
+            changes.push(FunChange::IconEffect(icon.effect()));
+        }
+        if self.icon_effect.intensity() != icon.intensity() {
+            changes.push(FunChange::IconEffectIntensity(icon.intensity()));
+        }
+        if self.icon_effect.direction() != icon.direction() {
+            changes.push(FunChange::IconEffectDirection(icon.direction()));
+        }
+        if self.icon_effect.spread() != icon.spread() {
+            changes.push(FunChange::IconEffectSpread(icon.spread()));
+        }
+        if self.icon_effect.block() != icon.block() {
+            changes.push(FunChange::IconEffectBlock(icon.block()));
+        }
+        if self.icon_effect.rainbow() != icon.rainbow() {
+            changes.push(FunChange::IconEffectRainbow(icon.rainbow()));
+        }
         changes.into_iter()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FUN_INTENSITY_DEFAULT, FunChange, FunKey, FunSettings, POST_EFFECT_COUNT, PostEffect, PostLook};
+    use super::{
+        FUN_INTENSITY_DEFAULT, FunChange, FunKey, FunSettings, ICON_EFFECT_BLOCK_DEFAULT,
+        ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_SPREAD_DEFAULT, IconEffect, IconEffectDirection, IconEffectSettings,
+        POST_EFFECT_COUNT, PostEffect, PostLook,
+    };
 
     #[test]
     fn defaults_are_off_at_the_reference_intensity() {
@@ -417,6 +549,13 @@ mod tests {
         assert!(!settings.animated());
         assert_eq!(settings.intensity(), FUN_INTENSITY_DEFAULT);
         assert_eq!(settings.look(), PostLook::Off);
+        let icon = settings.icon_effect();
+        assert_eq!(icon.effect(), IconEffect::None);
+        assert_eq!(icon.intensity(), ICON_EFFECT_INTENSITY_DEFAULT);
+        assert_eq!(icon.direction(), IconEffectDirection::DownRight);
+        assert_eq!(icon.spread(), ICON_EFFECT_SPREAD_DEFAULT);
+        assert_eq!(icon.block(), ICON_EFFECT_BLOCK_DEFAULT);
+        assert!(!icon.rainbow());
     }
 
     #[test]
@@ -480,8 +619,41 @@ mod tests {
                 FunChange::Intensity(30)
             ]
         );
-        assert_eq!(changes.iter().map(|change| change.key()).collect::<Vec<_>>(), FunKey::ALL.to_vec());
+        assert_eq!(changes.iter().map(|change| change.key()).collect::<Vec<_>>(), FunKey::ALL[..3].to_vec());
         assert_eq!(wanted.diff(&wanted).count(), 0);
+    }
+
+    #[test]
+    fn icon_effect_changes_apply_clamp_and_diff_in_schema_order() {
+        let mut settings = FunSettings::default();
+        settings.apply(FunChange::IconEffectIntensity(200));
+        settings.apply(FunChange::IconEffectSpread(200));
+        settings.apply(FunChange::IconEffectBlock(200));
+        assert_eq!(settings.icon_effect().intensity(), 100);
+        assert_eq!(settings.icon_effect().spread(), 100);
+        assert_eq!(settings.icon_effect().block(), 16);
+
+        let icon = IconEffectSettings::new(IconEffect::Shadow, 70, IconEffectDirection::UpLeft, 45, 9, true);
+        let wanted = FunSettings::with_icon_effect(PostEffect::None, false, 50, icon);
+        let changes: Vec<_> = FunSettings::default().diff(&wanted).collect();
+        assert_eq!(
+            changes,
+            vec![
+                FunChange::IconEffect(IconEffect::Shadow),
+                FunChange::IconEffectIntensity(70),
+                FunChange::IconEffectDirection(IconEffectDirection::UpLeft),
+                FunChange::IconEffectSpread(45),
+                FunChange::IconEffectBlock(9),
+                FunChange::IconEffectRainbow(true),
+            ]
+        );
+        assert_eq!(changes.iter().map(|change| change.key()).collect::<Vec<_>>(), FunKey::ALL[3..9].to_vec());
+        assert_eq!(wanted.icon_effect(), icon);
+        let mut applied = FunSettings::default();
+        for change in changes {
+            applied.apply(change);
+        }
+        assert_eq!(applied, wanted);
     }
 
     #[test]

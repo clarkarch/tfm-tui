@@ -612,7 +612,14 @@ fn fun_value(change: FunChange) -> Value {
     match change {
         FunChange::PostProcessing(effect) => Value::String(effect.as_str().to_owned()),
         FunChange::AnimatedEffect(enabled) => Value::Boolean(enabled),
-        FunChange::Intensity(intensity) => Value::Integer(i64::from(intensity)),
+        FunChange::Intensity(intensity) | FunChange::IconEffectIntensity(intensity) => {
+            Value::Integer(i64::from(intensity))
+        }
+        FunChange::IconEffect(effect) => Value::String(effect.as_str().to_owned()),
+        FunChange::IconEffectDirection(direction) => Value::String(direction.as_str().to_owned()),
+        FunChange::IconEffectSpread(spread) => Value::Integer(i64::from(spread)),
+        FunChange::IconEffectBlock(block) => Value::Integer(i64::from(block)),
+        FunChange::IconEffectRainbow(rainbow) => Value::Boolean(rainbow),
     }
 }
 

@@ -1,5 +1,6 @@
 //! The icon engine: one cache plus the rasterizer that feeds it.
 
+use super::super::effect::IconEffectLook;
 use super::super::glyph::{BUNDLED_FONT_CACHE_SALT, FontError};
 use super::super::raster::RasterError;
 use super::super::raster::{Coverage, PixelBox, Rasterizer, RgbaPixels};
@@ -31,6 +32,8 @@ pub struct FallbackRaster {
     pub background: Color,
     /// The resolved transparency mode.
     pub transparency: RasterTransparency,
+    /// The canonical effect look.
+    pub look: IconEffectLook,
     /// The normalized alpha coverage.
     pub coverage: Coverage,
     /// The final pixels.
@@ -97,6 +100,7 @@ impl IconEngine {
     ///
     /// Return [`IconRenderError`] when the request is stale, superseded, or the
     /// rasterizer fails.
+    #[allow(clippy::too_many_arguments, reason = "the synchronous helper mirrors one complete render request")]
     pub fn render(
         &mut self,
         recipe: &IconRecipe,
@@ -105,13 +109,15 @@ impl IconEngine {
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
+        look: IconEffectLook,
     ) -> Result<RgbaPixels, IconRenderError> {
         let started = std::time::Instant::now();
-        let result = self.render_inner(recipe, pixel_box, tint, background, transparency, in_floating_layer);
+        let result = self.render_inner(recipe, pixel_box, tint, background, transparency, in_floating_layer, look);
         self.cache.record_raster_duration(started.elapsed());
         result
     }
 
+    #[allow(clippy::too_many_arguments, reason = "the synchronous helper mirrors one complete render request")]
     fn render_inner(
         &mut self,
         recipe: &IconRecipe,
@@ -120,9 +126,11 @@ impl IconEngine {
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
+        look: IconEffectLook,
     ) -> Result<RgbaPixels, IconRenderError> {
         let effective = transparency.resolve(in_floating_layer);
-        let outcome = self.lookup_final(recipe, pixel_box, tint, background, transparency, in_floating_layer, false);
+        let outcome =
+            self.lookup_final(recipe, pixel_box, tint, background, transparency, in_floating_layer, look, false);
         let (key, request_id, generation) = match outcome {
             LookupOutcome::Hit(pixels) => return Ok(pixels),
             LookupOutcome::Join { request_id, generation, record_key }
@@ -133,7 +141,7 @@ impl IconEngine {
             return Err(IconRenderError::RequestSuperseded);
         }
         let rasterizer = Arc::clone(&self.rasterizer);
-        match Self::raster(&rasterizer, recipe, pixel_box, tint, background, effective) {
+        match Self::raster(&rasterizer, recipe, pixel_box, tint, background, effective, look) {
             Ok((coverage, pixels)) => {
                 if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
                     return Err(IconRenderError::RequestSuperseded);
@@ -144,8 +152,16 @@ impl IconEngine {
                 self.fail(&key, generation, request_id, error.clone());
                 let procedure =
                     IconRecipe::ProceduralFile { extension: String::new(), category: FileCategory::Generic };
-                let outcome =
-                    self.lookup_final(&procedure, pixel_box, tint, background, transparency, in_floating_layer, false);
+                let outcome = self.lookup_final(
+                    &procedure,
+                    pixel_box,
+                    tint,
+                    background,
+                    transparency,
+                    in_floating_layer,
+                    look,
+                    false,
+                );
                 let (key, request_id, generation) = match outcome {
                     LookupOutcome::Hit(pixels) => return Ok(pixels),
                     LookupOutcome::Join { request_id, generation, record_key }
@@ -155,7 +171,7 @@ impl IconEngine {
                 if !self.start(&key, generation, request_id) {
                     return Err(IconRenderError::RequestSuperseded);
                 }
-                match Self::raster(&rasterizer, &procedure, pixel_box, tint, background, effective) {
+                match Self::raster(&rasterizer, &procedure, pixel_box, tint, background, effective, look) {
                     Ok((coverage, pixels)) => {
                         if !self.finish(&key, generation, request_id, coverage, pixels.clone()) {
                             return Err(IconRenderError::RequestSuperseded);
@@ -199,9 +215,18 @@ impl IconEngine {
         background: Color,
         transparency: IconTransparency,
         in_floating_layer: bool,
+        look: IconEffectLook,
         force_new: bool,
     ) -> LookupOutcome {
-        self.lookup_resolved(recipe, pixel_box, tint, background, transparency.resolve(in_floating_layer), force_new)
+        self.lookup_resolved(
+            recipe,
+            pixel_box,
+            tint,
+            background,
+            transparency.resolve(in_floating_layer),
+            look,
+            force_new,
+        )
     }
 
     /// Resolve a request whose transparency is already resolved.
@@ -210,6 +235,7 @@ impl IconEngine {
     /// floating) and then keys both the primary raster and its fallback by that
     /// exact treatment, so a cached fallback is found by the value that
     /// rendered it.
+    #[allow(clippy::too_many_arguments, reason = "the lookup names one complete render request")]
     pub fn lookup_resolved(
         &mut self,
         recipe: &IconRecipe,
@@ -217,9 +243,10 @@ impl IconEngine {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
         force_new: bool,
     ) -> LookupOutcome {
-        let record_key = Self::record_key(recipe, pixel_box, tint, background, transparency);
+        let record_key = Self::record_key(recipe, pixel_box, tint, background, transparency, look);
         if !force_new
             && let Some(CacheRecord::Queued { request } | CacheRecord::Rendering { request, .. }) =
                 self.cache.record(&record_key)
@@ -238,6 +265,7 @@ impl IconEngine {
             tint,
             background,
             transparency,
+            look,
             generation: self.cache.generation(),
         });
         if !request.changed() {
@@ -259,9 +287,10 @@ impl IconEngine {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
     ) -> FinalRasterKey {
-        let coverage = RasterKey::new(recipe, pixel_box, BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
-        FinalRasterKey::new(coverage, tint, background, transparency, RENDERER_VERSION)
+        let coverage = RasterKey::new(recipe, pixel_box, look.frame(), BUNDLED_FONT_CACHE_SALT, RENDERER_VERSION);
+        FinalRasterKey::new(coverage, tint, background, transparency, look, RENDERER_VERSION)
     }
 
     /// Whether the last settled request for this raster failed.
@@ -270,6 +299,7 @@ impl IconEngine {
     /// primary that just failed, so a transient failure never reads back as a
     /// primary cache hit.
     #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "the check names one complete raster request")]
     pub fn last_failed(
         &self,
         recipe: &IconRecipe,
@@ -277,9 +307,10 @@ impl IconEngine {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
     ) -> bool {
         matches!(
-            self.cache.record(&Self::record_key(recipe, pixel_box, tint, background, transparency)),
+            self.cache.record(&Self::record_key(recipe, pixel_box, tint, background, transparency, look)),
             Some(CacheRecord::Failed { .. })
         )
     }
@@ -296,6 +327,7 @@ impl IconEngine {
             fallback.tint,
             fallback.background,
             fallback.transparency,
+            fallback.look,
             false,
         ) else {
             return false;
@@ -311,6 +343,7 @@ impl IconEngine {
     /// # Errors
     ///
     /// Return [`RasterError`] when coverage or compositing fails.
+    #[allow(clippy::too_many_arguments, reason = "the helper names one complete raster request")]
     pub fn raster(
         rasterizer: &Rasterizer,
         recipe: &IconRecipe,
@@ -318,9 +351,10 @@ impl IconEngine {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
     ) -> Result<(Coverage, RgbaPixels), RasterError> {
-        let coverage = rasterizer.coverage(recipe, pixel_box)?;
-        let pixels = rasterizer.finalize(coverage.clone(), tint, background, transparency)?;
+        let coverage = rasterizer.coverage(recipe, pixel_box, look.frame())?;
+        let pixels = rasterizer.finalize(&coverage, tint, background, transparency, look)?;
         Ok((coverage, pixels))
     }
 
@@ -397,6 +431,14 @@ impl IconEngine {
     pub fn scrim_changed(&mut self) -> u64 {
         let generation = self.cache.generation().saturating_add(1);
         self.cache.transition(IconEvent::ScrimChanged { generation });
+        generation
+    }
+
+    /// Advance the generation for an icon effect change while keeping settled
+    /// pixels and coverage.
+    pub fn effect_changed(&mut self) -> u64 {
+        let generation = self.cache.generation().saturating_add(1);
+        self.cache.transition(IconEvent::EffectChanged { generation });
         generation
     }
 }

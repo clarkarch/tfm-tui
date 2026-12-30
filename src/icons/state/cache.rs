@@ -94,8 +94,8 @@ impl IconCache {
     /// Apply one event through the cache's only transition owner.
     pub fn transition(&mut self, event: IconEvent) -> TransitionResult {
         match event {
-            IconEvent::Request { key, recipe, pixel_box, tint, background, transparency, generation } => {
-                self.request(&key, RenderSpec { recipe, pixel_box, tint, background, transparency, generation })
+            IconEvent::Request { key, recipe, pixel_box, tint, background, transparency, look, generation } => {
+                self.request(&key, RenderSpec { recipe, pixel_box, tint, background, transparency, look, generation })
             }
             IconEvent::CoverageReady { key, coverage } => self.coverage_ready(key, coverage),
             IconEvent::RenderStarted { key, generation, request_id } => {
@@ -113,6 +113,7 @@ impl IconCache {
             }
             IconEvent::Invalidate { generation } => self.invalidate(generation),
             IconEvent::ScrimChanged { generation } => self.scrim_changed(generation),
+            IconEvent::EffectChanged { generation } => self.effect_changed(generation),
             IconEvent::CacheModeChanged { mode, generation } => self.cache_mode_changed(mode, generation),
         }
     }
@@ -199,7 +200,10 @@ impl IconCache {
         }
         // Validate before advancing: a malformed request must not drop the
         // active records of the generation it claims to belong to.
-        if key.recipe() != &spec.recipe.identity() || key.pixel_box() != spec.pixel_box {
+        if key.recipe() != &spec.recipe.identity()
+            || key.pixel_box() != spec.pixel_box
+            || key.frame() != spec.look.frame()
+        {
             return TransitionResult { changed: false, reason: TransitionReason::InvalidTransition };
         }
         if spec.generation > self.generation {
@@ -221,6 +225,7 @@ impl IconCache {
             tint: spec.tint,
             background: spec.background,
             transparency: spec.transparency,
+            look: spec.look,
             generation: spec.generation,
             request_id,
         };
@@ -377,6 +382,17 @@ impl IconCache {
     /// open or close reuse the other variant instead of re-rasterizing every
     /// icon from scratch.
     fn scrim_changed(&mut self, generation: u64) -> TransitionResult {
+        self.keep_settled_pixels(generation)
+    }
+
+    /// Advance the generation for an effect change while keeping settled
+    /// pixels and their coverage. A canonical look is part of the final key,
+    /// so switching back to an earlier effect is a cache hit.
+    fn effect_changed(&mut self, generation: u64) -> TransitionResult {
+        self.keep_settled_pixels(generation)
+    }
+
+    fn keep_settled_pixels(&mut self, generation: u64) -> TransitionResult {
         if generation < self.generation {
             return TransitionResult { changed: false, reason: TransitionReason::StaleGeneration };
         }

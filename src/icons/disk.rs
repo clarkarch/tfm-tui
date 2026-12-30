@@ -30,10 +30,10 @@ pub const ICON_DISK_BUDGET: u64 = 8 * 1024 * 1024;
 pub const ICON_ENTRY_MAX: usize = 1 << 20;
 
 /// The disk layout version, folded into the name and stored in the body.
-const DISK_VERSION: u32 = 3;
+const DISK_VERSION: u32 = 4;
 
 /// The layout marker the key hash starts with.
-pub(super) const ICON_DISK_LAYOUT: &[u8] = &[2, 0, 0, 0];
+pub(super) const ICON_DISK_LAYOUT: &[u8] = &[3, 0, 0, 0];
 
 /// The on-disk magic.
 const MAGIC: &[u8; 4] = b"TFMI";
@@ -175,6 +175,7 @@ fn fingerprint(key: &RasterKey) -> u64 {
     hash.feed(key.font_version().as_bytes());
     hash.feed(key.pixel_box().height().to_le_bytes().as_slice());
     hash.feed(key.pixel_box().width().to_le_bytes().as_slice());
+    hash.feed(key.frame().as_str().as_bytes());
     hash.feed(key.renderer_version().to_le_bytes().as_slice());
     key.recipe().feed_hash(&mut hash);
     hash.finish()
@@ -209,6 +210,7 @@ fn parse(bytes: &[u8], key: &RasterKey) -> Option<Coverage> {
 mod tests {
     use super::IconDiskTier;
     use crate::cache::disk::DiskStore;
+    use crate::icons::effect::ArtFrame;
     use crate::icons::raster::{Coverage, PixelBox};
     use crate::icons::state::RasterKey;
     use crate::icons::{FileCategory, IconRecipe};
@@ -239,7 +241,7 @@ mod tests {
 
     fn key(extension: &str, width: u32, height: u32) -> RasterKey {
         let recipe = IconRecipe::ProceduralFile { extension: extension.to_owned(), category: FileCategory::Code };
-        RasterKey::new(&recipe, PixelBox::new(width, height).expect("the box is valid"), "font-1", 2)
+        RasterKey::new(&recipe, PixelBox::new(width, height).expect("the box is valid"), ArtFrame::Full, "font-1", 2)
     }
 
     fn coverage(width: u32, height: u32) -> Coverage {
@@ -254,7 +256,7 @@ mod tests {
     #[test]
     fn a_fixed_key_hashes_to_a_fixed_name() {
         let key = key("rs", 8, 16);
-        assert_eq!(IconDiskTier::file_name(&key), "f92b42f25187d7f8.tfi");
+        assert_eq!(IconDiskTier::file_name(&key), "084ef6dc3974514c.tfi");
     }
 
     #[test]
@@ -263,10 +265,39 @@ mod tests {
         let other_category = RasterKey::new(
             &IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Generic },
             PixelBox::new(8, 16).expect("the box is valid"),
+            ArtFrame::Full,
             "font-1",
             2,
         );
         assert_ne!(IconDiskTier::file_name(&first), IconDiskTier::file_name(&other_category));
+    }
+
+    #[test]
+    fn frame_changes_the_coverage_key_and_disk_hash() {
+        let recipe = IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Code };
+        let box_ = PixelBox::new(8, 16).expect("the box is valid");
+        let full = RasterKey::new(&recipe, box_, ArtFrame::Full, "font-1", 2);
+        let inset = RasterKey::new(&recipe, box_, ArtFrame::EffectInset, "font-1", 2);
+        assert_ne!(full, inset);
+        assert_ne!(full.disk_hash(), inset.disk_hash());
+        assert_ne!(IconDiskTier::file_name(&full), IconDiskTier::file_name(&inset));
+    }
+
+    #[test]
+    fn effect_frame_coverage_round_trips_through_disk() {
+        let root = TempRoot::new("effect-frame");
+        let tier = tier(&root);
+        let recipe = IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Code };
+        let key = RasterKey::new(
+            &recipe,
+            PixelBox::new(8, 16).expect("the box is valid"),
+            ArtFrame::EffectInset,
+            "font-3",
+            3,
+        );
+        tier.write_coverage(&key, &coverage(8, 16)).expect("the entry writes");
+        let loaded = tier.read_coverage(&key).expect("the entry reads").expect("the entry exists");
+        assert_eq!(loaded, coverage(8, 16));
     }
 
     #[test]

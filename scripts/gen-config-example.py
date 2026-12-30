@@ -127,7 +127,7 @@ headers = {"appearance": "Palette and interface appearance settings.", "file-vie
            "notifications": "Notification settings.",
            "context-menu": "Right-click menu behavior, layout, and custom commands.",
            "advanced": "Diagnostics and maintenance settings.", "keys": "Keybinding settings.",
-           "fun": "Post-processing effect settings.",
+           "fun": "Post-processing and icon effect settings.",
            "animations.terminal": "The terminal keeps this spec for shape consistency but never animates its output."}
 for sec in ["appearance", "file-view", "sidebar", "preview", "terminal", "status-bar", "behavior", "notifications", "keys", "context-menu", "performance", "advanced", "fun"] + ['animations.' + kebab(surface) for surface in surfaces]:
     lines.append((f"[{sec}]", None))

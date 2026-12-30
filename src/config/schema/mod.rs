@@ -26,6 +26,7 @@ mod category;
 mod error;
 mod file_view;
 mod fun;
+mod kind;
 mod legacy;
 mod performance;
 mod preview;
@@ -41,6 +42,7 @@ use behavior::{
     RESTORE_SESSION_SPEC, SMOOTH_SCROLL_MS_SPEC, SMOOTH_SCROLLING_SPEC, WHEEL_STEP_SPEC,
 };
 pub use error::ValidationError;
+pub use kind::SettingKind;
 pub(crate) use legacy::{legacy_key, legacy_section_rank, legacy_value};
 pub use performance::PerformanceKey;
 use performance::{
@@ -267,93 +269,6 @@ pub enum ContextMenuKey {
     AnimateReorder,
     /// The reorder duration in milliseconds.
     ReorderMs,
-}
-
-/// The kind of value a setting accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingKind {
-    /// A theme name.
-    ThemeName,
-    /// A theme mode.
-    ThemeMode,
-    /// An interface style.
-    UiStyle,
-    /// A workspace background treatment.
-    TransparentBg,
-    /// A modal scrim style.
-    ScrimStyle,
-    /// An icon artwork variant.
-    IconStyle,
-    /// An icon presentation mode.
-    IconMode,
-    /// A thumbnail fit.
-    ThumbnailFit,
-    /// A thumbnail cache mode.
-    CacheMode,
-    /// A boolean setting.
-    Boolean,
-    /// An opaque color.
-    Color,
-    /// A signed integer setting.
-    Integer,
-    /// A browser view.
-    BrowserView,
-    /// A sort mode.
-    SortMode,
-    /// A sort direction.
-    SortDirection,
-    /// A label wrap mode.
-    WrapMode,
-    /// An ellipsis position.
-    TruncatePosition,
-    /// A sidebar section title position.
-    TitlePosition,
-    /// A sidebar title mode.
-    SidebarTitle,
-    /// A status bar alignment.
-    Alignment,
-    /// A status bar resting surface.
-    StatusSurface,
-    /// A global byte-size display format.
-    SizeUnits,
-    /// A status bar click action.
-    StatusClick,
-    /// A status bar count style.
-    CountStyle,
-    /// A status bar position.
-    BarPosition,
-    /// A desktop-notice policy.
-    DesktopNoticePolicy,
-    /// Which plain-toast levels are shown.
-    NotificationVerbosity,
-    /// The corner the toast stack is anchored to.
-    ToastPosition,
-    /// The progress bar glyph pair.
-    BarStyle,
-    /// An animation slide direction.
-    AnimationSlideDir,
-    /// An animation easing name.
-    AnimationEase,
-    /// A debug overlay corner.
-    OverlayCorner,
-    /// How much detail the diagnostic log keeps.
-    LogLevel,
-    /// What the preview header shows.
-    InfoMode,
-    /// How a multi-entry preview shows its entries.
-    EntryStyle,
-    /// The branch connector style of a folder tree.
-    TreeStyle,
-    /// How a Markdown preview is mounted.
-    MarkdownStyle,
-    /// A named keymap preset.
-    KeymapPreset,
-    /// A post-processing effect.
-    PostEffect,
-    /// A list of shortcut strings.
-    ShortcutList,
-    /// Free text.
-    Text,
 }
 
 /// How the Settings GUI should present a setting.
@@ -1293,6 +1208,12 @@ static BASE_SPECS: &[SettingSpec] = &[
     fun::FUN_POST_PROCESSING_SPEC,
     fun::FUN_ANIMATED_EFFECT_SPEC,
     fun::FUN_INTENSITY_SPEC,
+    fun::FUN_ICON_EFFECT_SPEC,
+    fun::FUN_ICON_EFFECT_INTENSITY_SPEC,
+    fun::FUN_ICON_EFFECT_DIRECTION_SPEC,
+    fun::FUN_ICON_EFFECT_SPREAD_SPEC,
+    fun::FUN_ICON_EFFECT_BLOCK_SPEC,
+    fun::FUN_ICON_EFFECT_RAINBOW_SPEC,
 ];
 
 /// Visit every supported setting in schema order.
@@ -1849,6 +1770,10 @@ pub enum SettingValue {
     KeymapPreset(KeymapPreset),
     /// A validated post-processing effect.
     PostEffect(crate::config::PostEffect),
+    /// A validated icon effect.
+    IconEffect(crate::config::IconEffect),
+    /// A validated icon effect direction.
+    IconEffectDirection(crate::config::IconEffectDirection),
     /// A validated list of shortcut strings.
     ShortcutList(Vec<String>),
     /// Free text for the shell override.
@@ -1886,7 +1811,7 @@ mod tests {
     #[test]
     fn the_schema_contains_every_supported_setting_and_flat_override() {
         let rows: Vec<_> = specs().collect();
-        assert_eq!(rows.len(), 317);
+        assert_eq!(rows.len(), 323);
         assert_eq!(rows[0].key, ConfigKey::ThemeName);
         assert_eq!(rows[1].key, ConfigKey::ThemeMode);
         assert_eq!(rows[2].key, ConfigKey::UiStyle);
@@ -1928,7 +1853,7 @@ mod tests {
 
         // Every animation surface field is a row, except the directory bar's
         // eight aliases of the top-bar spec, plus the global animation ceiling.
-        assert_eq!(rows.len(), 199);
+        assert_eq!(rows.len(), 205);
         assert_eq!(rows[0].label, "Theme");
         assert_eq!(rows[1].label, "Theme mode");
         assert_eq!(rows[2].label, "UI style");
@@ -2055,9 +1980,9 @@ mod tests {
         assert!(rows[96..105].iter().all(|row| row.category == SettingsCategory::ContextMenu));
         assert!(rows[105..112].iter().all(|row| row.category == SettingsCategory::Performance));
         assert!(rows[112..116].iter().all(|row| row.category == SettingsCategory::Advanced));
-        assert!(rows[116..119].iter().all(|row| row.category == SettingsCategory::Fun));
-        assert_eq!(rows[119..].len(), 80, "the directory-bar aliases are hidden");
-        assert!(rows[119..].iter().all(|row| row.category == SettingsCategory::Animations));
+        assert!(rows[116..125].iter().all(|row| row.category == SettingsCategory::Fun));
+        assert_eq!(rows[125..].len(), 80, "the directory-bar aliases are hidden");
+        assert!(rows[125..].iter().all(|row| row.category == SettingsCategory::Animations));
         assert_eq!(
             rows.iter().filter(|row| row.category == SettingsCategory::Performance).count(),
             7,
@@ -2244,6 +2169,41 @@ mod tests {
         assert_eq!(
             gate(ConfigKey::Advanced(super::AdvancedKey::DebugOverlayCorner)),
             Some(SettingGate { key: ConfigKey::Advanced(super::AdvancedKey::DebugOverlay), allowed: &["true"] })
+        );
+        assert_eq!(
+            gate(ConfigKey::Fun(super::FunKey::IconEffectIntensity)),
+            Some(SettingGate {
+                key: ConfigKey::Fun(super::FunKey::IconEffect),
+                allowed: crate::config::IconEffect::active_names()
+            })
+        );
+        assert_eq!(
+            gate(ConfigKey::Fun(super::FunKey::IconEffectDirection)),
+            Some(SettingGate {
+                key: ConfigKey::Fun(super::FunKey::IconEffect),
+                allowed: crate::config::IconEffect::direction_names()
+            })
+        );
+        assert_eq!(
+            gate(ConfigKey::Fun(super::FunKey::IconEffectSpread)),
+            Some(SettingGate {
+                key: ConfigKey::Fun(super::FunKey::IconEffect),
+                allowed: crate::config::IconEffect::spread_names()
+            })
+        );
+        assert_eq!(
+            gate(ConfigKey::Fun(super::FunKey::IconEffectBlock)),
+            Some(SettingGate {
+                key: ConfigKey::Fun(super::FunKey::IconEffect),
+                allowed: crate::config::IconEffect::block_names()
+            })
+        );
+        assert_eq!(
+            gate(ConfigKey::Fun(super::FunKey::IconEffectRainbow)),
+            Some(SettingGate {
+                key: ConfigKey::Fun(super::FunKey::IconEffect),
+                allowed: crate::config::IconEffect::active_names()
+            })
         );
         let animation = |surface, field| ConfigKey::Animation(super::AnimationKey::new(surface, field));
         assert_eq!(gate(animation(AnimationSurface::Files, AnimationField::Enabled)), None);

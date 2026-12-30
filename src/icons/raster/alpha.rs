@@ -1,16 +1,58 @@
 //! Alpha cropping, area-weighted resampling, and pasting helpers.
 
+use super::super::effect::ArtFrame;
 use super::super::glyph::GlyphBitmap;
 use super::errors::RasterError;
 use super::pixels::{Coverage, PixelBox};
 
 const ART_BOX_NUMERATOR: u32 = 7;
 const ART_BOX_DENOMINATOR: u32 = 8;
+const EFFECT_INSET_NUMERATOR: u32 = 3;
+const EFFECT_INSET_DENOMINATOR: u32 = 4;
 
-pub(super) fn art_box(pixel_box: PixelBox) -> (u32, u32) {
-    let width = pixel_box.width.saturating_mul(ART_BOX_NUMERATOR) / ART_BOX_DENOMINATOR;
-    let height = pixel_box.height.saturating_mul(ART_BOX_NUMERATOR) / ART_BOX_DENOMINATOR;
-    (width.max(1), height.max(1))
+pub(super) struct ArtBox {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+/// The glyph art limits for one frame. Full keeps the existing 7/8 box;
+/// `EffectInset` centers a square box 3/4 of the shorter slot dimension.
+pub(super) fn glyph_art_box(pixel_box: PixelBox, frame: ArtFrame) -> ArtBox {
+    match frame {
+        ArtFrame::Full => {
+            let width = (pixel_box.width.saturating_mul(ART_BOX_NUMERATOR) / ART_BOX_DENOMINATOR).max(1);
+            let height = (pixel_box.height.saturating_mul(ART_BOX_NUMERATOR) / ART_BOX_DENOMINATOR).max(1);
+            ArtBox {
+                x: pixel_box.width.saturating_sub(width) / 2,
+                y: pixel_box.height.saturating_sub(height) / 2,
+                width,
+                height,
+            }
+        }
+        ArtFrame::EffectInset => inset_box(pixel_box),
+    }
+}
+
+/// The procedural canvas bounds for one frame. Full fills the whole slot;
+/// `EffectInset` uses the centered inner box.
+pub(super) fn procedural_art_box(pixel_box: PixelBox, frame: ArtFrame) -> ArtBox {
+    match frame {
+        ArtFrame::Full => ArtBox { x: 0, y: 0, width: pixel_box.width, height: pixel_box.height },
+        ArtFrame::EffectInset => inset_box(pixel_box),
+    }
+}
+
+fn inset_box(pixel_box: PixelBox) -> ArtBox {
+    let shorter = pixel_box.width.min(pixel_box.height);
+    let side = (shorter.saturating_mul(EFFECT_INSET_NUMERATOR) / EFFECT_INSET_DENOMINATOR).max(1);
+    ArtBox {
+        x: pixel_box.width.saturating_sub(side) / 2,
+        y: pixel_box.height.saturating_sub(side) / 2,
+        width: side,
+        height: side,
+    }
 }
 
 pub(super) fn normalize_glyph(

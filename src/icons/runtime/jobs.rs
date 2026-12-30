@@ -1,6 +1,7 @@
 //! Raster and disk jobs, their specs, tokens, and worker plumbing.
 
 use super::super::disk::IconDiskTier;
+use super::super::effect::IconEffectLook;
 use super::super::raster::{Coverage, PixelBox, RasterError, Rasterizer, RgbaPixels};
 use super::super::state::{FallbackRaster, FinalRasterKey, IconEngine, RasterKey};
 use super::super::{IconRecipe, RasterTransparency};
@@ -41,6 +42,7 @@ pub(crate) struct RasterSpec {
     pub(super) tint: Color,
     pub(super) background: Color,
     pub(super) transparency: RasterTransparency,
+    pub(super) look: IconEffectLook,
     pub(super) generation: u64,
     /// The request guard that cancels this raster.
     pub(super) live: RasterToken,
@@ -103,6 +105,7 @@ pub(super) enum DiskJob {
 
 /// One disk job result handed to the event thread.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant, reason = "a probe result carries the one request spec it settles")]
 pub(crate) enum DiskResult {
     /// A probe finished with coverage, a miss, or a read failure.
     Probe { spec: RasterSpec, outcome: Result<Option<Coverage>, ()> },
@@ -175,6 +178,7 @@ pub(super) fn run_raster(job: RasterJob) {
         job.spec.tint,
         job.spec.background,
         job.spec.transparency,
+        job.spec.look,
     );
     let (outcome, fallback) = match primary {
         Ok(value) => (Ok(value), None),
@@ -187,6 +191,7 @@ pub(super) fn run_raster(job: RasterJob) {
                 job.spec.tint,
                 job.spec.background,
                 job.spec.transparency,
+                job.spec.look,
             )
             .ok()
             .map(|(coverage, pixels)| FallbackRaster {
@@ -195,6 +200,7 @@ pub(super) fn run_raster(job: RasterJob) {
                 tint: job.spec.tint,
                 background: job.spec.background,
                 transparency: job.spec.transparency,
+                look: job.spec.look,
                 coverage,
                 pixels,
             }),
@@ -257,6 +263,7 @@ mod tests {
     use super::{DiskJob, DiskResult, DiskSink, RasterToken, run_disk_job};
     use crate::cache::CacheMode;
     use crate::icons::disk::IconDiskTier;
+    use crate::icons::effect::ArtFrame;
     use crate::icons::raster::{Coverage, PixelBox};
     use crate::icons::state::RasterKey;
     use crate::icons::{FileCategory, IconRecipe};
@@ -269,7 +276,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let tier = Arc::new(IconDiskTier::open(root.clone()).expect("the tier opens"));
         let recipe = IconRecipe::ProceduralFile { extension: "rs".to_owned(), category: FileCategory::Code };
-        let key = RasterKey::new(&recipe, PixelBox::new(8, 8).expect("the box is valid"), "font-1", 2);
+        let key = RasterKey::new(&recipe, PixelBox::new(8, 8).expect("the box is valid"), ArtFrame::Full, "font-1", 2);
         let coverage = Coverage::from_alpha(8, 8, vec![9_u8; 64]).expect("the coverage is valid");
         let clear = RasterToken::new();
         clear.cancel();

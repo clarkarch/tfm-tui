@@ -1,5 +1,6 @@
 //! Content-keyed raster identities and the requests they describe.
 
+use super::super::effect::{ArtFrame, IconEffectLook};
 use super::super::glyph::BUNDLED_FONT_CACHE_SALT;
 use super::super::raster::PixelBox;
 use super::super::{IconRecipe, RasterTransparency, RecipeIdentity};
@@ -10,6 +11,7 @@ use crate::theme::Color;
 pub struct RasterKey {
     recipe: RecipeIdentity,
     pixel_box: PixelBox,
+    frame: ArtFrame,
     font_version: String,
     renderer_version: u32,
 }
@@ -17,8 +19,14 @@ pub struct RasterKey {
 impl RasterKey {
     /// Create a coverage cache key.
     #[must_use]
-    pub fn new(recipe: &IconRecipe, pixel_box: PixelBox, font_version: &str, renderer_version: u32) -> Self {
-        Self { recipe: recipe.identity(), pixel_box, font_version: font_version.to_owned(), renderer_version }
+    pub fn new(
+        recipe: &IconRecipe,
+        pixel_box: PixelBox,
+        frame: ArtFrame,
+        font_version: &str,
+        renderer_version: u32,
+    ) -> Self {
+        Self { recipe: recipe.identity(), pixel_box, frame, font_version: font_version.to_owned(), renderer_version }
     }
 
     /// The recipe identity.
@@ -31,6 +39,12 @@ impl RasterKey {
     #[must_use]
     pub fn pixel_box(&self) -> PixelBox {
         self.pixel_box
+    }
+
+    /// The raster art frame.
+    #[must_use]
+    pub fn frame(&self) -> ArtFrame {
+        self.frame
     }
 
     /// The bundled font version.
@@ -59,6 +73,7 @@ impl RasterKey {
         self.recipe.feed_hash(&mut hash);
         hash.feed(self.pixel_box.width().to_le_bytes().as_slice());
         hash.feed(self.pixel_box.height().to_le_bytes().as_slice());
+        hash.feed(self.frame.as_str().as_bytes());
         hash.feed(self.font_version.as_bytes());
         hash.feed(self.renderer_version.to_le_bytes().as_slice());
         hash.feed(BUNDLED_FONT_CACHE_SALT.as_bytes());
@@ -73,6 +88,7 @@ pub struct FinalRasterKey {
     tint: Color,
     background: Option<Color>,
     transparency: RasterTransparency,
+    look: IconEffectLook,
     renderer_version: u32,
 }
 
@@ -87,19 +103,26 @@ impl FinalRasterKey {
         tint: Color,
         background: Color,
         transparency: RasterTransparency,
+        look: IconEffectLook,
         renderer_version: u32,
     ) -> Self {
         let background = match transparency {
             RasterTransparency::Flatten => Some(background),
             RasterTransparency::Alpha => None,
         };
-        Self { coverage, tint, background, transparency, renderer_version }
+        Self { coverage, tint, background, transparency, look, renderer_version }
     }
 
     /// The coverage key.
     #[must_use]
     pub fn coverage(&self) -> &RasterKey {
         &self.coverage
+    }
+
+    /// The canonical effect look.
+    #[must_use]
+    pub fn look(&self) -> IconEffectLook {
+        self.look
     }
 
     /// The requested tint.
@@ -135,6 +158,7 @@ pub struct RasterRequest {
     pub(super) tint: Color,
     pub(super) background: Color,
     pub(super) transparency: RasterTransparency,
+    pub(super) look: IconEffectLook,
     pub(super) generation: u64,
     pub(super) request_id: u64,
 }
@@ -174,6 +198,12 @@ impl RasterRequest {
         self.transparency
     }
 
+    /// The canonical effect look.
+    #[must_use]
+    pub fn look(&self) -> IconEffectLook {
+        self.look
+    }
+
     /// The request generation.
     #[must_use]
     pub fn generation(&self) -> u64 {
@@ -192,6 +222,7 @@ impl RasterRequest {
             self.tint,
             self.background,
             self.transparency,
+            self.look,
             self.key.renderer_version(),
         )
     }

@@ -69,7 +69,11 @@ pub use context_menu::{
     BuiltinCommand, CommandFolder, CommandMode, CommandTargets, ContextMenuSettings, CustomCommand, CustomCommandId,
     EntryId, MenuCommand, MenuEntry, MenuSurface, Submenu, SubmenuId,
 };
-pub use fun::{FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, FunKey, FunSettings, PostEffect, PostLook};
+pub use fun::{
+    FUN_INTENSITY_DEFAULT, FUN_INTENSITY_RANGE, FunChange, FunKey, FunSettings, ICON_EFFECT_BLOCK_DEFAULT,
+    ICON_EFFECT_BLOCK_RANGE, ICON_EFFECT_INTENSITY_DEFAULT, ICON_EFFECT_INTENSITY_RANGE, ICON_EFFECT_SPREAD_DEFAULT,
+    ICON_EFFECT_SPREAD_RANGE, IconEffect, IconEffectDirection, IconEffectSettings, PostEffect, PostLook,
+};
 pub use loader::{Config, ConfigError, LoadedConfig, load_startup, load_with_environment};
 pub use notification::{
     DESKTOP_NOTICE_DEFAULT, DesktopNoticePolicy, NOTIFICATION_ANIMATION_DEFAULT, NOTIFICATION_DURATION_DEFAULT,
