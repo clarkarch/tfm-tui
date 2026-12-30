@@ -550,8 +550,8 @@ fn floating_panels_keep_all_of_their_content_inside_their_bounds() -> TestResult
         app.click(about_column, about_row);
         let about = app.render();
         let (about_top, about_bottom) = match style {
-            UiStyle::Solid => (3, 20),
-            UiStyle::Outline => (2, 21),
+            UiStyle::Solid => (2, 21),
+            UiStyle::Outline => (1, 22),
         };
         for label in ["Version", "2.0.0", "License", "MIT", "Credits", "Website", "GitHub", "Update"] {
             assert_text_inside(&about, label, 37, about_top, 82, about_bottom)?;

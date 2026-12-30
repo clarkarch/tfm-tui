@@ -43,7 +43,7 @@ use opentui::prelude::Length;
 use std::cell::Cell;
 
 /// The hero logo cell slot.
-const LOGO_SLOT: IconSlotSize = IconSlotSize::new(12, 6);
+const LOGO_SLOT: IconSlotSize = IconSlotSize::new(16, 8);
 /// The centered label/value block width, shared with the Properties dialog.
 const ROW_BLOCK_WIDTH: u16 = 39;
 /// The main-page label column.
@@ -609,7 +609,7 @@ mod tests {
         let proxy = app.proxy();
         let mut widgets = build_about_content(app, &proxy, &theme);
         widgets.apply_theme(&theme);
-        widgets.apply_layout(46, 18);
+        widgets.apply_layout(46, 20);
         widgets.root.visible(true);
         app.root().add(&widgets.root);
         (widgets, resolved)
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_main_page_has_the_verified_rows_and_no_rewrite_or_hint_line() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
@@ -663,7 +663,7 @@ mod tests {
 
     #[test]
     fn the_credits_page_lists_projects_and_crates_with_headings_and_back_fixed() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Credits { selected: CreditRow::Back }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn the_credits_selection_scrolls_into_view_and_labels_fit_twenty_cells() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Credits { selected: CreditRow::Back }, &UpdateStatus::Idle, &resolved);
         let _ = app.render();
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn selected_and_resting_rows_use_the_option_palette() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let frame = app.render();
@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn long_values_truncate_before_the_marker_and_logo_mounts_with_empty_fallback() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let text = app.render().text();
@@ -753,7 +753,7 @@ mod tests {
         assert!(github.contains('…'), "the long URL truncates with the ellipsis:\n{github}");
         assert!(github.contains('↗'), "the marker survives truncation:\n{github}");
         assert!(matches!(widgets.logo_presentation(), IconSlotPresentation::Raster), "the logo mounts");
-        assert_eq!(widgets.logo.raster_size(), Some((96, 96)), "the logo uses the 12 by 6 cell slot");
+        assert_eq!(widgets.logo.raster_size(), Some((128, 128)), "the logo uses the 16 by 8 cell slot");
         logo_is_opaque_over(&widgets, crate::shell::theme_adapter::to_open_color(resolved.surface_raised));
 
         let empty = build_logo_with_invalid();
@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn a_theme_repaint_recolors_the_about_rows_and_surface() {
-        let app = TestApp::new(46, 16);
+        let app = TestApp::new(46, 18);
         let (mut widgets, resolved) = about_widgets(&app);
         widgets.sync(AboutView::Main { selected: AboutRow::Credits }, &UpdateStatus::Idle, &resolved);
         let before = app.render();

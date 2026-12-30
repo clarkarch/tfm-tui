@@ -1,90 +1,124 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
-      <stop offset="0" stop-color="#28304c"/>
-      <stop offset="0.55" stop-color="#1b1f31"/>
-      <stop offset="1" stop-color="#131520"/>
+    <!-- blur filters only touch solid silhouettes, so gradients and artwork render cleanly without banding -->
+    <filter id="blurTileShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+
+    <filter id="blurFolderShadow" x="-30%" y="-35%" width="160%" height="190%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+
+    <filter id="blurCursorShadow" x="-50%" y="-45%" width="200%" height="210%">
+      <feGaussianBlur stdDeviation="13"/>
+    </filter>
+
+    <linearGradient id="tileFill" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#2a3350"/>
+      <stop offset="0.55" stop-color="#1a2034"/>
+      <stop offset="1" stop-color="#10131f"/>
     </linearGradient>
 
-    <radialGradient id="bgGlow" cx="0.24" cy="0.16" r="0.85">
-      <stop offset="0" stop-color="#7aa2f7" stop-opacity="0.28"/>
-      <stop offset="0.55" stop-color="#7aa2f7" stop-opacity="0.06"/>
+    <radialGradient id="tileGlowTL" gradientUnits="userSpaceOnUse" cx="283" cy="213" r="748">
+      <stop offset="0" stop-color="#7aa2f7" stop-opacity="0.3"/>
+      <stop offset="0.55" stop-color="#7aa2f7" stop-opacity="0.07"/>
       <stop offset="1" stop-color="#7aa2f7" stop-opacity="0"/>
     </radialGradient>
 
-    <linearGradient id="edge" x1="0" y1="0" x2="0.6" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+    <linearGradient id="tileRim" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.36"/>
       <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.08"/>
       <stop offset="1" stop-color="#ffffff" stop-opacity="0.03"/>
     </linearGradient>
 
-    <linearGradient id="folder" x1="0.15" y1="0" x2="0.75" y2="1">
+    <linearGradient id="folderLip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#355bca"/>
+      <stop offset="1" stop-color="#2947a2"/>
+    </linearGradient>
+
+    <linearGradient id="folderFill" x1="0.15" y1="0" x2="0.75" y2="1">
       <stop offset="0" stop-color="#a9c4ff"/>
       <stop offset="0.45" stop-color="#7aa2f7"/>
       <stop offset="1" stop-color="#5a7eea"/>
     </linearGradient>
 
     <linearGradient id="folderRim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.65"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.62"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
     </linearGradient>
 
-    <linearGradient id="pointer" x1="0.2" y1="0" x2="0.8" y2="1">
+    <linearGradient id="promptFill" gradientUnits="userSpaceOnUse" x1="0" y1="470" x2="0" y2="640">
+      <stop offset="0" stop-color="#141826"/>
+      <stop offset="1" stop-color="#0b0e18"/>
+    </linearGradient>
+
+    <linearGradient id="cursorFill" x1="0.2" y1="0" x2="0.8" y2="1">
       <stop offset="0" stop-color="#ffffff"/>
       <stop offset="0.65" stop-color="#f2f6ff"/>
       <stop offset="1" stop-color="#dbe6ff"/>
     </linearGradient>
 
-    <filter id="tileShadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#000000" flood-opacity="0.42"/>
-    </filter>
-
-    <filter id="folderShadow" x="-25%" y="-25%" width="150%" height="160%">
-      <feDropShadow dx="0" dy="12" stdDeviation="11" flood-color="#05060c" flood-opacity="0.48"/>
-    </filter>
-
-    <filter id="pointerShadow" x="-45%" y="-45%" width="190%" height="200%">
-      <feDropShadow dx="3" dy="8" stdDeviation="7" flood-color="#05060c" flood-opacity="0.55"/>
-    </filter>
-
-    <filter id="grain" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="1" seed="11" stitchTiles="stitch"/>
-      <feColorMatrix type="matrix" values="
-        0.3333 0.3333 0.3333 0 0
-        0.3333 0.3333 0.3333 0 0
-        0.3333 0.3333 0.3333 0 0
-        0 0 0 0.06 0"/>
-    </filter>
-
     <clipPath id="tileClip">
-      <rect x="24" y="20" width="464" height="464" rx="108"/>
+      <rect x="72" y="72" width="880" height="880" rx="204"/>
+    </clipPath>
+
+    <clipPath id="folderClip">
+      <path d="M250 314 H404 Q428 314 446 332 L482 368 H746 Q800 368 800 422 V690 Q800 744 746 744 H254 Q200 744 200 690 V366 Q200 314 250 314 Z"/>
     </clipPath>
   </defs>
 
-  <!-- App tile -->
-  <rect x="24" y="20" width="464" height="464" rx="108" fill="url(#bg)" filter="url(#tileShadow)"/>
+  <!-- outer tile shadow -->
+  <rect x="72" y="90" width="880" height="880" rx="204" fill="#020617" opacity="0.5" filter="url(#blurTileShadow)"/>
+
+  <!-- app tile: slate-navy base with a clear soft top-left glow, no grain or banding -->
   <g clip-path="url(#tileClip)">
-    <rect x="24" y="20" width="464" height="464" fill="url(#bgGlow)"/>
-    <rect x="24" y="20" width="464" height="464" fill="#ffffff" filter="url(#grain)"/>
+    <rect x="72" y="72" width="880" height="880" fill="url(#tileFill)"/>
+    <rect x="72" y="72" width="880" height="880" fill="url(#tileGlowTL)"/>
   </g>
-  <rect x="26" y="22" width="460" height="460" rx="106" fill="none" stroke="url(#edge)" stroke-width="2.5"/>
+  <rect x="74.5" y="74.5" width="875" height="875" rx="201.5" fill="none" stroke="url(#tileRim)" stroke-width="5"/>
+  <rect x="78" y="78" width="868" height="868" rx="198" fill="none" stroke="#050916" stroke-opacity="0.4" stroke-width="2"/>
 
-  <g transform="translate(0 -46)">
-    <!-- Folder -->
-    <g filter="url(#folderShadow)">
-      <path d="M 110 164 H 194 Q 206 164 216 172 L 236 190 H 400 Q 424 190 424 214 V 366 Q 424 390 400 390 H 112 Q 88 390 88 366 V 188 Q 88 164 110 164 Z" fill="url(#folder)"/>
-      <path d="M 92 188 Q 92 168 112 168 H 194 Q 205 168 214 175 L 234 193" fill="none" stroke="url(#folderRim)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- soft shadow behind folder -->
+  <g filter="url(#blurFolderShadow)">
+    <path d="M250 342 H404 Q428 342 446 360 L482 396 H746 Q800 396 800 450 V718 Q800 772 746 772 H254 Q200 772 200 718 V394 Q200 342 250 342 Z" fill="#05060c" opacity="0.52"/>
+  </g>
+
+  <!-- folder with a subtle lower lip for depth -->
+  <path d="M250 330 H404 Q428 330 446 348 L482 384 H746 Q800 384 800 438 V706 Q800 760 746 760 H254 Q200 760 200 706 V382 Q200 330 250 330 Z" fill="url(#folderLip)"/>
+  <path d="M250 314 H404 Q428 314 446 332 L482 368 H746 Q800 368 800 422 V690 Q800 744 746 744 H254 Q200 744 200 690 V366 Q200 314 250 314 Z" fill="url(#folderFill)"/>
+
+  <g clip-path="url(#folderClip)">
+    <!-- soft highlight following the folder's top-left tab edge -->
+    <path d="M204 394 V366 Q204 318 252 318 H404 Q426 318 444 336 L479 370"
+          fill="none" stroke="url(#folderRim)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- faint edge light around the rest of the face -->
+    <path d="M250 316 H404 Q427 316 444 333 L481 370 H746 Q798 370 798 422 V690 Q798 742 746 742 H254 Q202 742 202 690 V366 Q202 316 250 316 Z"
+          fill="none" stroke="url(#folderRim)" stroke-opacity="0.28" stroke-width="3"/>
+  </g>
+
+  <!-- terminal prompt: >_ -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- faint inset highlight under the prompt -->
+    <g transform="translate(0 4)" stroke="#e4efff" stroke-opacity="0.16" stroke-width="46">
+      <path d="M314 492 L410 552 L314 612"/>
+      <path d="M468 612 H584"/>
     </g>
-
-    <!-- Terminal prompt -->
-    <g fill="none" stroke="#141826" stroke-width="27" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M 160 250 L 204 286 L 160 322"/>
-      <path d="M 232 322 H 304"/>
-    </g>
-
-    <!-- Cursor pointer -->
-    <g filter="url(#pointerShadow)">
-      <path d="M 332 298 V 420 L 362 393 L 382 435 L 408 424 L 388 381 L 425 379 Z" fill="url(#pointer)" stroke="#141826" stroke-width="10" stroke-linejoin="round"/>
+    <g stroke="url(#promptFill)" stroke-width="46">
+      <path d="M314 492 L410 552 L314 612"/>
+      <path d="M468 612 H584"/>
     </g>
   </g>
+
+  <!-- soft shadow behind the mouse pointer -->
+  <g filter="url(#blurCursorShadow)">
+    <path d="M0 0 L0 238 L48 188 L88 280 L132 261 L92 170 L172 170 Z" transform="translate(656 574) scale(0.95)"
+          fill="#05060c" opacity="0.55" stroke="#05060c" stroke-width="21" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+
+  <!-- mouse pointer -->
+  <path d="M0 0 L0 238 L48 188 L88 280 L132 261 L92 170 L172 170 Z" transform="translate(650 558) scale(0.95)"
+        fill="url(#cursorFill)" stroke="#141826" stroke-width="21" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- very subtle pointer edge highlight -->
+  <path d="M660.5 580 L660.5 754" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="5" stroke-linecap="round"/>
 </svg>

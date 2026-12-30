@@ -474,7 +474,7 @@ impl FloatingPanelSpec {
                 outer_margin_rows: HELP_OUTER_MARGIN_ROWS,
                 body_floor_rows: HELP_BODY_FLOOR_ROWS,
             },
-            FloatingPanelKind::About => Self::Portrait { preferred_width: 46, content_height: 18 },
+            FloatingPanelKind::About => Self::Portrait { preferred_width: 46, content_height: 20 },
         }
     }
 }
@@ -780,18 +780,18 @@ mod tests {
     }
 
     #[test]
-    fn about_matches_the_properties_width_with_eighteen_row_content_height() {
+    fn about_matches_the_properties_width_with_twenty_row_content_height() {
         let viewport = ShellViewport { width: 100, height: 30 };
         let about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Solid);
         let outlined_about = floating_panel_layout(viewport, FloatingPanelKind::About, UiStyle::Outline);
 
         assert_eq!(about.profile, FloatingLayoutProfile::Portrait);
         assert_eq!(about.width, 46);
-        assert_eq!(about.content_height, 18);
-        assert_eq!(about.height, 20);
+        assert_eq!(about.content_height, 20);
+        assert_eq!(about.height, 22);
         assert_eq!(outlined_about.width, 46);
-        assert_eq!(outlined_about.content_height, 18);
-        assert_eq!(outlined_about.height, 22);
+        assert_eq!(outlined_about.content_height, 20);
+        assert_eq!(outlined_about.height, 24);
         let short =
             floating_panel_layout(ShellViewport { width: 30, height: 12 }, FloatingPanelKind::About, UiStyle::Solid);
         assert_eq!(short.width, 30, "the width clamps to the viewport");
