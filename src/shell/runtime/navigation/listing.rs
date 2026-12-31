@@ -557,21 +557,28 @@ impl ShellRuntime {
             // listed size and time are the thumbnail revalidation key.
             crate::browser::ViewMode::Grid => pane.grid.mounted_indices(),
         };
+        // Resolve every mounted index against one projection. Calling
+        // `visible_get` per index re-scans the whole listing for each row in
+        // the unfiltered `All` projection, which cost O(mounted * scroll depth)
+        // on every sync even when every row already has metadata. One projected
+        // slice makes this O(visible + mounted).
+        let mounted_paths: Vec<PathBuf> = {
+            let browser = pane.tabs.browser();
+            let visible = browser.visible_entries();
+            mounted
+                .iter()
+                .filter_map(|index| {
+                    let index = usize::try_from(*index).unwrap_or(usize::MAX);
+                    visible.get(index).map(|entry| entry.path.clone())
+                })
+                .collect()
+        };
         let needs_stats = |path: &PathBuf| {
             !pane.stats_fetched.contains(path)
                 && !pane.stats_failed.contains(path)
                 && !pane.stats_in_flight.contains(path)
         };
-        let window: Vec<PathBuf> = mounted
-            .into_iter()
-            .filter_map(|index| {
-                pane.tabs
-                    .browser()
-                    .visible_get(usize::try_from(index).unwrap_or(usize::MAX))
-                    .map(|entry| entry.path.clone())
-            })
-            .filter(needs_stats)
-            .collect();
+        let window: Vec<PathBuf> = mounted_paths.into_iter().filter(needs_stats).collect();
         let selected: Vec<PathBuf> =
             pane.tabs.browser().selection().iter().filter(|path| needs_stats(path)).cloned().collect();
         (window, selected)
