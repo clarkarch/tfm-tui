@@ -198,6 +198,7 @@ new_case() {
     mkdir -p "$HOME" "$TMPDIR"
     export HOME TMPDIR
     unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+    unset XDG_CONFIG_DIRS XDG_DATA_DIRS XDG_CURRENT_DESKTOP
     unset TFM_INSTALL_DIR TFM_VERSION TFM_CONFIG TFM_CACHE_HOME
     unset TFM_NO_DESKTOP TFM_FAKE_LOG TFM_FAKE_DESKTOP_FAIL
     unset NO_COLOR COLORTERM LANG LC_CTYPE
@@ -1586,6 +1587,37 @@ test_legacy_cleanup_removes_copy_of_old_binary() {
     assert_file_absent "legacy old binary copy removed" "$CASE/bin dir/terminal-file-manager"
 }
 
+test_legacy_cleanup_ignores_cache_only_tfm_default() {
+    mkdir -p "$CASE/xdg data/applications" "$CASE/xdg state/tfm" "$CASE/xdg config"
+    printf '[MIME Cache]\ninode/directory=tfm.desktop;\n' > "$CASE/xdg data/applications/mimeinfo.cache"
+    printf '#!/bin/sh\nprintf "tfm.desktop\\n"\n' > "$CASE/xdg-mime"
+    chmod 0755 "$CASE/xdg-mime"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        XDG_CONFIG_DIRS="$CASE/xdg config" XDG_DATA_DIRS="$CASE/xdg data" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "cache-only install" 0 "$CAP_RC"
+    assert_file_absent "cache-only tfm does not create an accepted record" \
+        "$CASE/xdg state/tfm/default-manager.json"
+}
+
+test_legacy_cleanup_accepts_explicit_mimeapps_tfm_default() {
+    mkdir -p "$CASE/xdg data/applications" "$CASE/xdg state/tfm" "$CASE/xdg config"
+    printf '[Default Applications]\ninode/directory=tfm.desktop\n' > "$CASE/xdg config/mimeapps.list"
+    printf '#!/bin/sh\nprintf "elio.desktop\\n"\n' > "$CASE/xdg-mime"
+    chmod 0755 "$CASE/xdg-mime"
+    capture env XDG_DATA_HOME="$CASE/xdg data" XDG_STATE_HOME="$CASE/xdg state" \
+        XDG_CONFIG_HOME="$CASE/xdg config" \
+        XDG_CONFIG_DIRS="$CASE/xdg config" XDG_DATA_DIRS="$CASE/xdg data" \
+        PATH="$CASE:$FAKEBIN:$REAL_PATH" \
+        "$RUN_SHELL" "$SCRIPT" --version 2.0.0 --dir "$CASE/bin dir"
+    assert_rc "explicit mimeapps install" 0 "$CAP_RC"
+    assert_file_exists "explicit mimeapps creates a record" "$CASE/xdg state/tfm/default-manager.json"
+    assert_contains "explicit mimeapps record is accepted" \
+        "$(cat "$CASE/xdg state/tfm/default-manager.json")" '"answer":"yes"'
+}
+
 run_test() {
     test_name=$1
     new_case
@@ -1653,6 +1685,8 @@ test_main() {
     run_test test_legacy_cleanup_failure_warns_without_failing
     run_test test_legacy_cleanup_keeps_managed_service_when_not_default
     run_test test_legacy_cleanup_removes_copy_of_old_binary
+    run_test test_legacy_cleanup_ignores_cache_only_tfm_default
+    run_test test_legacy_cleanup_accepts_explicit_mimeapps_tfm_default
     printf 'ok %s tests\n' "$TEST_COUNT"
 }
 

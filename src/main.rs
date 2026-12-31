@@ -244,7 +244,7 @@ fn run_default_filemanager(command: tfm::cli::DefaultManagerCommand) -> ExitCode
         }
         tfm::cli::DefaultManagerCommand::Forget => match tfm::desktop::default_manager::forget_answer(&paths) {
             Ok(()) => {
-                println!("recorded answer forgotten — the prompt will ask again");
+                println!("recorded answer forgotten; the prompt will ask again");
                 ExitCode::SUCCESS
             }
             Err(error) => {

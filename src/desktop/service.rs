@@ -131,10 +131,10 @@ impl Daemon {
             return;
         };
         let message = match event {
-            BusEvent::Disconnected => "bus disconnected — exiting so activation restarts a fresh daemon",
-            BusEvent::Error => "bus error — exiting so activation restarts a fresh daemon",
+            BusEvent::Disconnected => "bus disconnected; exiting so activation restarts a fresh daemon",
+            BusEvent::Error => "bus error; exiting so activation restarts a fresh daemon",
             BusEvent::NameLost(_) => {
-                "lost the name org.freedesktop.FileManager1 — exiting so activation restarts a fresh daemon"
+                "lost the name org.freedesktop.FileManager1; exiting so activation restarts a fresh daemon"
             }
         };
         (self.log)(message);
@@ -168,7 +168,7 @@ impl Launcher {
     fn open(&self, plan: &OpenPlan) -> Result<(), String> {
         let entry = self.paths.desktop_entry();
         if !sys::stat::stat(&entry).is_ok_and(|stat| sys::stat::is_file(&stat)) {
-            return Err(format!("{} isn't installed — run 'tfm desktop install'", entry.display()));
+            return Err(format!("{} isn't installed; run 'tfm desktop install'", entry.display()));
         }
         let target = plan.select.as_deref().unwrap_or(&plan.directory);
         let child = Command::new("gio")
@@ -330,7 +330,7 @@ fn run_with(paths: DesktopPaths) -> i32 {
     if !matches!(reply, zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner) {
         crate::log::error(
             "filemanager1",
-            &format!("{SERVICE_NAME} is already owned — quit the owner or remove its service file, then retry"),
+            &format!("{SERVICE_NAME} is already owned; quit the owner or remove its service file, then retry"),
         );
         return 2;
     }
@@ -387,7 +387,10 @@ mod tests {
         DesktopEnvironment {
             xdg_data_home: Some(root.join("data")),
             xdg_state_home: Some(root.join("state")),
+            xdg_config_home: Some(root.join("config")),
             xdg_data_dirs: None,
+            xdg_config_dirs: None,
+            current_desktop: None,
             home: Some(root.join("home")),
         }
         .resolve()

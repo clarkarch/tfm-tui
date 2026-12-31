@@ -296,7 +296,10 @@ mod tests {
             DesktopEnvironment {
                 xdg_data_home: Some(self.root.join("data")),
                 xdg_state_home: Some(self.root.join("state")),
+                xdg_config_home: Some(self.root.join("config")),
                 xdg_data_dirs: None,
+                xdg_config_dirs: None,
+                current_desktop: None,
                 home: Some(self.root.join("home")),
             }
             .resolve()

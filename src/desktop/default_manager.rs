@@ -5,6 +5,8 @@
 //! [`Answer`] is `Unanswered`, `Accepted`, `Declined`, or `Failed`.
 //! [`ManagerRecord`] carries one answer and an optional validated previous
 //! handler; it lives in one versioned JSON file at mode `0600`.
+//! [`LiveDefault`] is `Handler` (an explicit mimeapps or defaults association),
+//! `Fallback` (a mimeinfo.cache fallback), `None`, or `Unknown`.
 //!
 //! ## Events
 //!
@@ -20,6 +22,9 @@
 //!   inventing a previous handler.
 //! - A previous handler is a safe desktop id or absolute `.desktop` path, never
 //!   dash-leading or containing control characters.
+//! - Explicit `mimeapps.list` and `defaults.list` defaults outrank the
+//!   `mimeinfo.cache` fallback; a cache entry for tfm alone is never an
+//!   explicit user choice.
 //! - `set` records `Failed` on every failure; an activator failure after a
 //!   successful MIME change is a warning, never a failure.
 //! - `forget` keeps the previous handler.
@@ -38,6 +43,8 @@ use std::time::Duration;
 
 /// Cap for reading the default-manager record.
 pub const RECORD_READ_MAX: usize = 64 * 1024;
+/// Cap for reading one association list file.
+const MIMEAPPS_READ_MAX: usize = 1024 * 1024;
 /// The record format version written by this build.
 pub const RECORD_VERSION: usize = 1;
 /// Deadline for one `xdg-mime` invocation.
@@ -80,7 +87,7 @@ impl Answer {
     #[must_use]
     pub const fn status_label(self) -> &'static str {
         match self {
-            Self::Unanswered => "(none — the prompt will ask)",
+            Self::Unanswered => "(none, the prompt will ask)",
             Self::Accepted => "yes",
             Self::Declined => "no",
             Self::Failed => "failed",
@@ -204,11 +211,13 @@ pub fn entry_installed(paths: &DesktopPaths) -> bool {
     desktop_path_with_data_dirs(dirs, &AppId::new(DESKTOP_ID), paths.data_dirs()).is_some()
 }
 
-/// The live folder handler reported by `xdg-mime`.
+/// The live folder handler, split by where its association came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveDefault {
-    /// A handler desktop id or path was reported.
+    /// An explicit `mimeapps.list` or `defaults.list` association named it.
     Handler(String),
+    /// Only a `mimeinfo.cache` fallback named it.
+    Fallback(String),
     /// The tool succeeded and reported no handler.
     None,
     /// The probe could not run or failed.
@@ -218,27 +227,150 @@ pub enum LiveDefault {
 impl LiveDefault {
     /// The status text for the live handler.
     #[must_use]
-    pub fn status_label(&self) -> &str {
+    pub fn status_label(&self) -> String {
         match self {
-            Self::Handler(handler) if !handler.is_empty() => handler,
-            Self::Handler(_) | Self::None | Self::Unknown => "unknown",
+            Self::Handler(handler) if !handler.is_empty() => handler.clone(),
+            Self::Fallback(handler) if !handler.is_empty() => {
+                format!("none (cache fallback: {handler}, not an explicit choice)")
+            }
+            Self::Handler(_) | Self::Fallback(_) | Self::None | Self::Unknown => "unknown".to_owned(),
         }
     }
 
-    fn is_tfm(&self) -> bool {
+    /// Whether tfm is the explicit, chosen default, never a cache fallback.
+    fn is_explicit_tfm(&self) -> bool {
         matches!(self, Self::Handler(handler) if handler == DESKTOP_ID)
     }
 
-    fn is_other(&self) -> bool {
+    /// Whether tfm is the live handler from either an explicit choice or cache.
+    fn is_tfm(&self) -> bool {
+        matches!(self, Self::Handler(handler) | Self::Fallback(handler) if handler == DESKTOP_ID)
+    }
+
+    /// Whether the live explicit default is something else, or none is set.
+    fn is_other_or_none(&self) -> bool {
         match self {
             Self::Handler(handler) => handler != DESKTOP_ID,
-            Self::None => true,
+            Self::Fallback(_) | Self::None => true,
             Self::Unknown => false,
         }
     }
 }
 
-fn probe_live(runner: &UpdateRunner) -> LiveDefault {
+/// Handlers named by explicit `mimeapps.list` and `defaults.list` files.
+///
+/// The highest-priority file that names any handler wins. Config files are
+/// checked in `XDG_CONFIG_HOME` then `XDG_CONFIG_DIRS`, each desktop-specific
+/// file before its generic sibling. Data application files follow in the same
+/// order before any cache fallback.
+fn explicit_handlers(paths: &DesktopPaths) -> Vec<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let config_bases = std::iter::once(paths.config_home()).chain(paths.config_dirs().iter().map(PathBuf::as_path));
+    for base in config_bases {
+        for desktop in paths.desktops() {
+            candidates.push(base.join(format!("{desktop}-mimeapps.list")));
+        }
+        candidates.push(base.join("mimeapps.list"));
+    }
+    let data_bases = std::iter::once(paths.data_home()).chain(paths.data_dirs().iter().map(PathBuf::as_path));
+    for base in data_bases {
+        let applications = base.join("applications");
+        for desktop in paths.desktops() {
+            candidates.push(applications.join(format!("{desktop}-mimeapps.list")));
+        }
+        candidates.push(applications.join("mimeapps.list"));
+        for desktop in paths.desktops() {
+            candidates.push(applications.join(format!("{desktop}-defaults.list")));
+        }
+        candidates.push(applications.join("defaults.list"));
+    }
+    for path in candidates {
+        let handlers = parse_associations(&path, "[Default Applications]");
+        if !handlers.is_empty() {
+            return handlers;
+        }
+    }
+    Vec::new()
+}
+
+/// Handlers named by `mimeinfo.cache` fallbacks in data-directory order.
+fn cache_handlers(paths: &DesktopPaths) -> Vec<String> {
+    let mut handlers = Vec::new();
+    for base in std::iter::once(paths.data_home()).chain(paths.data_dirs().iter().map(PathBuf::as_path)) {
+        let cache = base.join("applications").join("mimeinfo.cache");
+        for handler in parse_associations(&cache, "[MIME Cache]") {
+            if !handlers.contains(&handler) {
+                handlers.push(handler);
+            }
+        }
+    }
+    handlers
+}
+
+fn parse_associations(path: &Path, section: &str) -> Vec<String> {
+    let Ok(fd) = sys::file::open_read(path) else {
+        return Vec::new();
+    };
+    let Ok(read) = sys::file::read_to_string_capped(&fd, MIMEAPPS_READ_MAX) else {
+        return Vec::new();
+    };
+    if read.truncated {
+        return Vec::new();
+    }
+    let mut in_section = false;
+    let prefix = format!("{DIRECTORY_MIME}=");
+    let mut handlers = Vec::new();
+    for line in read.text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_section = line == section;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(value) = line.strip_prefix(&prefix) else {
+            continue;
+        };
+        for handler in value.split(';').map(str::trim).filter(|entry| !entry.is_empty()) {
+            if !handlers.iter().any(|known| known == handler) {
+                handlers.push(handler.to_owned());
+            }
+        }
+    }
+    handlers
+}
+
+/// Resolve one explicit default, or the first cache fallback in order.
+fn resolve_default(paths: &DesktopPaths) -> LiveDefault {
+    if let Some(handler) = explicit_handlers(paths).into_iter().next() {
+        return LiveDefault::Handler(handler);
+    }
+    if let Some(handler) = cache_handlers(paths).into_iter().next() {
+        return LiveDefault::Fallback(handler);
+    }
+    LiveDefault::None
+}
+
+/// Resolve the explicit default when one exists, otherwise a cache fallback.
+///
+/// The `xdg-mime` runner remains the last fallback for an environment without
+/// readable association files, and it is treated as an explicit handler.
+fn resolve_live(paths: &DesktopPaths, runner: &UpdateRunner) -> LiveDefault {
+    let live = resolve_default(paths);
+    match &live {
+        LiveDefault::Handler(_) | LiveDefault::Fallback(_) | LiveDefault::Unknown => live,
+        LiveDefault::None => probe_xdg_mime(runner).unwrap_or(LiveDefault::Unknown),
+    }
+}
+
+/// The first real non-tfm fallback handler, used to restore a cache default.
+fn fallback_previous(paths: &DesktopPaths) -> Option<String> {
+    cache_handlers(paths).into_iter().find(|handler| handler != DESKTOP_ID && valid_previous(handler))
+}
+
+/// Ask `xdg-mime` when the explicit files and caches are both silent.
+fn probe_xdg_mime(runner: &UpdateRunner) -> Option<LiveDefault> {
     let request = CommandRequest::new(
         "xdg-mime",
         vec![
@@ -251,9 +383,9 @@ fn probe_live(runner: &UpdateRunner) -> LiveDefault {
     match runner.run_command(&request) {
         Ok(output) if output.succeeded() => {
             let text = String::from_utf8_lossy(output.stdout()).trim().to_owned();
-            if text.is_empty() { LiveDefault::None } else { LiveDefault::Handler(text) }
+            if text.is_empty() { Some(LiveDefault::None) } else { Some(LiveDefault::Handler(text)) }
         }
-        Ok(_) | Err(_) => LiveDefault::Unknown,
+        Ok(_) | Err(_) => None,
     }
 }
 
@@ -287,9 +419,12 @@ fn run_default(runner: &UpdateRunner, handler: &str) -> Result<(), String> {
 }
 
 /// Whether the startup prompt should offer tfm as the default manager.
+///
+/// Only an explicit tfm default suppresses the prompt. A cache fallback that
+/// merely lists tfm is not an explicit user choice.
 #[must_use]
 pub fn should_offer(record: &ManagerRecord, entry_installed: bool, live: &LiveDefault) -> bool {
-    if !entry_installed || live.is_tfm() {
+    if !entry_installed || live.is_explicit_tfm() {
         return false;
     }
     matches!(record.answer(), Answer::Unanswered | Answer::Accepted)
@@ -301,7 +436,7 @@ pub fn prompt_offer(environment: &DesktopEnvironment, runner: &UpdateRunner) -> 
     let Ok(paths) = environment.resolve() else {
         return false;
     };
-    should_offer(&read_record(&paths), entry_installed(&paths), &probe_live(runner))
+    should_offer(&read_record(&paths), entry_installed(&paths), &resolve_live(&paths, runner))
 }
 
 /// The outcome of a successful `set`.
@@ -338,10 +473,17 @@ pub fn set_default(paths: &DesktopPaths, executable: &Path, runner: &UpdateRunne
         let _ = record_answer(paths, Answer::Failed);
         return Err("tfm.desktop isn't installed · reinstall tfm".to_owned());
     }
-    let live = probe_live(runner);
+    let live = resolve_live(paths, runner);
     let previous = match &live {
-        LiveDefault::Handler(handler) if handler != DESKTOP_ID && valid_previous(handler) => Some(handler.clone()),
-        _ => existing.previous().map(str::to_owned),
+        LiveDefault::Handler(handler) | LiveDefault::Fallback(handler)
+            if handler != DESKTOP_ID && valid_previous(handler) =>
+        {
+            Some(handler.clone())
+        }
+        LiveDefault::Handler(_) => existing.previous().map(str::to_owned).or_else(|| fallback_previous(paths)),
+        LiveDefault::Fallback(_) | LiveDefault::None | LiveDefault::Unknown => {
+            fallback_previous(paths).or_else(|| existing.previous().map(str::to_owned))
+        }
     };
     if let Err(reason) = run_default(runner, DESKTOP_ID) {
         let _ = write_record(paths, &ManagerRecord::new(Answer::Failed, existing.previous().map(str::to_owned)));
@@ -360,19 +502,21 @@ pub fn set_default(paths: &DesktopPaths, executable: &Path, runner: &UpdateRunne
 /// restore command fails, or the owned activator cannot be removed.
 pub fn unset_default(paths: &DesktopPaths, executable: &Path, runner: &UpdateRunner) -> Result<String, String> {
     let record = read_record(paths);
-    let Some(previous) = record.previous() else {
+    let fallback = resolve_live(paths, runner).is_tfm().then(|| fallback_previous(paths)).flatten();
+    let previous = record.previous().map(str::to_owned).or(fallback);
+    let Some(previous) = previous else {
         return Err("No previous file manager recorded · unchanged".to_owned());
     };
-    if !valid_previous(previous) {
+    if !valid_previous(&previous) {
         return Err("Previous file manager unsafe · unchanged".to_owned());
     }
-    if let Err(reason) = run_default(runner, previous) {
+    if let Err(reason) = run_default(runner, &previous) {
         return Err(format!("Couldn't restore {previous} · {reason}"));
     }
     if remove_owned_service(paths, executable)?.is_some() {
         register::refresh_caches(paths, runner);
     }
-    write_record(paths, &ManagerRecord::new(Answer::Declined, Some(previous.to_owned())))?;
+    write_record(paths, &ManagerRecord::new(Answer::Declined, Some(previous.clone())))?;
     Ok(format!("{previous} is the default file manager again"))
 }
 
@@ -433,7 +577,7 @@ pub fn remove_owned_service(paths: &DesktopPaths, executable: &Path) -> Result<O
 pub fn service_install(paths: &DesktopPaths, executable: &Path, runner: &UpdateRunner) -> Result<String, String> {
     let (path, _) = register::install_service(paths, executable, runner)?;
     Ok(format!(
-        "FileManager1 service installed — browsers' \"show in folder\" now activates {}\nnote: a running owner (nautilus) keeps the name until it exits",
+        "FileManager1 service installed; browsers' \"show in folder\" now activates {}\nnote: a running owner (nautilus) keeps the name until it exits",
         path.display()
     ))
 }
@@ -448,9 +592,9 @@ pub fn service_remove(paths: &DesktopPaths, executable: &Path, runner: &UpdateRu
     let exists = sys::stat::lstat(&path).is_ok();
     if let Some(removed) = remove_owned_service(paths, executable)? {
         register::refresh_caches(paths, runner);
-        Ok(format!("FileManager1 service removed — {}", removed.display()))
+        Ok(format!("FileManager1 service removed: {}", removed.display()))
     } else if exists {
-        Ok(format!("FileManager1 service file is not owned; left alone — {}", path.display()))
+        Ok(format!("FileManager1 service file is not owned; left alone: {}", path.display()))
     } else {
         Ok("FileManager1 service removed".to_owned())
     }
@@ -484,7 +628,7 @@ pub fn answer_prompt(
 /// Build the status report; it never fails.
 #[must_use]
 pub fn status_report(paths: &DesktopPaths, runner: &UpdateRunner, name_owned: NameOwned) -> String {
-    let live = probe_live(runner);
+    let live = resolve_live(paths, runner);
     let record = read_record(paths);
     let entry = entry_installed(paths);
     let service = sys::stat::lstat(&paths.service_file()).is_ok();
@@ -499,14 +643,14 @@ pub fn status_report(paths: &DesktopPaths, runner: &UpdateRunner, name_owned: Na
         },
         format!("name owned: {}", name_owned.label()),
     ];
-    if record.answer() == Answer::Accepted && live.is_other() {
+    if record.answer() == Answer::Accepted && live.is_other_or_none() {
         lines.push(
-            "note: recorded \"yes\" is not in effect — run 'tfm default-filemanager set' or pick Yes again".to_owned(),
+            "note: recorded \"yes\" is not in effect; run 'tfm default-filemanager set' or pick Yes again".to_owned(),
         );
     }
     if record.answer() == Answer::Failed {
         lines.push(
-            "note: the last attempt to make tfm the default failed — run 'tfm default-filemanager set' to retry"
+            "note: the last attempt to make tfm the default failed; run 'tfm default-filemanager set' to retry"
                 .to_owned(),
         );
     }
@@ -520,7 +664,7 @@ pub fn status_report(paths: &DesktopPaths, runner: &UpdateRunner, name_owned: Na
 #[must_use]
 pub fn uninstall(paths: &DesktopPaths, executable: &Path, runner: &UpdateRunner) -> RemovalReport {
     let record = read_record(paths);
-    let live = probe_live(runner);
+    let live = resolve_live(paths, runner);
     let mut report = RemovalReport::default();
     if live.is_tfm()
         && let Some(previous) = record.previous().filter(|value| valid_previous(value))
@@ -559,9 +703,9 @@ fn remove_record(paths: &DesktopPaths) -> Result<(), String> {
 mod tests {
     use super::{
         Answer, LiveDefault, ManagerRecord, PromptAnswerResult, answer_prompt, entry_installed, forget_answer,
-        parse_record, prompt_offer, read_record, remove_owned_service, render_record, service_install, service_owned,
-        service_remove, set_default, should_offer, status_report, uninstall, unset_default, valid_previous,
-        write_record,
+        parse_record, prompt_offer, read_record, remove_owned_service, render_record, resolve_live, service_install,
+        service_owned, service_remove, set_default, should_offer, status_report, uninstall, unset_default,
+        valid_previous, write_record,
     };
     use crate::desktop::entry::{DESKTOP_ID, DesktopEnvironment, DesktopPaths};
     use crate::desktop::service::NameOwned;
@@ -590,7 +734,10 @@ mod tests {
             let env = DesktopEnvironment {
                 xdg_data_home: Some(root.join("data")),
                 xdg_state_home: Some(root.join("state")),
-                xdg_data_dirs: None,
+                xdg_config_home: Some(root.join("config")),
+                xdg_data_dirs: Some(root.join("system-data").into_os_string()),
+                xdg_config_dirs: Some(root.join("system-config").into_os_string()),
+                current_desktop: None,
                 home: Some(root.join("home")),
             };
             Self { root, env }
@@ -635,6 +782,29 @@ mod tests {
     fn install_entry(paths: &DesktopPaths) {
         std::fs::create_dir_all(paths.applications_dir()).expect("apps");
         std::fs::write(paths.desktop_entry(), "[Desktop Entry]\nName=tfm\nX-Tfm-Managed=true\n").expect("entry");
+    }
+
+    fn write_mimeapps(paths: &DesktopPaths, body: &str) {
+        std::fs::create_dir_all(paths.config_home()).expect("config home");
+        std::fs::write(paths.mimeapps_list(), body).expect("mimeapps");
+    }
+
+    fn write_cache(paths: &DesktopPaths, body: &str) {
+        std::fs::create_dir_all(paths.applications_dir()).expect("user apps");
+        std::fs::write(paths.applications_dir().join("mimeinfo.cache"), body).expect("cache");
+    }
+
+    fn write_defaults(base: &Path, body: &str) {
+        let applications = base.join("applications");
+        std::fs::create_dir_all(&applications).expect("system apps");
+        std::fs::write(applications.join("defaults.list"), body).expect("defaults");
+    }
+
+    fn write_system_cache(paths: &DesktopPaths, body: &str) {
+        let base = paths.data_dirs().first().expect("system data dir");
+        let applications = base.join("applications");
+        std::fs::create_dir_all(&applications).expect("system apps");
+        std::fs::write(applications.join("mimeinfo.cache"), body).expect("system cache");
     }
 
     #[test]
@@ -829,12 +999,120 @@ mod tests {
         let unanswered = ManagerRecord::default();
         let other = LiveDefault::Handler("nautilus.desktop".to_owned());
         let tfm = LiveDefault::Handler(DESKTOP_ID.to_owned());
+        let cache_tfm = LiveDefault::Fallback(DESKTOP_ID.to_owned());
         assert!(should_offer(&unanswered, true, &other));
         assert!(should_offer(&accepted, true, &other), "stale accepted asks again");
         assert!(!should_offer(&declined, true, &other));
         assert!(!should_offer(&failed, true, &other));
         assert!(!should_offer(&unanswered, false, &other), "entry missing is silent");
-        assert!(!should_offer(&unanswered, true, &tfm), "already tfm is silent");
+        assert!(!should_offer(&unanswered, true, &tfm), "already explicit tfm is silent");
+        assert!(should_offer(&unanswered, true, &cache_tfm), "a cache-only tfm does not suppress the offer");
+    }
+
+    #[test]
+    fn cache_only_tfm_is_not_an_explicit_default_and_does_not_suppress_the_offer() {
+        let tree = Tree::new("cache-only");
+        let paths = tree.paths();
+        install_entry(&paths);
+        write_cache(&paths, "[MIME Cache]\ninode/directory=tfm.desktop;\n");
+        write_mimeapps(&paths, "[Default Applications]\nx-scheme-handler/http=zen.desktop\n");
+        write_system_cache(&paths, "[MIME Cache]\ninode/directory=elio.desktop;kitty-open.desktop;\n");
+        let runner = live_runner(DESKTOP_ID);
+        assert_eq!(
+            resolve_live(&paths, &runner),
+            LiveDefault::Fallback(DESKTOP_ID.to_owned()),
+            "only the cache lists tfm"
+        );
+        assert!(prompt_offer(&tree.env, &runner), "cache-only tfm must not suppress the prompt");
+        let report = status_report(&paths, &runner, NameOwned::Free);
+        assert!(
+            report.contains(
+                "default file manager for folders: none (cache fallback: tfm.desktop, not an explicit choice)"
+            ),
+            "{report}"
+        );
+        assert!(!report.contains("default file manager for folders: tfm.desktop\n"), "{report}");
+        write_record(&paths, &ManagerRecord::new(Answer::Accepted, None)).expect("write");
+        assert!(prompt_offer(&tree.env, &runner), "a stale accepted record still offers over a cache fallback");
+        let message = unset_default(&paths, Path::new("/bin/tfm"), &runner).expect("unset restores the fallback");
+        assert_eq!(message, "elio.desktop is the default file manager again");
+    }
+
+    #[test]
+    fn set_records_the_real_system_cache_fallback_and_unset_restores_it() {
+        let tree = Tree::new("cache-set");
+        let paths = tree.paths();
+        install_entry(&paths);
+        write_cache(&paths, "[MIME Cache]\ninode/directory=tfm.desktop;\n");
+        write_system_cache(&paths, "[MIME Cache]\ninode/directory=elio.desktop;kitty-open.desktop;\n");
+        let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let recorded = Arc::clone(&calls);
+        let runner = runner_with(move |words| {
+            recorded.lock().expect("record").push(words.to_vec());
+            if words.get(1).map(String::as_str) == Some("query") {
+                Ok(CommandOutput::success(b"tfm.desktop\n".to_vec()))
+            } else {
+                Ok(CommandOutput::success(Vec::new()))
+            }
+        });
+        set_default(&paths, Path::new("/bin/tfm"), &runner).expect("set");
+        assert_eq!(read_record(&paths).previous(), Some("elio.desktop"), "stashes the real fallback");
+        let message = unset_default(&paths, Path::new("/bin/tfm"), &runner).expect("unset");
+        assert_eq!(message, "elio.desktop is the default file manager again");
+        let calls = calls.lock().expect("record");
+        assert!(calls.iter().any(|words| words == &["xdg-mime", "default", "tfm.desktop", "inode/directory"]));
+        assert!(calls.iter().any(|words| words == &["xdg-mime", "default", "elio.desktop", "inode/directory"]));
+    }
+
+    #[test]
+    fn explicit_mimeapps_defaults_outrank_cache_fallbacks() {
+        let tree = Tree::new("explicit");
+        let paths = tree.paths();
+        install_entry(&paths);
+        write_cache(&paths, "[MIME Cache]\ninode/directory=elio.desktop;\n");
+        write_mimeapps(&paths, "[Default Applications]\ninode/directory=tfm.desktop\n");
+        assert_eq!(resolve_live(&paths, &ok_runner()), LiveDefault::Handler(DESKTOP_ID.to_owned()));
+        assert!(!prompt_offer(&tree.env, &ok_runner()), "explicit tfm suppresses the prompt");
+
+        write_mimeapps(&paths, "[Default Applications]\ninode/directory=nautilus.desktop;\n");
+        assert_eq!(resolve_live(&paths, &ok_runner()), LiveDefault::Handler("nautilus.desktop".to_owned()));
+        assert!(prompt_offer(&tree.env, &ok_runner()), "another explicit default still offers");
+
+        write_mimeapps(&paths, "[Default Applications]\nx-scheme-handler/http=zen.desktop\n");
+        assert_eq!(
+            resolve_live(&paths, &ok_runner()),
+            LiveDefault::Fallback("elio.desktop".to_owned()),
+            "a file without a directory default falls back to the cache"
+        );
+    }
+
+    #[test]
+    fn defaults_list_participates_in_explicit_defaults_before_the_cache() {
+        let tree = Tree::new("defaults-list");
+        let paths = tree.paths();
+        install_entry(&paths);
+        write_cache(&paths, "[MIME Cache]\ninode/directory=elio.desktop;\n");
+        let system = paths.data_dirs().first().expect("system data dir").clone();
+        write_defaults(&system, "[Default Applications]\ninode/directory=nautilus.desktop;\n");
+        assert_eq!(resolve_live(&paths, &ok_runner()), LiveDefault::Handler("nautilus.desktop".to_owned()));
+    }
+
+    #[test]
+    fn desktop_specific_mimeapps_precedes_the_generic_file() {
+        let tree = Tree::new("desktop-specific");
+        let paths = tree.paths();
+        install_entry(&paths);
+        write_mimeapps(&paths, "[Default Applications]\ninode/directory=tfm.desktop\n");
+        std::fs::write(
+            paths.config_home().join("gnome-mimeapps.list"),
+            "[Default Applications]\ninode/directory=nautilus.desktop\n",
+        )
+        .expect("desktop mimeapps");
+        let mut env = tree.env.clone();
+        env.current_desktop = Some(std::ffi::OsString::from("GNOME"));
+        let paths = env.resolve().expect("paths");
+        assert_eq!(resolve_live(&paths, &ok_runner()), LiveDefault::Handler("nautilus.desktop".to_owned()));
+        assert!(prompt_offer(&env, &ok_runner()), "the desktop file wins and still offers");
     }
 
     #[test]

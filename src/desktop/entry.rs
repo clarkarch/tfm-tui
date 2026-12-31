@@ -8,9 +8,10 @@
 //!
 //! ## Events
 //!
-//! [`DesktopEnvironment::resolve`] chooses an absolute `XDG_DATA_HOME` or
-//! `XDG_STATE_HOME` first and falls back to the home directory. Escaping
-//! functions map one path or string value to one desktop-entry field.
+//! [`DesktopEnvironment::resolve`] chooses an absolute `XDG_DATA_HOME`,
+//! `XDG_STATE_HOME`, or `XDG_CONFIG_HOME` first and falls back to the home
+//! directory. Escaping functions map one path or string value to one
+//! desktop-entry field.
 //!
 //! ## Invariants
 //!
@@ -20,6 +21,8 @@
 //! - Desktop string values escape `\`, newline, tab, and carriage return.
 //! - Exec and D-Bus service arguments are double quoted and escape `\`, `"`,
 //!   `$`, and a backtick. Exec also doubles `%` for field-code parsing.
+//! - `XDG_CURRENT_DESKTOP` entries are split on `:` and lowercased for
+//!   desktop-specific mimeapps filenames.
 
 use super::filemanager1::{SERVICE_FILE_NAME, SERVICE_NAME};
 use std::env;
@@ -49,8 +52,14 @@ pub struct DesktopEnvironment {
     pub xdg_data_home: Option<PathBuf>,
     /// `$XDG_STATE_HOME`.
     pub xdg_state_home: Option<PathBuf>,
-    /// `$XDG_DATA_DIRS`, searched for an installed desktop entry.
+    /// `$XDG_CONFIG_HOME`.
+    pub xdg_config_home: Option<PathBuf>,
+    /// `$XDG_DATA_DIRS`, searched for installed desktop entries and caches.
     pub xdg_data_dirs: Option<OsString>,
+    /// `$XDG_CONFIG_DIRS`, searched for explicit MIME defaults.
+    pub xdg_config_dirs: Option<OsString>,
+    /// `$XDG_CURRENT_DESKTOP`, split on `:` for desktop-specific mimeapps files.
+    pub current_desktop: Option<OsString>,
     /// `$HOME`.
     pub home: Option<PathBuf>,
 }
@@ -59,34 +68,66 @@ impl DesktopEnvironment {
     /// Read the current process environment.
     #[must_use]
     pub fn from_process() -> Self {
+        let data_dirs = env::var_os("XDG_DATA_DIRS")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| OsString::from("/usr/local/share:/usr/share"));
+        let config_dirs = env::var_os("XDG_CONFIG_DIRS")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| OsString::from("/etc/xdg"));
         Self {
             xdg_data_home: env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             xdg_state_home: env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-            xdg_data_dirs: env::var_os("XDG_DATA_DIRS"),
+            xdg_config_home: env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            xdg_data_dirs: Some(data_dirs),
+            xdg_config_dirs: Some(config_dirs),
+            current_desktop: env::var_os("XDG_CURRENT_DESKTOP"),
             home: env::var_os("HOME").map(PathBuf::from),
         }
     }
 
-    /// Resolve the absolute data and state bases.
+    /// Resolve the absolute data, state, and config bases.
     ///
     /// # Errors
     ///
-    /// Return [`DesktopPathError::DataHomeUnavailable`] or
-    /// [`DesktopPathError::StateHomeUnavailable`] when neither an absolute XDG
+    /// Return [`DesktopPathError::DataHomeUnavailable`],
+    /// [`DesktopPathError::StateHomeUnavailable`], or
+    /// [`DesktopPathError::ConfigHomeUnavailable`] when neither an absolute XDG
     /// base nor a home directory exists.
     pub fn resolve(&self) -> Result<DesktopPaths, DesktopPathError> {
         let data_home = resolve_base(self.xdg_data_home.as_deref(), self.home.as_deref(), ".local/share")
             .ok_or(DesktopPathError::DataHomeUnavailable)?;
         let state_home = resolve_base(self.xdg_state_home.as_deref(), self.home.as_deref(), ".local/state")
             .ok_or(DesktopPathError::StateHomeUnavailable)?;
-        let data_dirs = self
-            .xdg_data_dirs
+        let config_home = resolve_base(self.xdg_config_home.as_deref(), self.home.as_deref(), ".config")
+            .ok_or(DesktopPathError::ConfigHomeUnavailable)?;
+        let data_dirs = split_absolute_dirs(self.xdg_data_dirs.as_deref());
+        let config_dirs = {
+            let configured = split_absolute_dirs(self.xdg_config_dirs.as_deref());
+            if configured.is_empty() { vec![PathBuf::from("/etc/xdg")] } else { configured }
+        };
+        let desktops = self
+            .current_desktop
             .as_deref()
-            .map(env::split_paths)
-            .map(|paths| paths.filter(|path| path.is_absolute() && !path.as_os_str().is_empty()).collect())
+            .map(|value| value.to_string_lossy())
+            .map(|value| value.split(':').filter(|name| !name.is_empty()).map(str::to_ascii_lowercase).collect())
             .unwrap_or_default();
-        Ok(DesktopPaths { data_home, state_home, home: self.home.clone(), data_dirs })
+        Ok(DesktopPaths {
+            data_home,
+            state_home,
+            config_home,
+            home: self.home.clone(),
+            data_dirs,
+            config_dirs,
+            desktops,
+        })
     }
+}
+
+fn split_absolute_dirs(value: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    value
+        .map(env::split_paths)
+        .map(|paths| paths.filter(|path| path.is_absolute() && !path.as_os_str().is_empty()).collect())
+        .unwrap_or_default()
 }
 
 /// Why the desktop bases could not be resolved.
@@ -96,6 +137,8 @@ pub enum DesktopPathError {
     DataHomeUnavailable,
     /// No absolute `XDG_STATE_HOME` or `$HOME` exists.
     StateHomeUnavailable,
+    /// No absolute `XDG_CONFIG_HOME` or `$HOME` exists.
+    ConfigHomeUnavailable,
 }
 
 impl fmt::Display for DesktopPathError {
@@ -104,6 +147,9 @@ impl fmt::Display for DesktopPathError {
             Self::DataHomeUnavailable => formatter.write_str("couldn't find a data folder: set HOME or XDG_DATA_HOME"),
             Self::StateHomeUnavailable => {
                 formatter.write_str("couldn't find a state folder: set HOME or XDG_STATE_HOME")
+            }
+            Self::ConfigHomeUnavailable => {
+                formatter.write_str("couldn't find a config folder: set HOME or XDG_CONFIG_HOME")
             }
         }
     }
@@ -116,8 +162,11 @@ impl std::error::Error for DesktopPathError {}
 pub struct DesktopPaths {
     data_home: PathBuf,
     state_home: PathBuf,
+    config_home: PathBuf,
     home: Option<PathBuf>,
     data_dirs: Vec<PathBuf>,
+    config_dirs: Vec<PathBuf>,
+    desktops: Vec<String>,
 }
 
 impl DesktopPaths {
@@ -133,6 +182,12 @@ impl DesktopPaths {
         &self.state_home
     }
 
+    /// The absolute `$XDG_CONFIG_HOME`.
+    #[must_use]
+    pub fn config_home(&self) -> &Path {
+        &self.config_home
+    }
+
     /// The home directory, when one was present.
     #[must_use]
     pub fn home(&self) -> Option<&Path> {
@@ -143,6 +198,24 @@ impl DesktopPaths {
     #[must_use]
     pub fn data_dirs(&self) -> &[PathBuf] {
         &self.data_dirs
+    }
+
+    /// Absolute `XDG_CONFIG_DIRS` entries, in order, defaulting to `/etc/xdg`.
+    #[must_use]
+    pub fn config_dirs(&self) -> &[PathBuf] {
+        &self.config_dirs
+    }
+
+    /// Lowercase `XDG_CURRENT_DESKTOP` tokens, in order.
+    #[must_use]
+    pub fn desktops(&self) -> &[String] {
+        &self.desktops
+    }
+
+    /// The user `mimeapps.list` path.
+    #[must_use]
+    pub fn mimeapps_list(&self) -> PathBuf {
+        self.config_home.join("mimeapps.list")
     }
 
     /// The user applications directory.
@@ -341,7 +414,10 @@ mod tests {
         DesktopEnvironment {
             xdg_data_home: data.map(PathBuf::from),
             xdg_state_home: state.map(PathBuf::from),
+            xdg_config_home: Some(PathBuf::from("/xdg/config")),
             xdg_data_dirs: Some(OsString::from("/opt/share:/usr/share")),
+            xdg_config_dirs: Some(OsString::from("/etc/xdg:/opt/etc/xdg")),
+            current_desktop: Some(OsString::from("GNOME:ubuntu")),
             home: home.map(PathBuf::from),
         }
     }
@@ -353,13 +429,37 @@ mod tests {
             .expect("absolute bases resolve");
         assert_eq!(paths.data_home(), Path::new("/xdg/data"));
         assert_eq!(paths.state_home(), Path::new("/xdg/state"));
+        assert_eq!(paths.config_home(), Path::new("/xdg/config"));
         assert_eq!(paths.desktop_entry(), PathBuf::from("/xdg/data/applications/tfm.desktop"));
+        assert_eq!(paths.mimeapps_list(), PathBuf::from("/xdg/config/mimeapps.list"));
+        assert_eq!(paths.config_dirs(), &[PathBuf::from("/etc/xdg"), PathBuf::from("/opt/etc/xdg")]);
+        assert_eq!(paths.desktops(), &["gnome".to_owned(), "ubuntu".to_owned()]);
 
         let fallback =
             environment(Some("rel/data"), Some(""), Some("/home/u")).resolve().expect("home fallback resolves");
         assert_eq!(fallback.data_home(), Path::new("/home/u/.local/share"));
         assert_eq!(fallback.state_home(), Path::new("/home/u/.local/state"));
+        assert_eq!(fallback.config_home(), Path::new("/xdg/config"));
         assert_eq!(fallback.record_file(), PathBuf::from("/home/u/.local/state/tfm/default-manager.json"));
+    }
+
+    #[test]
+    fn relative_config_home_falls_back_to_home_and_defaults_config_dirs() {
+        let paths = DesktopEnvironment {
+            xdg_data_home: Some(PathBuf::from("/d")),
+            xdg_state_home: Some(PathBuf::from("/s")),
+            xdg_config_home: Some(PathBuf::from("rel/config")),
+            xdg_data_dirs: None,
+            xdg_config_dirs: None,
+            current_desktop: None,
+            home: Some(PathBuf::from("/home/u")),
+        }
+        .resolve()
+        .expect("paths");
+        assert_eq!(paths.config_home(), Path::new("/home/u/.config"));
+        assert_eq!(paths.mimeapps_list(), PathBuf::from("/home/u/.config/mimeapps.list"));
+        assert_eq!(paths.config_dirs(), &[PathBuf::from("/etc/xdg")]);
+        assert_eq!(paths.desktops(), Vec::<String>::new());
     }
 
     #[test]
@@ -372,9 +472,23 @@ mod tests {
             environment(Some("/xdg/data"), Some("rel"), None).resolve(),
             Err(DesktopPathError::StateHomeUnavailable)
         );
+        let no_config = DesktopEnvironment {
+            xdg_data_home: Some(PathBuf::from("/xdg/data")),
+            xdg_state_home: Some(PathBuf::from("/xdg/state")),
+            xdg_config_home: Some(PathBuf::from("rel/config")),
+            xdg_data_dirs: None,
+            xdg_config_dirs: None,
+            current_desktop: None,
+            home: None,
+        };
+        assert_eq!(no_config.resolve(), Err(DesktopPathError::ConfigHomeUnavailable));
         assert_eq!(
             DesktopPathError::DataHomeUnavailable.to_string(),
             "couldn't find a data folder: set HOME or XDG_DATA_HOME"
+        );
+        assert_eq!(
+            DesktopPathError::ConfigHomeUnavailable.to_string(),
+            "couldn't find a config folder: set HOME or XDG_CONFIG_HOME"
         );
     }
 

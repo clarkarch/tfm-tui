@@ -143,6 +143,46 @@ fn default_filemanager_status_is_headless_and_reports_unknown_bus() -> Result<()
 }
 
 #[test]
+fn default_filemanager_status_does_not_treat_a_cache_only_tfm_as_explicit() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "tfm-cli-cache-{}-{}",
+        std::process::id(),
+        NEXT_CONFIG_HOME.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let applications = root.join("data/applications");
+    std::fs::create_dir_all(&applications)?;
+    std::fs::create_dir_all(root.join("config"))?;
+    std::fs::create_dir_all(root.join("system-data/applications"))?;
+    std::fs::create_dir_all(root.join("system-config"))?;
+    std::fs::write(applications.join("mimeinfo.cache"), "[MIME Cache]\ninode/directory=tfm.desktop;\n")?;
+    std::fs::write(applications.join("tfm.desktop"), "[Desktop Entry]\nName=tfm\nX-Tfm-Managed=true\n")?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tfm"));
+    let output = command
+        .args(["default-filemanager", "status"])
+        .env_remove("TFM_CONFIG")
+        .env("HOME", root.join("home"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_DIRS", root.join("system-data"))
+        .env("XDG_CONFIG_DIRS", root.join("system-config"))
+        .env("XDG_CURRENT_DESKTOP", "")
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", root.join("no-bus.sock").display()))
+        .env("PATH", "/nonexistent")
+        .output()?;
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("default file manager for folders: none (cache fallback: tfm.desktop, not an explicit choice)"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("default file manager for folders: tfm.desktop\n"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn missing_launch_paths_exit_before_starting_the_interface() -> Result<(), Box<dyn std::error::Error>> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let missing = std::env::temp_dir().join(format!("tfm-cli-missing-{}-{timestamp}", std::process::id()));

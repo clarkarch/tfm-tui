@@ -84,9 +84,7 @@ DESKTOP_CONFIG_MIMEAPPS=""
 DESKTOP_DATA_MIMEAPPS=""
 LEGACY_OLD_BINARY=""
 OLD_BINARY_GZIP=""
-LEGACY_LIVE_DEFAULT=""
 LEGACY_TFM_DEFAULT=0
-LEGACY_MIMEAPPS_TFM=0
 LEGACY_CHANGED_ENTRY=0
 LEGACY_CHANGED_ICON=0
 LEGACY_CHANGED_SERVICE=0
@@ -1714,26 +1712,136 @@ mimeapps_has_tfm_line() {
     return 1
 }
 
-legacy_probe_default() {
-    LEGACY_LIVE_DEFAULT=""
-    if command -v xdg-mime >/dev/null 2>&1; then
-        lpd_line=$(xdg-mime query default inode/directory 2>/dev/null) || lpd_line=""
-        trim_spaces "$lpd_line"
-        LEGACY_LIVE_DEFAULT=$TRIMMED
-    fi
-    LEGACY_MIMEAPPS_TFM=0
-    if [ -n "$DESKTOP_CONFIG_MIMEAPPS" ] && mimeapps_has_tfm_line "$DESKTOP_CONFIG_MIMEAPPS"; then
-        LEGACY_MIMEAPPS_TFM=1
-    fi
-    if [ -n "$DESKTOP_DATA_MIMEAPPS" ] && mimeapps_has_tfm_line "$DESKTOP_DATA_MIMEAPPS"; then
-        LEGACY_MIMEAPPS_TFM=1
-    fi
-    LEGACY_TFM_DEFAULT=0
-    if [ -n "$LEGACY_LIVE_DEFAULT" ]; then
-        if [ "$LEGACY_LIVE_DEFAULT" = "tfm.desktop" ]; then
-            LEGACY_TFM_DEFAULT=1
+mimeapps_file_directory_default() {
+    mafdd_path=$1
+    [ -f "$mafdd_path" ] || return 1
+    mafdd_section=""
+    while IFS= read -r mafdd_line || [ -n "$mafdd_line" ]; do
+        trim_spaces "$mafdd_line"
+        case $TRIMMED in
+            '['*']')
+                mafdd_section=$TRIMMED
+                ;;
+            inode/directory=*)
+                [ "$mafdd_section" = "[Default Applications]" ] || continue
+                mafdd_value=${TRIMMED#inode/directory=}
+                mafdd_first=${mafdd_value%%;*}
+                trim_spaces "$mafdd_first"
+                if [ -n "$TRIMMED" ]; then
+                    FILE_DIRECTORY_DEFAULT=$TRIMMED
+                    return 0
+                fi
+                ;;
+        esac
+    done < "$mafdd_path"
+    return 1
+}
+
+mimeapps_dir_directory_default() {
+    mad_path=$1
+    [ -d "$mad_path" ] || return 1
+    mad_desktops=${XDG_CURRENT_DESKTOP:-}
+    while [ -n "$mad_desktops" ]; do
+        mad_desktop=${mad_desktops%%:*}
+        case $mad_desktops in
+            *:*) mad_desktops=${mad_desktops#*:} ;;
+            *) mad_desktops="" ;;
+        esac
+        [ -n "$mad_desktop" ] || continue
+        mad_lower=$mad_desktop
+        if command -v tr >/dev/null 2>&1; then
+            mad_lower=$(printf '%s' "$mad_desktop" | LC_ALL=C tr 'A-Z' 'a-z')
         fi
-    elif [ "$LEGACY_MIMEAPPS_TFM" -eq 1 ]; then
+        if [ -f "$mad_path/$mad_lower-mimeapps.list" ] &&
+            mimeapps_file_directory_default "$mad_path/$mad_lower-mimeapps.list"; then
+            EXPLICIT_DIRECTORY_DEFAULT=$FILE_DIRECTORY_DEFAULT
+            return 0
+        fi
+    done
+    if [ -f "$mad_path/mimeapps.list" ] && mimeapps_file_directory_default "$mad_path/mimeapps.list"; then
+        EXPLICIT_DIRECTORY_DEFAULT=$FILE_DIRECTORY_DEFAULT
+        return 0
+    fi
+    return 1
+}
+
+data_dir_directory_default() {
+    dadd_dir=$1
+    [ -n "$dadd_dir" ] || return 1
+    if [ -f "$dadd_dir/applications/mimeapps.list" ] &&
+        mimeapps_file_directory_default "$dadd_dir/applications/mimeapps.list"; then
+        EXPLICIT_DIRECTORY_DEFAULT=$FILE_DIRECTORY_DEFAULT
+        return 0
+    fi
+    if [ -f "$dadd_dir/applications/defaults.list" ] &&
+        mimeapps_file_directory_default "$dadd_dir/applications/defaults.list"; then
+        EXPLICIT_DIRECTORY_DEFAULT=$FILE_DIRECTORY_DEFAULT
+        return 0
+    fi
+    return 1
+}
+
+config_dirs_directory_default() {
+    ccdd_rest=${XDG_CONFIG_DIRS:-/etc/xdg}
+    while [ -n "$ccdd_rest" ]; do
+        ccdd_dir=${ccdd_rest%%:*}
+        case $ccdd_rest in
+            *:*) ccdd_rest=${ccdd_rest#*:} ;;
+            *) ccdd_rest="" ;;
+        esac
+        [ -n "$ccdd_dir" ] || continue
+        case $ccdd_dir in
+            /*) ;;
+            *) continue ;;
+        esac
+        if mimeapps_dir_directory_default "$ccdd_dir"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+data_dirs_directory_default() {
+    dddd_rest=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    while [ -n "$dddd_rest" ]; do
+        dddd_dir=${dddd_rest%%:*}
+        case $dddd_rest in
+            *:*) dddd_rest=${dddd_rest#*:} ;;
+            *) dddd_rest="" ;;
+        esac
+        [ -n "$dddd_dir" ] || continue
+        case $dddd_dir in
+            /*) ;;
+            *) continue ;;
+        esac
+        if data_dir_directory_default "$dddd_dir"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+explicit_mimeapps_directory_default() {
+    EXPLICIT_DIRECTORY_DEFAULT=""
+    if [ -n "$DATA_CONFIG_BASE" ] && mimeapps_dir_directory_default "$DATA_CONFIG_BASE"; then
+        return 0
+    fi
+    if config_dirs_directory_default; then
+        return 0
+    fi
+    if [ -n "$DATA_DATA_BASE" ] && data_dir_directory_default "$DATA_DATA_BASE"; then
+        return 0
+    fi
+    if data_dirs_directory_default; then
+        return 0
+    fi
+    return 1
+}
+
+legacy_probe_default() {
+    explicit_mimeapps_directory_default
+    LEGACY_TFM_DEFAULT=0
+    if [ "$EXPLICIT_DIRECTORY_DEFAULT" = "tfm.desktop" ]; then
         LEGACY_TFM_DEFAULT=1
     fi
 }
@@ -1946,7 +2054,7 @@ legacy_cleanup() {
     read_first_line "$LEGACY_PREV_PATH"
     LEGACY_OLD_PREV=$LEGACY_LINE_VALUE
     legacy_probe_default
-    if [ -z "$LEGACY_LIVE_DEFAULT" ] && [ "$LEGACY_OLD_ANSWER" = "yes" ]; then
+    if [ "$LEGACY_OLD_ANSWER" = "yes" ]; then
         LEGACY_TFM_DEFAULT=1
     fi
 
@@ -2293,8 +2401,10 @@ uninstall_restore_previous() {
     if ! legacy_valid_prev "$ur_prev"; then
         return 0
     fi
+    read_first_line "$LEGACY_MARKER_PATH"
+    ur_answer=$LEGACY_LINE_VALUE
     legacy_probe_default
-    if [ "$LEGACY_LIVE_DEFAULT" != "tfm.desktop" ]; then
+    if [ "$LEGACY_TFM_DEFAULT" -ne 1 ] && [ "$ur_answer" != "yes" ]; then
         return 0
     fi
     if command -v xdg-mime >/dev/null 2>&1; then
