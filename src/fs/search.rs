@@ -34,8 +34,9 @@
 //! - The cap keeps the best [`SEARCH_RESULT_LIMIT`] ranks, never the first seen.
 //! - Hidden entries follow the caller's toggle, and symlinked directories are
 //!   never descended.
-//! - One directory is read by one job with its own entry list, so jobs never
-//!   share a read buffer.
+//! - One directory is read by one job. A worker reuses one scratch set across
+//!   the directories it walks inline, while separate jobs never share a read
+//!   buffer.
 //! - Every job stops between entries as soon as the cancel flag is set.
 //! - The first read failure wins and the runtime settles once.
 //! - Every hit reaches the sink exactly once, and the visited count never
@@ -486,6 +487,45 @@ pub struct SearchDir {
     relative: OsString,
 }
 
+/// Reusable per-directory scratch buffers for [`SearchSession::run`].
+///
+/// One scratch serves every directory a single worker walks inline, so the
+/// `getdents` buffer, the parsed entry list, and the relative/display name
+/// buffers allocate once per worker instead of once per directory. A child
+/// enqueued to another worker is a separate job with its own scratch. All
+/// buffers are cleared and refilled for each directory, so reuse never leaks
+/// one directory's names into the next.
+#[derive(Debug)]
+pub struct SearchScratch {
+    /// Caller-owned `getdents` buffer.
+    buffer: Vec<u8>,
+    /// Parsed names of the directory currently being read.
+    entries: Vec<sys::dir::DirEntryName>,
+    /// Relative path bytes of the entry being matched.
+    relative_bytes: Vec<u8>,
+    /// Display form of [`Self::relative_bytes`] fed to the matcher.
+    display: String,
+}
+
+impl SearchScratch {
+    /// Create empty scratch with the `getdents` buffer pre-sized to the walk size.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buffer: Vec::with_capacity(BUFFER_SIZE),
+            entries: Vec::new(),
+            relative_bytes: Vec::new(),
+            display: String::new(),
+        }
+    }
+}
+
+impl Default for SearchScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The shared inputs and partial results of one walk.
 ///
 /// Jobs clone the session behind an `Arc` and call [`Self::run`] on separate
@@ -543,9 +583,11 @@ impl SearchSession {
     ///
     /// The directory is opened when the job starts, so a pending child costs no
     /// descriptor. An open failure is recorded in the session and ends this job
-    /// without children; a read failure is recorded the same way.
+    /// without children; a read failure is recorded the same way. The caller
+    /// owns `scratch` and reuses it across the directories this worker walks,
+    /// so the read and name buffers allocate once.
     #[must_use]
-    pub fn run(&self, dir: &SearchDir) -> Vec<SearchDir> {
+    pub fn run(&self, dir: &SearchDir, scratch: &mut SearchScratch) -> Vec<SearchDir> {
         let mut children = Vec::new();
         let fd = match sys::dir::open_dir(&dir.absolute) {
             Ok(fd) => fd,
@@ -554,17 +596,16 @@ impl SearchSession {
                 return children;
             }
         };
-        let mut buffer = Vec::with_capacity(BUFFER_SIZE);
-        let mut entries = Vec::new();
-        if let Err(source) = sys::dir::read_names(&fd, &mut buffer, &mut entries) {
+        // Reset the reused buffers for this directory: `read_names` appends to
+        // the entry list and writes into the byte buffer's spare capacity.
+        // Clearing keeps the allocations; `read_names` grows the buffer on INVAL.
+        scratch.buffer.clear();
+        scratch.entries.clear();
+        if let Err(source) = sys::dir::read_names(&fd, &mut scratch.buffer, &mut scratch.entries) {
             self.record_failure(SearchError::Read { path: dir.absolute.clone(), source });
             return children;
         }
-        // One scratch for the relative bytes and one for their display form,
-        // reused across every entry, so a non-match allocates nothing.
-        let mut relative_bytes = Vec::new();
-        let mut display = String::new();
-        for entry in entries {
+        for entry in &scratch.entries {
             if self.is_canceled() {
                 break;
             }
@@ -575,21 +616,21 @@ impl SearchSession {
             if name.first() == Some(&b'.') && !self.show_hidden {
                 continue;
             }
-            relative_bytes.clear();
-            relative_bytes.extend_from_slice(dir.relative.as_bytes());
+            scratch.relative_bytes.clear();
+            scratch.relative_bytes.extend_from_slice(dir.relative.as_bytes());
             if !dir.relative.is_empty() {
-                relative_bytes.push(b'/');
+                scratch.relative_bytes.push(b'/');
             }
-            relative_bytes.extend_from_slice(name);
-            display.clear();
-            path_display::encode_bytes_into(&relative_bytes, &mut display);
-            let matched = match_name(&display, &self.query);
+            scratch.relative_bytes.extend_from_slice(name);
+            scratch.display.clear();
+            path_display::encode_bytes_into(&scratch.relative_bytes, &mut scratch.display);
+            let matched = match_name(&scratch.display, &self.query);
             let is_dir = entry_is_dir(&fd, name, entry.file_type());
             if matched.is_none() && !is_dir {
                 continue;
             }
             let absolute = dir.absolute.join(OsStr::from_bytes(name));
-            let relative = OsString::from_vec(relative_bytes.clone());
+            let relative = OsString::from_vec(scratch.relative_bytes.clone());
             if let Some(rank) = matched
                 && let Some(entry) = stat_entry(&fd, name, absolute.clone(), relative.clone())
             {
@@ -667,11 +708,12 @@ pub fn search_tree(
 ) -> Result<SearchOutcome, SearchError> {
     let session = SearchSession::new(query, options, cancel);
     let mut stack = vec![open_root(root)?];
+    let mut scratch = SearchScratch::new();
     while let Some(dir) = stack.pop() {
         if session.is_canceled() {
             return Ok(SearchOutcome::Canceled);
         }
-        stack.extend(session.run(&dir));
+        stack.extend(session.run(&dir, &mut scratch));
         if let Some(error) = session.failure() {
             return Ok(SearchOutcome::Failed(error));
         }
@@ -772,7 +814,7 @@ fn push_hit_locked(hits: &Mutex<Vec<SearchHit>>, hit: &SearchHit) {
 mod tests {
     use super::{
         BATCH_MIN, EntryKind, Rank, RankClass, SEARCH_RESULT_LIMIT, SearchError, SearchHit, SearchOptions,
-        SearchOutcome, SearchSession, SearchSink, match_name, open_root, search_tree,
+        SearchOutcome, SearchScratch, SearchSession, SearchSink, match_name, open_root, search_tree,
     };
     use crate::fs::listing::{Entry, EntryAccess, SymlinkKind};
     use std::fs;
@@ -1273,7 +1315,7 @@ mod tests {
             Arc::clone(&sink),
         );
         let root = open_root(&tree.root).expect("the root should open");
-        let _ = session.run(&root);
+        let _ = session.run(&root, &mut SearchScratch::new());
         let SearchOutcome::Found(final_hits) = session.finish() else {
             panic!("expected hits");
         };
@@ -1321,7 +1363,7 @@ mod tests {
             Arc::clone(&sink),
         );
         let root = open_root(&tree.root).expect("the root should open");
-        let _ = session.run(&root);
+        let _ = session.run(&root, &mut SearchScratch::new());
         assert!(batches.lock().expect("the batches lock").is_empty(), "a held sink emits nothing mid-walk");
 
         let _ = session.finish();
@@ -1351,7 +1393,7 @@ mod tests {
             SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)));
 
         let root = open_root(&tree.root).expect("the root should open");
-        let children = session.run(&root);
+        let children = session.run(&root, &mut SearchScratch::new());
 
         assert_eq!(children.len(), 1, "only the directory is a child job");
         assert_eq!(names(session.finish()), vec!["needle-folder", "needle.txt"]);
@@ -1368,7 +1410,7 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
 
         assert!(session.is_canceled());
-        assert!(session.run(&root).is_empty());
+        assert!(session.run(&root, &mut SearchScratch::new()).is_empty());
         assert_eq!(names(session.finish()), Vec::<String>::new());
     }
 
@@ -1389,11 +1431,12 @@ mod tests {
             SearchSession::new("needle", SearchOptions { show_hidden: false }, Arc::new(AtomicBool::new(false)));
         let root = open_root(&tree.root).expect("the root should open");
 
-        let mut children = session.run(&root);
+        let mut scratch = SearchScratch::new();
+        let mut children = session.run(&root, &mut scratch);
         assert_eq!(children.len(), 1, "a directory is queued without holding its descriptor");
         fs::remove_dir(&child).expect("the child is removed before its job runs");
         let child = children.pop().expect("one child");
-        assert!(session.run(&child).is_empty());
+        assert!(session.run(&child, &mut scratch).is_empty());
         assert!(
             matches!(session.failure(), Some(SearchError::Open { .. })),
             "an open failure is surfaced, not silently dropped"

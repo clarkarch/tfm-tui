@@ -24,7 +24,11 @@
 //!
 //! One job copies many members. Counters are cumulative over the whole job, so
 //! the total grows as members are discovered and the done count never resets
-//! when the next member starts.
+//! when the next member starts. Byte events are distance-coalesced by the
+//! progress gate: the first report and every report that reaches the current
+//! total are always emitted, with spaced reports in between, so a chunk-heavy
+//! copy does not flood the sink. Delete, trash, archive, and member-unit jobs
+//! keep their own coarse progress and do not use this gate.
 //!
 //! ## Replace
 //!
@@ -52,8 +56,64 @@ const RANGE_CHUNK: usize = 4 * 1024 * 1024;
 /// Buffered fallback chunk.
 const BUFFER_CHUNK: usize = 128 * 1024;
 
+/// Smallest aggregate-byte distance between two spaced progress events.
+///
+/// The floor keeps small or unknown-total jobs from emitting an event per
+/// chunk even when the percentage spacing would be tiny.
+const PROGRESS_MIN_STEP: u64 = 256 * 1024;
+
+/// The current total is divided by this to set the spacing: at most one event
+/// per 0.5% of the bytes started, on top of the first and terminal events.
+const PROGRESS_TOTAL_DIVISOR: u64 = 200;
+
 /// Entries one directory page carries.
 const PAGE: usize = 256;
+
+/// Coalesces the byte-progress events of one copy job.
+///
+/// The first report always emits. Later reports emit once their cumulative
+/// bytes advance by at least the spacing, except a report that reaches the
+/// declared total, which always emits so a member or job settles at a full
+/// bar. Spacing is the larger of 0.5% of the current total and
+/// [`PROGRESS_MIN_STEP`]. The rule uses cumulative bytes only, never the
+/// clock, so a copy emits the same events in tests and on a machine.
+#[derive(Debug, Default)]
+struct ProgressGate {
+    /// Aggregate bytes of the last emitted report; `None` before the first.
+    last: Option<u64>,
+}
+
+impl ProgressGate {
+    /// Build a gate with no emitted report yet.
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Minimum aggregate-byte distance between two spaced reports.
+    ///
+    /// A total of zero falls back to the fixed floor instead of dividing by a
+    /// meaningless percentage.
+    fn spacing(total: u64) -> u64 {
+        (total / PROGRESS_TOTAL_DIVISOR).max(PROGRESS_MIN_STEP)
+    }
+
+    /// Record one report and return whether it must reach the sink.
+    ///
+    /// `copied` is the job-wide cumulative byte count and `total` the bytes of
+    /// every member started so far.
+    fn offer(&mut self, copied: u64, total: u64) -> bool {
+        let terminal = total > 0 && copied >= total;
+        let spaced = match self.last {
+            None => true,
+            Some(last) => copied.saturating_sub(last) >= Self::spacing(total),
+        };
+        if !spaced && !terminal {
+            return false;
+        }
+        self.last = Some(copied);
+        true
+    }
+}
 
 struct Plan<'a> {
     id: OpId,
@@ -65,6 +125,8 @@ struct Plan<'a> {
     done: u64,
     /// Bytes of every member started, completed or not.
     total: u64,
+    /// Coalesces byte events by cumulative distance.
+    progress: ProgressGate,
 }
 
 pub(super) fn run(
@@ -86,7 +148,16 @@ pub(super) fn run(
     if stat::is_dir(&metadata) {
         refuse_descendant(&job.from, &job.to)?;
     }
-    let mut plan = Plan { id: job.id, follow: job.follow, controls, devices, sink, done: 0, total: 0 };
+    let mut plan = Plan {
+        id: job.id,
+        follow: job.follow,
+        controls,
+        devices,
+        sink,
+        done: 0,
+        total: 0,
+        progress: ProgressGate::new(),
+    };
     controls.checkpoint()?;
     let Some(base) = dst_name.file_name() else {
         return Err(Fault::message(format!("The destination has no name: {}", dst_name.display())));
@@ -398,7 +469,16 @@ fn send_copy(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd) -> Result<Option
 }
 
 fn buffered_copy(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd) -> Result<u64, Fault> {
-    let mut buffer = vec![0_u8; BUFFER_CHUNK];
+    buffered_copy_with_chunk(plan, src, dst, BUFFER_CHUNK)
+}
+
+/// The buffered loop with an explicit read chunk.
+///
+/// Production always passes [`BUFFER_CHUNK`]; the smaller chunk is a
+/// deterministic test seam for the progress coalescing contract, mirroring
+/// the directory buffer's `_with_minimum` test entry points.
+fn buffered_copy_with_chunk(plan: &mut Plan<'_>, src: &OwnedFd, dst: &OwnedFd, chunk: usize) -> Result<u64, Fault> {
+    let mut buffer = vec![0_u8; chunk];
     let mut copied = 0_u64;
     loop {
         plan.controls.checkpoint()?;
@@ -439,19 +519,66 @@ fn end_member(plan: &mut Plan<'_>, copied: u64) {
 }
 
 /// Report one member's bytes on top of the finished base.
-fn progress(plan: &Plan<'_>, member_copied: u64) {
+///
+/// The gate drops reports that are neither the first, nor spaced by the
+/// current percentage/floor, nor the terminal report at the current total.
+fn progress(plan: &mut Plan<'_>, member_copied: u64) {
     let copied = plan.done.saturating_add(member_copied);
-    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total: plan.total, unit: ProgressUnit::Bytes });
+    let total = plan.total;
+    if !plan.progress.offer(copied, total) {
+        return;
+    }
+    (plan.sink)(OpEvent::Progress { id: plan.id, copied, total, unit: ProgressUnit::Bytes });
 }
 
 #[cfg(test)]
 mod tests {
     use super::open_source_dir;
+    use super::{PROGRESS_TOTAL_DIVISOR, Plan, ProgressGate, buffered_copy_with_chunk, progress};
+    use crate::ops::{EventSink, OpControls, OpEvent, OpId, ProgressUnit};
     use crate::sys::dir;
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// The `(copied, total)` byte events a copy emitted.
+    #[derive(Default)]
+    struct ProgressLog {
+        events: Mutex<Vec<(u64, u64)>>,
+    }
+
+    impl ProgressLog {
+        fn events(&self) -> Vec<(u64, u64)> {
+            self.events.lock().expect("the progress log lock").clone()
+        }
+    }
+
+    /// Build a sink that records every byte-progress event for assertions.
+    fn counting_sink() -> (Arc<ProgressLog>, EventSink) {
+        let log = Arc::new(ProgressLog::default());
+        let captured = Arc::clone(&log);
+        let sink: EventSink = Arc::new(move |event| {
+            if let OpEvent::Progress { copied, total, unit: ProgressUnit::Bytes, .. } = event
+                && let Ok(mut events) = captured.events.lock()
+            {
+                events.push((copied, total));
+            }
+        });
+        (log, sink)
+    }
+
+    /// Build a plan whose job total is fixed at `total` for a direct loop test.
+    fn test_plan<'a>(
+        controls: &'a OpControls,
+        devices: &'a Mutex<HashMap<(u64, u64), bool>>,
+        sink: &'a EventSink,
+        total: u64,
+    ) -> Plan<'a> {
+        Plan { id: OpId::new(1), follow: false, controls, devices, sink, done: 0, total, progress: ProgressGate::new() }
+    }
 
     fn temp_root(label: &str) -> PathBuf {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -525,6 +652,98 @@ mod tests {
             "a no-follow job refuses a swapped link instead of copying its target"
         );
         assert!(open_source_dir(true, &root_fd, Path::new("child")).is_ok(), "a following job still follows");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_progress_gate_emits_first_spaced_and_terminal_reports() {
+        let mut gate = ProgressGate::new();
+        // The first report emits even when it is below the spacing floor.
+        assert!(gate.offer(1, 1_000_000), "the first report always emits");
+        let spacing = ProgressGate::spacing(1_000_000);
+        assert!(!gate.offer(2, 1_000_000), "a tiny advance is throttled");
+        assert!(gate.offer(1 + spacing, 1_000_000), "an advance past the spacing emits");
+
+        // Reaching the declared total forces a terminal without spacing.
+        let mut gate = ProgressGate::new();
+        assert!(gate.offer(10, 1_000_000));
+        assert!(gate.offer(1_000_000, 1_000_000), "the terminal report is forced");
+
+        // A zero total uses the floor and never divides by a percentage.
+        let mut gate = ProgressGate::new();
+        assert!(gate.offer(0, 0), "an empty job still emits its first report");
+        assert!(!gate.offer(0, 0), "an unchanged empty report is throttled");
+    }
+
+    #[test]
+    fn a_large_copy_coalesces_progress_far_below_its_chunk_count() {
+        const TOTAL: u64 = 64 * 1024 * 1024;
+        // A fine-grained chunk stream stands in for many small copy chunks.
+        // The gate keys off cumulative bytes, so its bound is independent of
+        // how often the copy loop reports.
+        const CHUNK: u64 = 4 * 1024;
+
+        let controls = OpControls::new();
+        let devices = Mutex::new(HashMap::new());
+        let (log, sink) = counting_sink();
+        let mut plan = test_plan(&controls, &devices, &sink, TOTAL);
+
+        let chunks = TOTAL / CHUNK;
+        let mut copied = 0_u64;
+        while copied < TOTAL {
+            copied = copied.saturating_add(CHUNK).min(TOTAL);
+            progress(&mut plan, copied);
+        }
+        // The file wrapper reports the final member bytes once after the loop.
+        progress(&mut plan, TOTAL);
+
+        let events = log.events();
+        assert!(events.len() >= 2, "the copy starts and ends with progress");
+        assert_eq!(events.first().map(|(copied, _)| *copied), Some(CHUNK), "the first chunk reports immediately");
+        assert_eq!(events.last().map(|(copied, _)| *copied), Some(TOTAL), "the last event carries the total");
+        assert!(events.iter().all(|(copied, total)| *copied <= TOTAL && *total == TOTAL));
+        assert!(events.windows(2).all(|pair| pair[0].0 <= pair[1].0), "the done count never decreases");
+
+        let cap = usize::try_from(PROGRESS_TOTAL_DIVISOR).expect("the divisor fits a usize") + 5;
+        assert!(events.len() <= cap, "{} events stay near the 0.5% bound of {cap}", events.len());
+        let chunk_count = usize::try_from(chunks).expect("the chunk count fits a usize");
+        assert!(
+            events.len() < chunk_count / 40,
+            "{} events should be far fewer than {chunk_count} chunks",
+            events.len()
+        );
+    }
+
+    #[test]
+    fn a_real_small_chunk_copy_emits_far_fewer_events_than_chunks() {
+        const TOTAL: u64 = 64 * 1024 * 1024;
+        const SMALL_CHUNK: usize = 4 * 1024;
+        let root = temp_root("progress-small-chunk");
+        let source = root.join("source");
+        let payload = vec![0xa5_u8; usize::try_from(TOTAL).expect("64 MiB fits a usize")];
+        std::fs::write(&source, &payload).expect("the 64 MiB source writes");
+        let src = crate::sys::file::open_read(&source).expect("the source opens");
+        let destination = root.join("destination");
+        let dst = crate::sys::file::open_write_new(&destination).expect("the destination opens");
+
+        let controls = OpControls::new();
+        let devices = Mutex::new(HashMap::new());
+        let (log, sink) = counting_sink();
+        let mut plan = test_plan(&controls, &devices, &sink, TOTAL);
+
+        let copied =
+            buffered_copy_with_chunk(&mut plan, &src, &dst, SMALL_CHUNK).expect("the small-chunk copy succeeds");
+        assert_eq!(copied, TOTAL);
+        drop(dst);
+        assert_eq!(std::fs::read(&destination).expect("the destination reads"), payload);
+
+        let events = log.events();
+        let chunks =
+            usize::try_from(TOTAL / u64::try_from(SMALL_CHUNK).expect("chunk fits")).expect("chunk count fits a usize");
+        assert_eq!(chunks, 16_384, "64 MiB over 4 KiB is 16384 chunks");
+        assert_eq!(events.first().map(|(copied, _)| *copied), Some(u64::try_from(SMALL_CHUNK).expect("chunk")));
+        assert_eq!(events.last().map(|(copied, _)| *copied), Some(TOTAL));
+        assert!(events.len() < chunks / 40, "{} events should be far fewer than {chunks} chunks", events.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

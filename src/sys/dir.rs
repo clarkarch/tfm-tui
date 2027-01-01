@@ -40,7 +40,11 @@ use std::path::{Path, PathBuf};
 use crate::sys::stat::is_dir;
 
 /// Smallest directory buffer a read starts with.
-const DIR_BUFFER_MIN: usize = 8 * 1024;
+///
+/// Matches the 32 KiB caller buffers used by listing and search, so a normal
+/// short-name directory fills in one or two `getdents64` calls instead of
+/// growing from 8 KiB through repeated small reads.
+const DIR_BUFFER_MIN: usize = 32 * 1024;
 
 /// Largest directory buffer a read may grow to.
 const DIR_BUFFER_MAX: usize = 256 * 1024;

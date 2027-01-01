@@ -32,7 +32,9 @@
 use super::{RuntimeEvent, ShellRuntime};
 use crate::browser::{Event as BrowserEvent, Preferences, Search, SearchPhase, SearchScope};
 use crate::fs::listing::Entry;
-use crate::fs::search::{SearchDir, SearchHit, SearchOptions, SearchOutcome, SearchSession, SearchSink, open_root};
+use crate::fs::search::{
+    SearchDir, SearchHit, SearchOptions, SearchOutcome, SearchScratch, SearchSession, SearchSink, open_root,
+};
 use crate::shell::state::ShellEvent;
 use crate::shell::status::ProgressStage;
 use crate::work::{Priority, WorkPool};
@@ -231,6 +233,9 @@ fn process_rank_job(job: RankJob) {
 #[allow(clippy::needless_pass_by_value, reason = "the pool processor contract takes each job by value")]
 fn process_search_job(job: SearchDirJob) {
     let mut pending = vec![job.dir];
+    // One scratch for every directory this worker walks inline; queued
+    // children handled by other workers own their own scratch.
+    let mut scratch = SearchScratch::new();
     while let Some(dir) = pending.pop() {
         if job.completion.is_finished() {
             return;
@@ -239,7 +244,7 @@ fn process_search_job(job: SearchDirJob) {
             job.completion.settle(SearchOutcome::Canceled);
             return;
         }
-        let children = job.session.run(&dir);
+        let children = job.session.run(&dir, &mut scratch);
         if let Some(error) = job.session.failure() {
             job.completion.settle(SearchOutcome::Failed(error));
             return;
