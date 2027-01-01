@@ -194,8 +194,20 @@ impl Error for ListingError {}
 /// The buffer size used by production listings.
 const BUFFER_SIZE: usize = 32 * 1024;
 
-/// Entries per streamed page.
+/// Entries in the first streamed page and the starting cap for later pages.
+///
+/// The first page stays this small so first paint never waits on a large read.
 const PAGE: usize = 64;
+
+/// Largest page cap the adaptive stream may grow to.
+///
+/// The cap bounds one emitted page's memory, the stats pass that runs before a
+/// stats page emits, and the sorted slice the browser rebuilds per merge.
+/// `4096` is large enough that a fast scan of tens of thousands of names uses
+/// only a handful of pages instead of one browser merge per 64 entries, while
+/// staying small enough that one page's stat work cannot hold a cancellation
+/// check for long.
+const MAX_PAGE: usize = 4096;
 
 /// Longest a streamed page waits before it is emitted.
 const PAGE_INTERVAL: Duration = Duration::from_millis(16);
@@ -216,6 +228,20 @@ fn recover_pending_entries(stream: &mut dir::DirectoryStream) -> Vec<dir::DirEnt
     }
     let _ = stream.next_page(usize::MAX, &mut recovered);
     recovered
+}
+
+/// Compute the cap for the page emitted after a page of `emitted_len` entries.
+///
+/// The cap doubles after a page that reached the current cap and saturates at
+/// `MAX_PAGE`. A page emitted early by the `PAGE_INTERVAL` timer is not evidence
+/// of a fast scan, so a short page leaves the cap unchanged. A slow or stalled
+/// directory therefore keeps requesting small pages, which keeps the popped
+/// batch, the pre-emit stat pass, and the gap between cancellation checks
+/// small. A fast local scan fills every page, so its caps run
+/// `64, 128, 256, ...` up to `MAX_PAGE`, replacing hundreds of fixed-size
+/// browser merges with a few large ones.
+fn next_page_cap(cap: usize, emitted_len: usize) -> usize {
+    if emitted_len >= cap { cap.saturating_mul(2).min(MAX_PAGE) } else { cap }
 }
 
 /// One metadata patch for a listed path.
@@ -265,10 +291,13 @@ pub fn scan_names_with_cancel(path: &Path, cancel: &AtomicBool) -> Result<Vec<En
 /// Read one directory page by page, calling `emit` per page and exactly once at
 /// the end, then stop.
 ///
-/// A page is `(entries, done)`. It is emitted when it holds `PAGE` entries or
-/// when `PAGE_INTERVAL` elapsed since the previous emit, whichever comes
-/// first; every call but the last has `done == false`. A cancelled scan emits
-/// what it has with `done == true` and returns `Ok(())`.
+/// A page is `(entries, done)`. The first page holds at most `PAGE` entries.
+/// Afterwards the cap grows geometrically through `next_page_cap` up to
+/// `MAX_PAGE` whenever a page fills its cap; a timer-driven early page keeps
+/// the current cap. A page is emitted when it reaches the current cap or when
+/// `PAGE_INTERVAL` elapsed since the previous emit, whichever comes first;
+/// every call but the last has `done == false`. A cancelled scan emits what it
+/// has with `done == true` and returns `Ok(())`.
 ///
 /// # Errors
 ///
@@ -289,6 +318,7 @@ pub fn scan_streamed(
     let mut batch = Vec::<dir::DirEntryName>::new();
     let mut page = Vec::<Entry>::new();
     let mut last_emit = Instant::now();
+    let mut cap = PAGE;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -296,7 +326,7 @@ pub fn scan_streamed(
             return Ok(());
         }
         batch.clear();
-        let exhausted = match stream.next_page(PAGE, &mut batch) {
+        let exhausted = match stream.next_page(cap, &mut batch) {
             Ok(exhausted) => exhausted,
             Err(source) => {
                 let pending = recover_pending_entries(&mut stream);
@@ -311,9 +341,11 @@ pub fn scan_streamed(
                 return Ok(());
             }
             page.push(build_name_entry(&directory, path, entry));
-            if page.len() >= PAGE || last_emit.elapsed() >= PAGE_INTERVAL {
+            if page.len() >= cap || last_emit.elapsed() >= PAGE_INTERVAL {
                 last_emit = Instant::now();
+                let emitted_len = page.len();
                 emit(std::mem::take(&mut page), false);
+                cap = next_page_cap(cap, emitted_len);
             }
         }
         if exhausted {
@@ -346,12 +378,13 @@ pub fn scan_streamed_with_stats(
     let mut batch = Vec::<dir::DirEntryName>::new();
     let mut page = Vec::<Entry>::new();
     let mut last_emit = Instant::now();
+    let mut cap = PAGE;
     loop {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         batch.clear();
-        let exhausted = match stream.next_page(PAGE, &mut batch) {
+        let exhausted = match stream.next_page(cap, &mut batch) {
             Ok(exhausted) => exhausted,
             Err(source) => {
                 let pending = recover_pending_entries(&mut stream);
@@ -366,10 +399,12 @@ pub fn scan_streamed_with_stats(
                 break;
             }
             page.push(build_name_entry(&directory, path, entry));
-            if page.len() >= PAGE || last_emit.elapsed() >= PAGE_INTERVAL {
+            if page.len() >= cap || last_emit.elapsed() >= PAGE_INTERVAL {
                 last_emit = Instant::now();
                 stat_names(&directory, &mut page);
+                let emitted_len = page.len();
                 emit(std::mem::take(&mut page), false);
+                cap = next_page_cap(cap, emitted_len);
             }
         }
         if exhausted {
@@ -1208,11 +1243,18 @@ mod tests {
         super::scan_streamed(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
             .expect("the directory should stream");
 
-        assert!(pages.len() >= 3, "150 entries span more than one page");
+        // The first cap is 64 and the next full page may hold up to 128, so
+        // 150 entries now span two pages rather than the fixed-cap three.
+        assert!(pages.len() >= 2, "150 entries span the first page and a remainder");
         let (last, earlier) = pages.split_last().expect("at least one page is emitted");
         assert!(last.1, "the final page is done");
         assert!(earlier.iter().all(|(_, done)| !done), "only the final page is done");
-        assert!(pages.iter().all(|(entries, _)| entries.len() <= super::PAGE), "a page never exceeds its cap");
+        let first_len = pages[0].0.len();
+        assert!((1..=super::PAGE).contains(&first_len), "the first page is non-empty and small: {first_len}");
+        assert!(
+            pages.iter().all(|(entries, _)| entries.len() <= super::MAX_PAGE),
+            "a page never exceeds the maximum cap"
+        );
         let mut seen: Vec<OsString> =
             pages.iter().flat_map(|(entries, _)| entries.iter().map(|entry| entry.name.clone())).collect();
         seen.sort();
@@ -1242,6 +1284,96 @@ mod tests {
         let first_entry = entries.first().expect("the first page holds entries");
         assert_eq!(first_entry.kind, EntryKind::File);
         assert!(entries.len() <= super::PAGE);
+    }
+
+    #[test]
+    fn the_page_cap_doubles_only_after_a_full_page() {
+        let mut cap = super::PAGE;
+        assert_eq!(cap, 64);
+
+        // A timer-driven short page does not grow the cap, so a slow scan
+        // keeps its small request and stat batch.
+        cap = super::next_page_cap(cap, 7);
+        assert_eq!(cap, super::PAGE);
+
+        // A full page earns the next geometric cap.
+        for expected in [128_usize, 256, 512, 1024, 2048, 4096] {
+            cap = super::next_page_cap(cap, cap);
+            assert_eq!(cap, expected);
+        }
+
+        // Growth saturates at MAX_PAGE, and a short page never moves it.
+        cap = super::next_page_cap(cap, cap);
+        assert_eq!(cap, super::MAX_PAGE);
+        assert_eq!(super::next_page_cap(super::MAX_PAGE, 1), super::MAX_PAGE);
+        assert_eq!(super::next_page_cap(super::MAX_PAGE, super::MAX_PAGE), super::MAX_PAGE);
+    }
+
+    #[test]
+    fn a_large_fast_directory_uses_few_growing_pages() {
+        const TOTAL: usize = 20_000;
+        let tree = TempTree::new();
+        for index in 0..TOTAL {
+            fs::write(tree.path(&format!("file-{index:05}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut pages: Vec<(Vec<Entry>, bool)> = Vec::new();
+
+        super::scan_streamed(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect("the directory should stream");
+
+        // Fixed 64-entry pages would need about 313 emits; the growing cap
+        // collapses that to a small handful.
+        assert!(pages.len() < 200, "the adaptive cap keeps the page count low, got {}", pages.len());
+        assert_eq!(pages.iter().filter(|(_, done)| *done).count(), 1, "exactly one page is done");
+        assert!(pages.last().is_some_and(|(_, done)| *done), "the last page is the done page");
+        let first_len = pages[0].0.len();
+        assert!((1..=super::PAGE).contains(&first_len), "the first page stays small: {first_len}");
+        assert!(
+            pages.iter().all(|(entries, _)| entries.len() <= super::MAX_PAGE),
+            "every page stays within the maximum cap"
+        );
+        let largest = pages.iter().map(|(entries, _)| entries.len()).max().unwrap_or(0);
+        assert!(largest > super::PAGE, "later pages grow past the first cap, largest was {largest}");
+
+        let mut seen: Vec<OsString> =
+            pages.iter().flat_map(|(entries, _)| entries.iter().map(|entry| entry.name.clone())).collect();
+        seen.sort();
+        let mut expected: Vec<OsString> = (0..TOTAL).map(|index| OsString::from(format!("file-{index:05}"))).collect();
+        expected.sort();
+        assert_eq!(seen, expected, "every entry is emitted exactly once");
+    }
+
+    #[test]
+    fn a_stats_stream_grows_its_pages_and_stats_before_emit() {
+        const TOTAL: usize = 1_000;
+        let tree = TempTree::new();
+        for index in 0..TOTAL {
+            fs::write(tree.path(&format!("file-{index:04}")), b"x").expect("the file should be written");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut pages: Vec<(Vec<Entry>, bool)> = Vec::new();
+
+        super::scan_streamed_with_stats(&tree.root, &cancel, &mut |entries, done| pages.push((entries, done)))
+            .expect("the directory should stream with stats");
+
+        assert_eq!(pages.iter().filter(|(_, done)| *done).count(), 1, "exactly one page is done");
+        assert!(pages.last().is_some_and(|(_, done)| *done), "the last page is the done page");
+        assert!(
+            pages.iter().all(|(entries, _)| entries.len() <= super::MAX_PAGE),
+            "every page stays within the maximum cap"
+        );
+        let largest = pages.iter().map(|(entries, _)| entries.len()).max().unwrap_or(0);
+        assert!(largest > super::PAGE, "the stats path grows its cap too, largest was {largest}");
+        assert!(
+            pages
+                .iter()
+                .flat_map(|(entries, _)| entries)
+                .all(|entry| entry.size == Some(1) && entry.modified.is_some()),
+            "each page is stat'ed before it is emitted"
+        );
+        let emitted: usize = pages.iter().map(|(entries, _)| entries.len()).sum();
+        assert_eq!(emitted, TOTAL, "every entry is emitted exactly once");
     }
 
     #[test]
