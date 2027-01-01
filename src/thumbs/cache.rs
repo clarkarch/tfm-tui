@@ -63,6 +63,20 @@ impl DiskTier {
         Ok(Self { store: DiskStore::open(root, budget, "tfn")? })
     }
 
+    /// Open or create the directory without pruning it.
+    ///
+    /// The first write runs the budget prune under the store gate, on the
+    /// writing worker, so opening the tier on the event thread before the
+    /// first frame never scans a directory of up to the entry cap. The root is
+    /// still created here, so an unavailable root is still reported.
+    ///
+    /// # Errors
+    ///
+    /// Return the directory failure when it cannot be created.
+    pub fn open_lazy(root: PathBuf, budget: u64) -> io::Result<Self> {
+        Ok(Self { store: DiskStore::open_lazy(root, budget, "tfn")? })
+    }
+
     /// The directory root.
     #[must_use]
     pub fn root(&self) -> &Path {
@@ -716,6 +730,46 @@ mod tests {
 
         let loaded = tier.read(&key).expect("the entry reads").expect("the entry exists");
         assert_eq!(loaded, pixels);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_lazy_tier_open_defers_the_prune_to_the_first_write() {
+        let root = temp_root("lazy-tier");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the root is created");
+        let older = key("older-a.png");
+        let newer_seed = key("older-b.png");
+        // Two seeded entries of eight bytes each: together they exceed the
+        // budget, but either one alone fits it.
+        for seeded in [&older, &newer_seed] {
+            std::fs::write(root.join(DiskTier::file_name(seeded)), [0_u8; 8]).expect("the seeded entry writes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // A real 2x2 entry is the 28-byte header plus 16 pixel bytes, so this
+        // budget holds one real entry but not the seeded pair.
+        let budget = crate::cache::disk::ENTRY_OVERHEAD + 44;
+        let tier = DiskTier::open_lazy(root.clone(), budget).expect("the tier opens lazily");
+        assert_eq!(
+            std::fs::read_dir(&root).expect("the directory reads").flatten().count(),
+            2,
+            "a lazy open scans and prunes nothing"
+        );
+
+        let fresh_key = key("fresh.png");
+        let fresh_pixels = ThumbnailPixels::from_rgba(2, 2, [7, 0, 0, 255].repeat(4)).expect("valid pixels");
+        tier.write_guarded(&fresh_key, &fresh_pixels, || true).expect("the first write runs");
+
+        assert!(!tier.path_for(&older).exists(), "the oldest seeded entry was evicted by the deferred prune");
+        assert!(!tier.path_for(&newer_seed).exists(), "the remaining seed was evicted by the write-time prune");
+        assert_eq!(
+            std::fs::read_dir(&root).expect("the directory reads").flatten().count(),
+            1,
+            "only the freshly written entry remains"
+        );
+        let loaded = tier.read(&fresh_key).expect("the entry reads").expect("the fresh entry exists");
+        assert_eq!(loaded, fresh_pixels);
         let _ = std::fs::remove_dir_all(&root);
     }
 

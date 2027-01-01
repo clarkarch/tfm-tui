@@ -273,8 +273,11 @@ impl ThumbnailState {
         uses_glyphs: bool,
         text_only: bool,
     ) -> Self {
+        // Lazy: the boot path runs on the event thread before the first frame,
+        // so the over-budget scan and evictions defer to the first persist on a
+        // thumbnail worker.
         let disk =
-            crate::cache::base_directory().and_then(|root| DiskTier::open(root.join("thumbs"), DISK_BUDGET).ok());
+            crate::cache::base_directory().and_then(|root| DiskTier::open_lazy(root.join("thumbs"), DISK_BUDGET).ok());
         let ffmpeg = crate::thumbs::video::find_ffmpeg();
         Self::with_parts(
             proxy,

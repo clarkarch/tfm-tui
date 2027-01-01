@@ -4,6 +4,7 @@
 //! [`create_exclusive_at_with`], [`read_capped`],
 //! [`read_to_string_capped`], [`write_all`], [`fsync`], [`fsync_dir`],
 //! [`write_atomic`], [`write_atomic_vectored`], [`write_atomic_vectored_with`],
+//! [`write_atomic_vectored_cached`],
 //! [`fchmod`], [`futimens`],
 //! [`copy_file_range`], [`sendfile`], [`flistxattr`], [`fgetxattr`],
 //! [`fsetxattr`].
@@ -15,8 +16,11 @@
 //! only when this call claimed it, so a name another writer already owns is
 //! never unlinked. [`write_atomic_vectored`] is the same contract for a payload
 //! assembled from several slices, so a caller with a header and a body never
-//! concatenates them first. [`lock_exclusive`] serializes writers that share a
-//! file through an advisory lock.
+//! concatenates them first. [`write_atomic_vectored_cached`] keeps the
+//! exclusive-create, write-all, and rename sequence but skips both fsyncs, so
+//! it is atomic by rename without being crash-durable; only regenerable caches
+//! whose reads validate and discard bad entries use it. [`lock_exclusive`]
+//! serializes writers that share a file through an advisory lock.
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
@@ -516,7 +520,9 @@ pub fn write_atomic_vectored<Fd: AsFd>(
 /// `parts`, creating the temporary file with an explicit mode.
 ///
 /// The contract is [`write_atomic_vectored`]'s; the mode reaches the renamed
-/// target, so a caller that needs owner-only entries passes `0o600`.
+/// target, so a caller that needs owner-only entries passes `0o600`. The file
+/// is fsynced before the rename and the directory after it, so the replacement
+/// survives a crash.
 ///
 /// # Errors
 ///
@@ -528,15 +534,70 @@ pub fn write_atomic_vectored_with<Fd: AsFd>(
     parts: &[&[u8]],
     mode: Mode,
 ) -> Result<(), Errno> {
+    write_atomic_vectored_inner(dirfd, temp_name, target_name, parts, mode, Durability::Durable)
+}
+
+/// Replaces `target_name` below `dirfd` atomically with the concatenation of
+/// `parts`, creating the temporary file with an explicit mode, without
+/// fsyncing either the file or the directory.
+///
+/// The exclusive create, write-all, rename, and temp-claim cleanup sequence is
+/// [`write_atomic_vectored_with`]'s, so concurrent readers still see either
+/// the old target or the complete new one. The difference is durability:
+/// without the two fsyncs a crash can leave the rename unpersisted or the
+/// target empty or torn. Use this only for regenerable data, such as a
+/// thumbnail or icon disk cache, whose reads validate a header and fingerprint
+/// and evict or rebuild a corrupt entry. Durable user documents, configuration,
+/// sessions, and journals must use [`write_atomic_vectored_with`].
+///
+/// # Errors
+///
+/// The error of the failing open, write, or rename.
+pub fn write_atomic_vectored_cached<Fd: AsFd>(
+    dirfd: &Fd,
+    temp_name: &Path,
+    target_name: &Path,
+    parts: &[&[u8]],
+    mode: Mode,
+) -> Result<(), Errno> {
+    write_atomic_vectored_inner(dirfd, temp_name, target_name, parts, mode, Durability::RenameOnly)
+}
+
+/// Whether an atomic write forces its bytes and rename to stable storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// Fsync the file before the rename and the directory after it.
+    Durable,
+    /// Skip both fsyncs: atomic by rename only, for regenerable caches.
+    RenameOnly,
+}
+
+/// The shared body of the vectored atomic writes.
+///
+/// `durability` selects the two fsyncs; every other step, including the
+/// exclusive temp claim and its cleanup, is identical for both callers.
+fn write_atomic_vectored_inner<Fd: AsFd>(
+    dirfd: &Fd,
+    temp_name: &Path,
+    target_name: &Path,
+    parts: &[&[u8]],
+    mode: Mode,
+    durability: Durability,
+) -> Result<(), Errno> {
     // A taken temporary name belongs to another writer: only the exclusive
     // create makes the file ours to remove.
     let file = create_exclusive_at_with(dirfd, temp_name, mode)?;
     let mut claim = TempClaim { dirfd, name: temp_name, armed: true };
     write_all_vectored(&file, parts)?;
-    fsync(&file)?;
+    if durability == Durability::Durable {
+        fsync(&file)?;
+    }
     renameat(dirfd, temp_name, dirfd, target_name)?;
     claim.armed = false;
-    fsync_dir(dirfd)
+    if durability == Durability::Durable {
+        fsync_dir(dirfd)?;
+    }
+    Ok(())
 }
 
 /// Removes the temporary file one write claimed unless the rename consumed it.
@@ -604,7 +665,8 @@ mod tests {
     use super::{
         CONFIG_READ_MAX, ReadTextError, copy_file_range, create_exclusive_at_with, fchmod, fgetxattr, flistxattr,
         fsetxattr, futimens, open_create_at, open_read, open_regular_at_nofollow, open_write_new, read_capped,
-        read_to_string_capped, sendfile, write_all, write_atomic, write_atomic_vectored, write_atomic_vectored_with,
+        read_to_string_capped, sendfile, write_all, write_atomic, write_atomic_vectored, write_atomic_vectored_cached,
+        write_atomic_vectored_with,
     };
     use crate::sys::dir::open_dir;
     use rustix::fs::Mode;
@@ -837,6 +899,26 @@ mod tests {
 
         assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"head-body-tail");
         assert!(!tree.join("temp").exists());
+    }
+
+    #[test]
+    fn write_atomic_vectored_cached_renames_the_parts_and_leaves_no_temp() {
+        let tree = TempTree::new();
+        let fd = tree.fd();
+
+        write_atomic_vectored_cached(
+            &fd,
+            std::path::Path::new("temp"),
+            std::path::Path::new("target"),
+            &[b"head", b"", b"-body"],
+            Mode::from_raw_mode(0o600),
+        )
+        .expect("the cached write should succeed");
+
+        assert_eq!(std::fs::read(tree.join("target")).expect("the target should read"), b"head-body");
+        assert!(!tree.join("temp").exists(), "the renamed temp is gone");
+        let mode = std::fs::metadata(tree.join("target")).expect("the target should stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the explicit owner-only mode reaches the target");
     }
 
     #[test]

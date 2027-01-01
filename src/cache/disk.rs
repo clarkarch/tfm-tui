@@ -3,6 +3,10 @@
 //! ## Invariants
 //!
 //! - Every write lands through a temporary file and a rename.
+//! - A cache write is atomic by rename but not crash-durable: it skips the
+//!   file and directory fsyncs because every entry is regenerable, and a torn
+//!   or lost rename is detected by the header and fingerprint on read and
+//!   evicted as a miss.
 //! - A read distinguishes an absent entry from a failed one.
 //! - A read is capped, and a truncated read is a corrupt entry.
 //! - The budget prune deletes oldest files first and always removes abandoned
@@ -403,7 +407,10 @@ impl DiskStore {
         for _ in 0..TEMP_RETRIES {
             let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let temp = temp_name(&file_name, temp_nonce(), sequence);
-            match sys::file::write_atomic_vectored_with(
+            // The entry is regenerable and every read validates its header and
+            // fingerprint, so the write skips the file and directory fsyncs; a
+            // crash-torn or lost rename is evicted as a corrupt or absent miss.
+            match sys::file::write_atomic_vectored_cached(
                 &directory,
                 Path::new(&temp),
                 Path::new(&file_name),
